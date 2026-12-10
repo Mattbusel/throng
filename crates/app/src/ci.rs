@@ -122,7 +122,8 @@ impl Default for CiConfig {
             autofix: false,
             review: false,
             label: "throng".into(),
-            triggers: vec!["/throng".into(), "@throng".into(), "@throng-agent".into()],
+            // "@throng" alone is another GitHub user, so it is not a trigger.
+            triggers: vec!["/throng".into(), "@throng-agent".into()],
             writable: vec![],
             report: true,
         }
@@ -1283,6 +1284,7 @@ mod tests {
         assert_eq!(after_trigger("  /THRONG: fix it", &t).as_deref(), Some("fix it"));
         assert_eq!(after_trigger("/throng", &t).as_deref(), Some(""));
         assert_eq!(after_trigger("@throng-agent please add tests", &t).as_deref(), Some("please add tests"));
+        assert_eq!(after_trigger("@throng please", &t), None);
         assert_eq!(after_trigger("/thronged", &t), None);
         assert_eq!(after_trigger("looks good /throng", &t), None);
     }
