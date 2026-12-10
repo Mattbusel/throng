@@ -60,6 +60,7 @@ export const ICONS = {
   agents: svg(`<path d="M2 13.5h12"/><path d="M3.5 13.5V9M6.5 13.5V5.5M9.5 13.5V7.5M12.5 13.5V3"/>`),
   knowledge: svg(`<path d="M8 3.5c-1.4-1-3.3-1.4-5.5-1v10c2.2-.4 4.1 0 5.5 1 1.4-1 3.3-1.4 5.5-1v-10c-2.2-.4-4.1 0-5.5 1zM8 3.5v10"/>`),
   stop: svg(`<rect x="4" y="4" width="8" height="8" rx="1.5"/>`),
+  arena: svg(`<path d="M3 13 10.5 5.5M10.5 5.5l1-3 2 2-3 1M13 13 5.5 5.5M5.5 5.5l-1-3-2 2 3 1"/>`),
   play: svg(`<path d="M5 3.5v9l7-4.5z"/>`),
   sun: svg(`<circle cx="8" cy="8" r="2.8"/><path d="M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1 1M11.6 11.6l1 1M3.4 12.6l1-1M11.6 4.4l1-1"/>`),
   moon: svg(`<path d="M13 9.6A5.5 5.5 0 0 1 6.4 3a5.5 5.5 0 1 0 6.6 6.6z"/>`),

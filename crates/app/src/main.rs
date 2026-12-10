@@ -17,6 +17,7 @@
 
 #[cfg(feature = "arena")]
 mod arena_cli;
+mod arena_view;
 mod bench;
 mod bridge;
 mod cache_serve;
