@@ -319,3 +319,25 @@ pub async fn forge(request: PathBuf, data_dir: Option<PathBuf>) -> anyhow::Resul
         }
     }
 }
+
+/// `throng export-traces`: verified work as training data.
+pub fn export_traces(out: PathBuf, repo: Option<PathBuf>, since: Option<String>, only_verified: bool, format: String, data_dir: Option<PathBuf>) -> anyhow::Result<i32> {
+    use throng_harness::traces;
+    let format = traces::Format::parse(&format).ok_or_else(|| anyhow::anyhow!("--format must be chat or sft"))?;
+    let since_ms = match since {
+        Some(s) => Some(traces::parse_since(&s).ok_or_else(|| anyhow::anyhow!("--since: expected YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS, got {s}"))?),
+        None => None,
+    };
+    let data_dir = data_dir.unwrap_or_else(throng_engine::default_data_dir);
+    let st = traces::export(&traces::Options { data_dir, repo, since_ms, only_verified, format }, &out)?;
+    eprintln!(
+        "throng: wrote {} record(s) to {} ({} verified; {} run folders, {} sessions; {} dropped for private keys)",
+        st.written,
+        out.display(),
+        st.verified,
+        st.runs,
+        st.sessions,
+        st.dropped_private_key
+    );
+    Ok(0)
+}

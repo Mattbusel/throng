@@ -134,6 +134,23 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Export verified work as training data (JSON lines) for small local models.
+    ExportTraces {
+        #[arg(long)]
+        out: PathBuf,
+        /// Only attempts on this repository.
+        #[arg(long)]
+        repo: Option<PathBuf>,
+        /// Only attempts since this date (YYYY-MM-DD, or YYYY-MM-DDTHH:MM:SS).
+        #[arg(long)]
+        since: Option<String>,
+        /// Keep verified attempts only.
+        #[arg(long)]
+        only_verified: bool,
+        /// chat: every attempt with chosen/rejected labels; sft: {"messages": [...]} of verified attempts.
+        #[arg(long, default_value = "chat")]
+        format: String,
+    },
     /// Forge a tool: a swarm builds a Rust CLI from a JSON request (name,
     /// description, usage, examples) until its acceptance tests pass, then
     /// installs it in ~/throng-tools/bin.
@@ -291,6 +308,7 @@ fn main() {
                     Cmd::Check { repo, profile } => cli::check(repo, profile, cli.data_dir.clone()).await,
                     Cmd::Grade { repo, baseline, save, groups, json, agent } => cli::grade(repo, baseline, save, groups, json, agent, cli.data_dir.clone()).await,
                     Cmd::Stats { repo, json } => cli::stats(repo, json, cli.data_dir.clone()),
+                    Cmd::ExportTraces { out, repo, since, only_verified, format } => cli::export_traces(out, repo, since, only_verified, format, cli.data_dir.clone()),
                     Cmd::Forge { request } => cli::forge(request, cli.data_dir.clone()).await,
                     Cmd::Forged => {
                         println!("{}", serde_json::to_string_pretty(&forge::listing())?);

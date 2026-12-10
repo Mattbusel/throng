@@ -28,5 +28,6 @@ pub mod requests;
 pub mod session;
 pub mod swarm;
 pub mod tools;
+pub mod traces;
 
 pub use swarm::{Ambition, Pattern, Swarm, SwarmResult, SwarmSpec};
