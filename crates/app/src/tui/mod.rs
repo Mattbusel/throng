@@ -253,6 +253,8 @@ struct View {
     asking: Option<Asking>,
     status: StatusInfo,
     interrupted: bool,
+    /// Keys typed while the turn runs: the next prompt starts with them.
+    typed_ahead: String,
 }
 
 const FRAMES: [&str; 8] = ["✻", "✺", "✹", "✸", "✷", "✶", "✵", "✴"];
@@ -274,6 +276,7 @@ impl View {
             asking: None,
             status,
             interrupted: false,
+            typed_ahead: String::new(),
         }
     }
 
@@ -343,6 +346,9 @@ impl View {
             }
             None => format!("{AMBER}{}{RESET} {}{DIM} · {}:{:02} · {} · esc to interrupt{RESET}", FRAMES[self.frame % FRAMES.len()], one_line(&self.phase, 60), secs / 60, secs % 60, status_bits(&self.status)),
         };
+        if !self.typed_ahead.is_empty() && self.asking.is_none() {
+            rows.push(format!("{DIM}next ❯{RESET} {}▏", one_line(&self.typed_ahead, 100)));
+        }
         rows.push(hint);
         self.live.set_rows(rows);
     }
@@ -596,13 +602,18 @@ impl View {
                     self.asking = Some(Asking::Question { id, options, typed });
                 }
             },
-            None => {
-                if matches!(k, Key::Esc | Key::CtrlC) && !self.interrupted {
+            None => match k {
+                Key::Esc | Key::CtrlC if !self.interrupted => {
                     self.interrupted = true;
                     self.live.print(&format!("  {AMBER}⎿ interrupting…{RESET}"));
                     session.interrupt();
                 }
-            }
+                Key::Char(c) => self.typed_ahead.push(c),
+                Key::Backspace => {
+                    self.typed_ahead.pop();
+                }
+                _ => {}
+            },
         }
     }
 }
@@ -722,6 +733,9 @@ impl Tui {
         view.live.clear();
         if let Some(r) = reader {
             r.stop();
+        }
+        if !view.typed_ahead.is_empty() {
+            self.prefill = Some(std::mem::take(&mut view.typed_ahead));
         }
         result
     }
