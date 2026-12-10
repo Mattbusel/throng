@@ -35,7 +35,10 @@ fn mock_repo() -> tempfile::TempDir {
 
 fn script(m: &Scripted, edit_to: &str) {
     m.script("planner-0", vec![call("finish", json!({"summary": "[\"change value() to 2 in src/lib.rs\"]"}))]);
-    m.script("agent w-", vec![call("edit_file", json!({"path": "src/lib.rs", "old": "    1\n", "new": format!("    {edit_to}\n")})), call("check", json!({})), call("finish", json!({"summary": "done"}))]);
+    m.script(
+        "agent w-",
+        vec![call("edit_file", json!({"path": "src/lib.rs", "old": "    1\n", "new": format!("    {edit_to}\n")})), call("check", json!({})), call("finish", json!({"summary": "done"}))],
+    );
     m.script("agent r-", vec![call("check", json!({})), call("finish", json!({"summary": "ok"}))]);
     m.script("", vec![reply("done")]);
 }
@@ -110,7 +113,13 @@ fn cost_curve_appends_and_computes_ratio() {
     let k = Knowledge::open(data.path(), repo.path());
     for i in 0..25 {
         // Cost halves after the first ten verified changes.
-        let cost = if i < 10 { 0.10 } else if i < 15 { 0.06 } else { 0.05 };
+        let cost = if i < 10 {
+            0.10
+        } else if i < 15 {
+            0.06
+        } else {
+            0.05
+        };
         k.note_model("bug", "m/x", true, 1000, cost);
         k.note_model("bug", "m/x", false, 500, 0.5); // failures are not on the curve
     }

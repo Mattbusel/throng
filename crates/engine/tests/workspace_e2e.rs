@@ -26,7 +26,11 @@ fn workspace(root: &Path) {
     );
     write(root, "beta/tests/smoke.rs", SMOKE);
     write(root, "gamma/Cargo.toml", "[package]\nname = \"gamma\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n");
-    write(root, "gamma/src/main.rs", "fn double(a: i32) -> i32 { a * 2 }\nfn main() { println!(\"{}\", double(2)); }\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn gamma_double() { assert_eq!(super::double(3), 6); }\n}\n");
+    write(
+        root,
+        "gamma/src/main.rs",
+        "fn double(a: i32) -> i32 { a * 2 }\nfn main() { println!(\"{}\", double(2)); }\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn gamma_double() { assert_eq!(super::double(3), 6); }\n}\n",
+    );
     write(root, "README.md", "ws\n");
 }
 
@@ -44,7 +48,11 @@ async fn multi_package_workspace() {
     let s0 = WorkspaceState::new(base);
 
     let dump = |r: &throng_engine::CheckResult| {
-        format!("{}\n{}", r.summary, r.units.iter().map(|u| format!("[{}] {}", u.unit, u.output.lines().rev().take(15).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n"))).collect::<Vec<_>>().join("\n"))
+        format!(
+            "{}\n{}",
+            r.summary,
+            r.units.iter().map(|u| format!("[{}] {}", u.unit, u.output.lines().rev().take(15).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n"))).collect::<Vec<_>>().join("\n")
+        )
     };
 
     let r = engine.check(&project, &s0, "test", "a1", Priority::Blocking, false).await.unwrap();

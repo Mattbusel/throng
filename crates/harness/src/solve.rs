@@ -83,12 +83,7 @@ pub fn rank(rows: &[Row]) -> Vec<usize> {
     let mut idx: Vec<usize> = (0..rows.len()).collect();
     idx.sort_by(|&a, &b| {
         let (x, y) = (&rows[a], &rows[b]);
-        y.repro_passed
-            .cmp(&x.repro_passed)
-            .then(x.broke.cmp(&y.broke))
-            .then(x.lines.cmp(&y.lines))
-            .then(y.agreement.partial_cmp(&x.agreement).unwrap_or(std::cmp::Ordering::Equal))
-            .then(a.cmp(&b))
+        y.repro_passed.cmp(&x.repro_passed).then(x.broke.cmp(&y.broke)).then(x.lines.cmp(&y.lines)).then(y.agreement.partial_cmp(&x.agreement).unwrap_or(std::cmp::Ordering::Equal)).then(a.cmp(&b))
     });
     idx
 }
@@ -257,7 +252,17 @@ impl Swarm {
         let verified_n = rows.iter().filter(|r| r.repro_passed == repro_units.len() && r.broke == 0).count();
         let scores: Vec<String> = rows
             .iter()
-            .map(|r| format!("{}/{} repro, {} newly failing, {} changed lines, agreement {:.2}; {}", r.repro_passed, repro_units.len(), if r.broke == usize::MAX { "suite did not run".into() } else { r.broke.to_string() }, r.lines, r.agreement, r.detail))
+            .map(|r| {
+                format!(
+                    "{}/{} repro, {} newly failing, {} changed lines, agreement {:.2}; {}",
+                    r.repro_passed,
+                    repro_units.len(),
+                    if r.broke == usize::MAX { "suite did not run".into() } else { r.broke.to_string() },
+                    r.lines,
+                    r.agreement,
+                    r.detail
+                )
+            })
             .collect();
         self.emit(SwarmEvent::Selection {
             swarm: self.id.clone(),
@@ -284,14 +289,7 @@ impl Swarm {
             table.push_str(&format!("[{i}] {c}\n"));
         }
         let mode = if repro_units.is_empty() { "no reproduction test was kept; selected on the existing test profile" } else { "selected on reproduction tests, then regressions, then diff size" };
-        let summary = format!(
-            "solve: selected {} of {} candidates ({mode}){}\n{}\n{}",
-            winner.id,
-            rows.len(),
-            if ok { "" } else { "; no candidate fully passed" },
-            notes.join("\n"),
-            table
-        );
+        let summary = format!("solve: selected {} of {} candidates ({mode}){}\n{}\n{}", winner.id, rows.len(), if ok { "" } else { "; no candidate fully passed" }, notes.join("\n"), table);
         let st = live.iter().find(|l| l.0 == winner.id).map(|l| l.1.clone()).unwrap_or_else(|| base.clone());
         Ok((st, Some(winner.id.clone()), verified_n, summary))
     }

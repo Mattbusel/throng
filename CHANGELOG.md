@@ -2,6 +2,16 @@
 
 Release notes come from this file: the release job publishes the section whose heading matches the tag (`## 0.2.0` for `v0.2.0`).
 
+## 0.3.0 (2026-12-10)
+
+- Add the `solve` pattern: agents write a reproduction test that must fail on the original code, others write candidate fixes, every fix runs against every test through the engine, the best one wins. A candidate x test grid shows why.
+- Add a mutation gate: throng plants small bugs in the changed lines and checks that your tests catch them (`mutation_gate = 0.6` in `.throng/config.toml`). Results read "mutation 9/12 killed" with surviving mutants listed.
+- Make a swarm cost close to one agent on input tokens: every agent sends a byte-identical, cached prompt prefix; the per-agent task comes after it. `prefix_cache_hit_ratio` is reported.
+- Get cheaper over time: `route = "auto"` starts workers on the cheapest model that has passed this kind of task on this repo (local models first) and climbs only after a failed check. `throng stats` shows cost per verified change, first 10 vs last 10.
+- Add `--batch`: background runs use the Anthropic and OpenAI batch APIs at half price.
+- Add a Claude Code plugin: `/plugin install throng --marketplace Mattbusel/throng` gives `/verify`, `/swarm`, `/improve` and the throng tools.
+- Test multi-crate workspaces end to end.
+
 ## 0.2.1 (2026-12-10)
 
 - Fix checks in Rust workspaces with more than one library crate: the engine passed `--lib` once per crate and cargo refused the command. One `--lib` now covers every member.

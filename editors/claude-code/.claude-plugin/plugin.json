@@ -1,7 +1,7 @@
 {
   "name": "throng",
   "displayName": "throng: verified checks and agent swarms",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Stop shipping 'done' on red builds. throng runs your build and tests through a shared, cached engine (instant on unchanged code) and gives Claude a swarm tool: parallel agents attack a hard task and only a change your tests passed comes back. Needs the throng binary on PATH (brew install mattbusel/tap/throng, cargo install throng, or the one-line installers).",
   "author": { "name": "Tensorust", "email": "mattbusel@tensorust.com", "url": "https://tensorust.com" },
   "homepage": "https://github.com/Mattbusel/throng",

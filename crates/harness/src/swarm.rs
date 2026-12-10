@@ -14,10 +14,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::collections::{BTreeMap, HashSet};
 
-#[path = "target.rs"]
-pub mod target;
 #[path = "solve.rs"]
 pub mod solve;
+#[path = "target.rs"]
+pub mod target;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;

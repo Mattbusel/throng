@@ -20,7 +20,8 @@ fn tiny(root: &Path) {
 }
 
 /// `add` is fully tested; `clamp_low` has an untested branch.
-const NEW: &str = "pub fn keep() -> i32 {\n    1\n}\n\npub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n\npub fn clamp_low(x: i32) -> i32 {\n    if x < 0 {\n        0\n    } else {\n        x\n    }\n}\n";
+const NEW: &str =
+    "pub fn keep() -> i32 {\n    1\n}\n\npub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n\npub fn clamp_low(x: i32) -> i32 {\n    if x < 0 {\n        0\n    } else {\n        x\n    }\n}\n";
 const TESTS: &str = "#[test]\nfn keep() { assert_eq!(tiny::keep(), 1); }\n#[test]\nfn add() { assert_eq!(tiny::add(2, 3), 5); assert_eq!(tiny::add(0, 0), 0); }\n";
 
 struct Fx {

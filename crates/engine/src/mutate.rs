@@ -466,7 +466,14 @@ pub fn generate(state: &WorkspaceState, base: &WorkspaceState, files: &[String],
 
 fn mutable_path(f: &str) -> bool {
     let f = f.replace('\\', "/");
-    f.ends_with(".rs") && !f.starts_with("tests/") && !f.contains("/tests/") && !f.starts_with("benches/") && !f.contains("/benches/") && !f.starts_with("examples/") && !f.contains("/examples/") && !f.ends_with("build.rs")
+    f.ends_with(".rs")
+        && !f.starts_with("tests/")
+        && !f.contains("/tests/")
+        && !f.starts_with("benches/")
+        && !f.contains("/benches/")
+        && !f.starts_with("examples/")
+        && !f.contains("/examples/")
+        && !f.ends_with("build.rs")
 }
 
 // -------------------------------------------------------------------- running

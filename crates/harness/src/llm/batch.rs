@@ -130,7 +130,12 @@ pub fn parse_openai_result(line: &str) -> Option<(String, std::result::Result<Ch
     }
     let u = &body["usage"];
     let cached = u["prompt_tokens_details"]["cached_tokens"].as_u64().unwrap_or(0);
-    out.usage = Usage { input_tokens: u["prompt_tokens"].as_u64().unwrap_or(0).saturating_sub(cached), output_tokens: u["completion_tokens"].as_u64().unwrap_or(0), cache_read_tokens: cached, cache_write_tokens: 0 };
+    out.usage = Usage {
+        input_tokens: u["prompt_tokens"].as_u64().unwrap_or(0).saturating_sub(cached),
+        output_tokens: u["completion_tokens"].as_u64().unwrap_or(0),
+        cache_read_tokens: cached,
+        cache_write_tokens: 0,
+    };
     out.stop = choice["finish_reason"].as_str().unwrap_or("").to_string();
     Some((id, Ok(out)))
 }
@@ -191,10 +196,9 @@ pub struct BatchProvider {
 impl BatchProvider {
     pub fn new(cfg: &ProviderConfig) -> Result<BatchProvider> {
         let (base, key) = match cfg.kind.as_str() {
-            "anthropic" => (
-                cfg.base_url.clone().unwrap_or_else(|| "https://api.anthropic.com".into()),
-                cfg.api_key.clone().filter(|k| !k.is_empty()).or_else(|| std::env::var("ANTHROPIC_API_KEY").ok()),
-            ),
+            "anthropic" => {
+                (cfg.base_url.clone().unwrap_or_else(|| "https://api.anthropic.com".into()), cfg.api_key.clone().filter(|k| !k.is_empty()).or_else(|| std::env::var("ANTHROPIC_API_KEY").ok()))
+            }
             "openai" => (cfg.base_url.clone().unwrap_or_else(|| "https://api.openai.com/v1".into()), cfg.api_key.clone().filter(|k| !k.is_empty()).or_else(|| std::env::var("OPENAI_API_KEY").ok())),
             k => anyhow::bail!("provider '{k}' has no batch API"),
         };

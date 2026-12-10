@@ -2,7 +2,7 @@
   "name": "throng",
   "displayName": "throng: AI Coding Agent Swarm",
   "description": "Runs many AI coding agents in parallel. Hands back only changes that pass your real build and tests. Your keys or local models, at cost.",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "publisher": "tensorust",
   "license": "MIT",
   "icon": "media/icon.png",
