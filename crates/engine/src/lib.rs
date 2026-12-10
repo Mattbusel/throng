@@ -1656,6 +1656,9 @@ fn generic_key(state: &WorkspaceState, salt: &[u8], inputs: &[String]) -> Hash {
     *h.finalize().as_bytes()
 }
 
+/// Hosts that bypass the offline proxy.
+const LOOPBACK: &str = "localhost,127.0.0.1,::1,[::1],0.0.0.0";
+
 /// Environment that keeps agent commands off the network by default.
 pub fn offline_env() -> Vec<(String, String)> {
     let dead = "http://127.0.0.1:9".to_string();
@@ -1666,7 +1669,9 @@ pub fn offline_env() -> Vec<(String, String)> {
         ("ALL_PROXY".into(), dead.clone()),
         ("http_proxy".into(), dead.clone()),
         ("https_proxy".into(), dead.clone()),
-        ("NO_PROXY".into(), String::new()),
+        // Loopback stays reachable: test suites run local mock servers on 127.0.0.1.
+        ("NO_PROXY".into(), LOOPBACK.into()),
+        ("no_proxy".into(), LOOPBACK.into()),
         ("npm_config_offline".into(), "true".into()),
         ("PIP_NO_INDEX".into(), "1".into()),
         ("GIT_TERMINAL_PROMPT".into(), "0".into()),
@@ -1786,5 +1791,19 @@ Caused by:
  --> a.rs:1:1
 process didn't exit successfully (exit code: 0xc0000409, STATUS_STACK_BUFFER_OVERRUN)"
         ));
+    }
+}
+
+#[cfg(test)]
+mod offline_env_tests {
+    #[test]
+    fn loopback_bypasses_the_dead_proxy() {
+        let env = super::offline_env();
+        let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap_or_default();
+        assert!(get("HTTP_PROXY").starts_with("http://127.0.0.1:9"));
+        for k in ["NO_PROXY", "no_proxy"] {
+            let v = get(k);
+            assert!(v.split(',').any(|h| h == "127.0.0.1") && v.split(',').any(|h| h == "localhost"), "{k}={v}");
+        }
     }
 }
