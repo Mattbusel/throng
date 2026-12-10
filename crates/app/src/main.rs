@@ -183,7 +183,9 @@ fn main() {
     // No subcommand: a terminal gets the interactive session, a double-click
     // from Explorer (no shared console) gets the desktop app.
     let bare = cli.cmd.is_none() && !cli.selftest && cli.print.is_none();
-    let gui = matches!(cli.cmd, Some(Cmd::App(_))) || (bare && !launched_from_terminal());
+    // Session flags mean the terminal session, even without a shared console.
+    let session_flags = cli.resume.is_some() || cli.repo.is_some() || cli.mode.is_some() || cli.model.is_some() || cli.budget.is_some();
+    let gui = matches!(cli.cmd, Some(Cmd::App(_))) || (bare && !session_flags && !launched_from_terminal());
     let launch = match &cli.cmd {
         Some(Cmd::App(a)) => a.to_launch(),
         _ => None,

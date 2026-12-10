@@ -345,6 +345,21 @@ fn looks_unfinished(text: &str) -> bool {
     last.ends_with(':') || ["let me ", "i'll ", "i will ", "now i ", "next, i", "next i ", "i'm going to", "let's "].iter().any(|p| last.starts_with(p) || last.contains(&format!(". {p}")))
 }
 
+fn gutter_re() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"^\s*\d+ \| ?").unwrap())
+}
+
+/// Every non-empty line starts with a read_file gutter ("   12 | ").
+fn has_gutter(s: &str) -> bool {
+    let lines: Vec<&str> = s.lines().filter(|l| !l.trim().is_empty()).collect();
+    !lines.is_empty() && lines.iter().all(|l| gutter_re().is_match(l))
+}
+
+fn strip_gutter(s: &str) -> String {
+    s.lines().map(|l| gutter_re().replace(l, "").to_string()).collect::<Vec<_>>().join("\n")
+}
+
 fn status_of(r: &throng_engine::CheckResult) -> String {
     let c = r.counts();
     format!("{} {} ({} passed, {} failed)", r.profile, if r.ok { "PASS" } else { "FAIL" }, c.passed, c.failed)
@@ -1258,7 +1273,22 @@ impl Session {
             return (false, "Plan mode is read-only: no edits, commits or swarms. Write the plan as your answer instead.".into());
         }
         match c.name.as_str() {
-            "list_files" | "read_file" | "search" | "edit_file" | "write_file" | "check" => self.file_tool(c).await,
+            "edit_file" => {
+                // Small models paste read_file's "  12 | " gutter into `old`/`new`.
+                let old = s("old");
+                let ws = self.workspace();
+                let cur = ws.read(&crate::tools::norm_path(&s("path"))).map(|b| String::from_utf8_lossy(&b).to_string()).unwrap_or_default();
+                if !old.is_empty() && !cur.contains(&old) && has_gutter(&old) {
+                    let mut fixed = c.clone();
+                    fixed.args["old"] = json!(strip_gutter(&old));
+                    if has_gutter(&s("new")) {
+                        fixed.args["new"] = json!(strip_gutter(&s("new")));
+                    }
+                    return self.file_tool(&fixed).await;
+                }
+                self.file_tool(c).await
+            }
+            "list_files" | "read_file" | "search" | "write_file" | "check" => self.file_tool(c).await,
             "run" => {
                 let cmd = s("command");
                 let safe = permission::is_safe(&cmd, &self.inner.cfg.session.safe_commands);
@@ -1655,6 +1685,9 @@ mod tests {
         assert!(looks_unfinished("Let me read the file:"));
         assert!(looks_unfinished("I'll check the tests now."));
         assert!(!looks_unfinished("Fixed the bug in src/lib.rs. check: pass, 4 tests."));
+        assert!(has_gutter("   12 | let x = 1;\n   13 |     y();"));
+        assert!(!has_gutter("let x = 1;"));
+        assert_eq!(strip_gutter("   12 | let x = 1;\n   13 |     y();"), "let x = 1;\n    y();");
         assert_eq!(Mode::Ask.next(), Mode::Verified);
         assert_eq!(Mode::parse("plan"), Some(Mode::Plan));
     }
