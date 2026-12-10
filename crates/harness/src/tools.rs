@@ -410,7 +410,12 @@ impl ToolCtx {
                     ToolOut::ok(msgs.iter().map(|m| format!("[{} -> {}] {}", m.from, m.to, m.text)).collect::<Vec<_>>().join("\n"))
                 }
             }
-            "finish" => ToolOut { ok: true, content: "finished".into(), finish: Some(arg(a, "summary").unwrap_or("done").to_string()), diff: None },
+            "finish" => ToolOut { ok: true, content: "finished".into(), finish: Some(match a.get("summary") {
+                Some(Value::String(s)) => s.clone(),
+                Some(v @ (Value::Array(_) | Value::Object(_))) => v.to_string(),
+                Some(Value::Null) | None => "done".to_string(),
+                Some(other) => other.to_string(),
+            }), diff: None },
             other => ToolOut::err(format!("unknown tool '{other}'. Available: list_files, read_file, search, repo_map, edit_file, write_file, check, run, note, post, read_messages, finish")),
         }
     }

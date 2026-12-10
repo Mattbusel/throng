@@ -1224,19 +1224,47 @@ pub fn improvement_signals(state: &WorkspaceState) -> Vec<Signal> {
 
 /// Pull a JSON array of strings out of free text.
 pub fn parse_items(text: &str) -> Option<Vec<String>> {
-    let start = text.find('[')?;
-    let end = text.rfind(']')?;
-    if end <= start {
-        return None;
-    }
-    let slice = &text[start..=end];
-    let v: serde_json::Value = serde_json::from_str(slice).or_else(|_| serde_json::from_str(&crate::agent::repair_json(slice))).ok()?;
-    let arr = v.as_array()?;
+    let v: serde_json::Value = {
+        let t = text.trim();
+        let direct = serde_json::from_str::<serde_json::Value>(t).ok().filter(|v| v.is_array() || v.is_object());
+        match direct {
+            Some(v) => v,
+            None => {
+                let start = text.find('[')?;
+                let end = text.rfind(']')?;
+                if end <= start {
+                    return None;
+                }
+                let slice = &text[start..=end];
+                serde_json::from_str(slice).or_else(|_| serde_json::from_str(&crate::agent::repair_json(slice))).ok()?
+            }
+        }
+    };
+    let arr: Vec<serde_json::Value> = match v {
+        serde_json::Value::Array(a) => a,
+        serde_json::Value::Object(o) => match o.get("items").or(o.get("tasks")) {
+            Some(serde_json::Value::Array(a)) => a.clone(),
+            _ => return None,
+        },
+        _ => return None,
+    };
     Some(
         arr.iter()
             .filter_map(|x| match x {
                 serde_json::Value::String(s) => Some(s.clone()),
-                serde_json::Value::Object(o) => o.get("task").or(o.get("item")).or(o.get("description")).and_then(|t| t.as_str()).map(String::from),
+                serde_json::Value::Object(o) => {
+                    let task = o.get("task").or(o.get("title")).or(o.get("item")).or(o.get("description")).and_then(|t| t.as_str())?.to_string();
+                    let files: Vec<String> = match o.get("files").or(o.get("scope")) {
+                        Some(serde_json::Value::Array(a)) => a.iter().filter_map(|f| f.as_str().map(String::from)).collect(),
+                        Some(serde_json::Value::String(s)) if !s.trim().is_empty() => vec![s.clone()],
+                        _ => vec![],
+                    };
+                    if files.is_empty() || task.trim().is_empty() {
+                        Some(task)
+                    } else {
+                        Some(format!("{} [files: {}]", task, files.join(", ")))
+                    }
+                }
                 _ => None,
             })
             .filter(|s| !s.trim().is_empty())
