@@ -10,7 +10,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import RESULTS, task_ids  # noqa: E402
 
-NAMES = {"A": "Claude Code alone", "B": "throng fan-out x3 + engine gate"}
+NAMES = {
+    "A": "Claude Code alone",
+    "B": "throng, 3 workers + gate",
+    "A2": "Claude Code alone, proof test cmd",
+    "B2": "throng, 3 workers + proof gate",
+}
+ARMS = ["A", "B", "A2", "B2"]
 
 
 def load(path: Path) -> dict:
@@ -26,68 +32,77 @@ def main() -> int:
     ap.add_argument("--run", required=True)
     a = ap.parse_args()
     root = RESULTS / a.run
-    grades = {arm: load(root / "grades" / f"{arm}.json") for arm in ("A", "B", "gold", "B-unverified")}
-    ids = [i for i in task_ids() if (root / "A" / i / "record.json").exists() or (root / "B" / i / "record.json").exists()]
-    recs = {arm: {i: load(root / arm / i / "record.json") for i in ids} for arm in ("A", "B")}
+    grades = {k: load(root / "grades" / f"{k}.json") for k in ARMS + ["gold", "B-unverified", "B2-unverified"]}
+    arms = [x for x in ARMS if (root / x).exists()]
+    # Only tasks every present arm finished and graded, so the arms are compared on the same tasks.
+    ids = [i for i in task_ids() if all(i in grades[x] and (root / x / i / "record.json").exists() for x in arms)]
+    recs = {x: {i: load(root / x / i / "record.json") for i in ids} for x in arms}
     summary = {"run": a.run, "tasks": ids, "arms": {}}
-    for arm in ("A", "B"):
-        rs = {i: r for i, r in recs[arm].items() if r}
-        done = [i for i in rs if i in grades[arm]]
-        n = len(done)
-        res = [i for i in done if grades[arm][i].get("resolved")]
-        claimed = [i for i in done if rs[i].get("claimed_done")]
-        false_done = [i for i in claimed if not grades[arm][i].get("resolved")]
-        walls = [rs[i]["wall_s"] for i in done]
-        toks = [rs[i].get("tokens_total") or 0 for i in done]
-        cost = [rs[i].get("cost_equiv_usd") or 0 for i in done]
-        runs = [rs[i].get("test_runs", {}).get("count", 0) for i in done]
-        summary["arms"][arm] = {
-            "name": NAMES[arm], "tasks": n, "resolved": len(res), "claimed_done": len(claimed), "false_done": len(false_done),
-            "false_done_ids": false_done, "resolved_ids": res,
+    for x in arms:
+        rs, g = recs[x], grades[x]
+        res = [i for i in ids if g[i].get("resolved")]
+        claimed = [i for i in ids if rs[i].get("claimed_done")]
+        false_done = [i for i in claimed if not g[i].get("resolved")]
+        walls = [rs[i]["wall_s"] for i in ids]
+        toks = [rs[i].get("tokens_total") or 0 for i in ids]
+        cost = [rs[i].get("cost_equiv_usd") or 0 for i in ids]
+        runs = [rs[i].get("test_runs", {}).get("count", 0) for i in ids]
+        summary["arms"][x] = {
+            "name": NAMES[x], "tasks": len(ids), "resolved": len(res), "claimed_done": len(claimed),
+            "false_done": len(false_done), "false_done_ids": false_done, "resolved_ids": res,
+            "said_not_done_but_resolved": [i for i in res if i not in claimed],
             "false_done_rate_of_claims": (len(false_done) / len(claimed)) if claimed else None,
             "wall_s_median": statistics.median(walls) if walls else None, "wall_s_mean": statistics.mean(walls) if walls else None,
             "wall_s_total": sum(walls), "tokens_total": sum(toks), "tokens_mean": statistics.mean(toks) if toks else None,
-            "cost_equiv_usd_total": round(sum(cost), 2), "cost_equiv_per_resolved": round(sum(cost) / len(res), 2) if res else None,
+            "cost_equiv_usd_total": round(sum(cost), 2),
+            "cost_equiv_per_resolved": round(sum(cost) / len(res), 2) if res else None,
             "test_runs_total": sum(runs),
         }
-    # Paired outcomes.
-    both = [i for i in ids if grades["A"].get(i, {}).get("resolved") and grades["B"].get(i, {}).get("resolved")]
-    a_only = [i for i in ids if grades["A"].get(i, {}).get("resolved") and not grades["B"].get(i, {}).get("resolved")]
-    b_only = [i for i in ids if grades["B"].get(i, {}).get("resolved") and not grades["A"].get(i, {}).get("resolved")]
-    held = [i for i in ids if i in grades["B-unverified"]]
-    held_correct = [i for i in held if grades["B-unverified"][i].get("resolved")]
-    summary.update(paired={"both": both, "A_only": a_only, "B_only": b_only},
-                   gate_held_back={"tasks": held, "would_have_resolved": held_correct},
-                   gold_resolved=[i for i in ids if grades["gold"].get(i, {}).get("resolved")])
+    pairs = {}
+    for p, q in (("A", "B"), ("A2", "B2"), ("A", "A2"), ("B", "B2")):
+        if p in arms and q in arms:
+            rp = {i for i in ids if grades[p][i].get("resolved")}
+            rq = {i for i in ids if grades[q][i].get("resolved")}
+            pairs[f"{p}-{q}"] = {"both": sorted(rp & rq), f"{p}_only": sorted(rp - rq), f"{q}_only": sorted(rq - rp)}
+    held = {}
+    for b in ("B", "B2"):
+        if b in arms:
+            gu = grades[f"{b}-unverified"]
+            h = [i for i in ids if not recs[b][i].get("claimed_done")]
+            held[b] = {"tasks": h, "unverified_attempt_resolved": [i for i in h if gu.get(i, {}).get("resolved")]}
+    summary.update(pairs=pairs, gate_held_back=held, gold_resolved=[i for i in ids if grades["gold"].get(i, {}).get("resolved")])
     (root / "summary.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")
 
-    A, B = summary["arms"]["A"], summary["arms"]["B"]
+    S = summary["arms"]
     L = [f"# SWE-bench Verified subset, run `{a.run}`", ""]
-    L.append(f"{len(ids)} tasks. Gold patch resolves {len(summary['gold_resolved'])} of {len(ids)} in this environment.")
+    L.append(f"{len(ids)} tasks, graded by the official harness. Gold patch resolves {len(summary['gold_resolved'])} of {len(ids)} in this environment.")
     L.append("")
-    L.append("| Metric | A: Claude Code alone | B: throng (3 workers + gate) |")
-    L.append("| --- | --- | --- |")
-    L.append(f"| Resolved (hidden tests pass) | {A['resolved']}/{A['tasks']} ({pct(A['resolved'], A['tasks'])}) | {B['resolved']}/{B['tasks']} ({pct(B['resolved'], B['tasks'])}) |")
-    L.append(f"| Said done | {A['claimed_done']} | {B['claimed_done']} (engine verified) |")
-    L.append(f"| False done (said done, hidden tests fail) | {A['false_done']} of {A['claimed_done']} ({pct(A['false_done'], A['claimed_done'])}) | {B['false_done']} of {B['claimed_done']} ({pct(B['false_done'], B['claimed_done'])}) |")
-    L.append(f"| Wall time per task, median | {A['wall_s_median'] or 0:.0f} s | {B['wall_s_median'] or 0:.0f} s |")
-    L.append(f"| Wall time, all tasks | {A['wall_s_total'] / 60:.0f} min | {B['wall_s_total'] / 60:.0f} min |")
-    L.append(f"| Tokens, all tasks | {A['tokens_total']:,} | {B['tokens_total']:,} |")
-    L.append(f"| Cost-equivalent, all tasks (llm-prices list price) | ${A['cost_equiv_usd_total']:.2f} | ${B['cost_equiv_usd_total']:.2f} |")
-    L.append(f"| Cost-equivalent per resolved task | ${A['cost_equiv_per_resolved'] or 0:.2f} | ${B['cost_equiv_per_resolved'] or 0:.2f} |")
-    L.append(f"| Test runs (swebench-test / engine checks that ran) | {A['test_runs_total']} | {B['test_runs_total']} |")
+    L.append("| Metric | " + " | ".join(f"{x}: {S[x]['name']}" for x in arms) + " |")
+    L.append("| --- |" + " --- |" * len(arms))
+    row = lambda name, f: L.append(f"| {name} | " + " | ".join(f(S[x]) for x in arms) + " |")
+    row("Resolved (hidden tests pass)", lambda s: f"{s['resolved']}/{s['tasks']} ({pct(s['resolved'], s['tasks'])})")
+    row("Said done", lambda s: f"{s['claimed_done']}")
+    row("False done: said done, hidden tests fail", lambda s: f"{s['false_done']} of {s['claimed_done']} ({pct(s['false_done'], s['claimed_done'])})")
+    row("Wall time per task, median", lambda s: f"{s['wall_s_median'] or 0:.0f} s")
+    row("Wall time, all tasks", lambda s: f"{s['wall_s_total'] / 60:.0f} min")
+    row("Tokens, all tasks", lambda s: f"{s['tokens_total'] / 1e6:.2f} M")
+    row("Cost-equivalent, all tasks", lambda s: f"${s['cost_equiv_usd_total']:.2f}")
+    row("Cost-equivalent per resolved task", lambda s: f"${s['cost_equiv_per_resolved'] or 0:.2f}")
+    row("Test runs", lambda s: f"{s['test_runs_total']}")
     L.append("")
-    L.append(f"Paired: both resolved {len(both)}, only A {len(a_only)} {a_only}, only B {len(b_only)} {b_only}.")
-    L.append(f"Gate held back {len(held)} task(s) (throng returned nothing); {len(held_correct)} of those unverified attempts would have resolved: {held_correct}.")
+    for k, v in pairs.items():
+        L.append(f"- {k}: " + "; ".join(f"{kk} {len(vv)}" + (f" {vv}" if vv and kk != "both" else "") for kk, vv in v.items()))
+    for b, v in held.items():
+        L.append(f"- {b} handed back nothing on {len(v['tasks'])} task(s); throng's unverified attempt would have resolved {len(v['unverified_attempt_resolved'])} of them {v['unverified_attempt_resolved']}.")
     L.append("")
-    L.append("| Task | A said done | A resolved | A wall s | A tokens | B status | B resolved | B wall s | B tokens | B workers (state, said done) |")
-    L.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+    L.append("| Task | " + " | ".join(f"{x} done / resolved / s / tokens" for x in arms) + " |")
+    L.append("| --- |" + " --- |" * len(arms))
     for i in ids:
-        ra, rb = recs["A"].get(i) or {}, recs["B"].get(i) or {}
-        ga, gb = grades["A"].get(i, {}), grades["B"].get(i, {})
-        ws = ", ".join(f"{w['agent']}:{w.get('state')}/{w.get('claim_line')}" for w in rb.get("workers", []))
-        L.append(f"| {i} | {ra.get('claimed_done')} | {ga.get('resolved')} | {ra.get('wall_s', 0):.0f} | {ra.get('tokens_total', 0):,} | "
-                 f"{rb.get('throng_status')} | {gb.get('resolved')} | {rb.get('wall_s', 0):.0f} | {rb.get('tokens_total', 0):,} | {ws} |")
+        cells = []
+        for x in arms:
+            r, g = recs[x][i], grades[x][i]
+            cells.append(f"{'Y' if r.get('claimed_done') else 'n'} / {'Y' if g.get('resolved') else 'n'} / {r.get('wall_s', 0):.0f} / {(r.get('tokens_total') or 0) / 1e3:.0f}k")
+        L.append(f"| {i} | " + " | ".join(cells) + " |")
     (root / "summary.md").write_text("\n".join(L) + "\n", encoding="utf-8")
     print("\n".join(L))
     return 0

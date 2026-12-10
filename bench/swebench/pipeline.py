@@ -98,7 +98,7 @@ def main() -> int:
             if limit_hit(RESULTS / a.run / arm / iid / "record.json"):
                 log(f"STOP: Claude usage limit reached during {arm} {iid}")
                 return 4
-        for arm in a.arms + (["B-unverified"] if "B" in a.arms else []):
+        for arm in a.arms + [f"{b}-unverified" for b in ("B", "B2") if b in a.arms]:
             r = subprocess.run([PY, str(HERE / "grade.py"), "--run", a.run, "--arm", arm, iid], capture_output=True, text=True, encoding="utf-8", errors="replace")
             line = [l for l in r.stdout.splitlines() if l.startswith(f"{arm} {iid}:")]
             log(line[0] if line else f"{arm} {iid}: (not graded) {r.stdout[-300:]} {r.stderr[-300:]}")

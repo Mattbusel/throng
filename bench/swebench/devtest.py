@@ -10,7 +10,9 @@ python bench/swebench/devtest.py [--task <instance>] [--dir <tree>]   (defaults:
 3. Parse results with the official SWE-bench log parser for the repo, and compare with the
    untouched repo's results (baseline.json):
    PASS = tests ran, no test that passed before fails or goes missing, and no new test fails.
-   Tests that already failed before any change are ignored.
+   Tests that already failed before any change are ignored. When the agent edits an existing test
+   file outside the issue's area, that file's tests are also run once on the untouched repo
+   (baseline_extra.json), so its old failures are ignored too.
 Exit code 0 on PASS, 1 on FAIL, 2 when the tests could not run.
 
 Proof mode (--proof or SWEB_PROOF=1; arms A2 and B2): PASS also needs proof that the change fixes
@@ -36,7 +38,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common import changes, load_task, tdir  # noqa: E402
+from common import changes, load_index, load_task, tdir  # noqa: E402
 
 START, END = ">>>>> Start Test Output", ">>>>> End Test Output"
 TIMEOUT = int(os.environ.get("SWEB_TEST_TIMEOUT", "1200"))
@@ -153,6 +155,32 @@ def _exec(task: dict, changed: dict, deleted: list, extra: list) -> tuple[str, b
         return (e.stdout or b"").decode("utf-8", errors="replace") + f"\n[timed out after {TIMEOUT}s]", True
 
 
+def extra_baseline(task: dict, directives: list[str]) -> dict[str, str]:
+    """Statuses of extra (existing, outside the issue's area) test files on the untouched repo, cached."""
+    if not directives:
+        return {}
+    p = tdir(task["instance_id"]) / "baseline_extra.json"
+
+    def load() -> dict:
+        try:
+            return json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            return {"covered": [], "statuses": {}}
+
+    cache = load()
+    missing = [d for d in directives if d not in cache["covered"]]
+    if missing:
+        log, _ = _exec(task, {}, [], missing)
+        st = parse(task, log)
+        cache = load()
+        cache["covered"] = sorted(set(cache["covered"]) | set(missing))
+        cache["statuses"].update(st)
+        tmp = p.with_name(f"baseline_extra.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(cache), encoding="utf-8")
+        os.replace(tmp, p)
+    return cache["statuses"]
+
+
 def run(iid: str, work: Path | None, baseline: bool = False, proof: bool = False) -> dict:
     task = load_task(iid)
     t0 = time.time()
@@ -163,12 +191,13 @@ def run(iid: str, work: Path | None, baseline: bool = False, proof: bool = False
         if len(deleted) > 0.5 * task["files"]:
             raise SystemExit(f"swebench-test: {work} is not the repository root ({len(deleted)} of {task['files']} files missing)")
     gold = task["test_cmd"]
-    extra = []
+    extra, extra_files = [], {}
     for rel in sorted(changed):
         if is_test_file(rel):
             d = directive(task, rel)
             if d and d not in gold.split() and d not in extra:
                 extra.append(d)
+                extra_files[d] = rel
     log, timed_out = _exec(task, changed, deleted, extra)
     secs = time.time() - t0
     statuses = parse(task, log)
@@ -181,9 +210,13 @@ def run(iid: str, work: Path | None, baseline: bool = False, proof: bool = False
         (tdir(iid) / "baseline.log").write_text(log, encoding="utf-8")
         rec.update(passed=sum(1 for s in statuses.values() if s not in FAIL), baseline_failing=failing)
         return rec
-    base = json.loads((tdir(iid) / "baseline.json").read_text(encoding="utf-8"))["statuses"]
-    broke = sorted(t for t, s in base.items() if s == "PASSED" and (statuses.get(t) in FAIL or (ran and t not in statuses)))
-    broke += sorted(t for t, s in base.items() if s not in FAIL and s != "PASSED" and statuses.get(t) in FAIL)
+    gold_base = json.loads((tdir(iid) / "baseline.json").read_text(encoding="utf-8"))["statuses"]
+    index = load_index(iid)
+    extra_base = extra_baseline(task, [d for d in extra if extra_files[d] in index])
+    base = {**extra_base, **gold_base}
+    broke = sorted(t for t, s in gold_base.items() if s == "PASSED" and (statuses.get(t) in FAIL or (ran and t not in statuses)))
+    broke += sorted(t for t, s in gold_base.items() if s not in FAIL and s != "PASSED" and statuses.get(t) in FAIL)
+    broke += sorted(t for t, s in extra_base.items() if t not in gold_base and s not in FAIL and statuses.get(t) in FAIL)
     new_fail = sorted(t for t, s in statuses.items() if t not in base and s in FAIL)
     ignored = sorted(t for t, s in statuses.items() if t in base and base[t] in FAIL and s in FAIL)
     passed = sum(1 for s in statuses.values() if s not in FAIL)

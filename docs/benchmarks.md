@@ -16,7 +16,7 @@ __RESULTS__
 Same in both arms:
 - Model: `sonnet` (Claude Code resolved it to `claude-sonnet-5-5`), Claude Max plan through headless Claude Code.
 - Task text: the SWE-bench issue, plus "fix it, you may add tests, end with DONE or NOT DONE".
-- Tools: Read, Write, Edit, Glob, Grep, Bash. Bash runs only read-only commands and one test command: `swebench-test` in A, `throng grade` in B. Both run the same script (`bench/swebench/devtest.py`).
+- Tools: Read, Write, Edit, Glob, Grep, Bash. Bash runs read-only commands, file commands inside the repo (Claude Code's acceptEdits mode), and one test command: `swebench-test` in A, `throng grade` in B. Anything else (running Python, `git init`, docker) needs approval, so it is refused. Both test commands run the same script (`bench/swebench/devtest.py`).
 - Caps: 50 turns per Claude Code session, 60 minutes per task.
 - Claude Code flags: `--setting-sources project` (no user settings, so no user `Bash(*)` allow rule), hooks and plugins off, no MCP servers, no web, no subagents, no CLAUDE.md or auto-memory.
 

@@ -5,6 +5,8 @@ python bench/swebench/run_task.py --arm A|B --run <name> <instance> [--model son
 
 Arm A: Claude Code alone. `claude -p` in a fresh copy of the repo, tools Read/Write/Edit/Glob/Grep and
        one shell command, `swebench-test`.
+Arms A2 and B2: the same, with the test command in proof mode (devtest.py --proof): PASS also needs a
+       test that fails without the change and passes with it.
 Arm B: throng fan-out. `throng run --provider claude-code --pattern fanout --agents 3 --apply`: three
        `claude -p` workers in private copies, same tools except the shell command is `throng grade`,
        which runs the same swebench-test script through throng's engine (throng.toml check). The first
@@ -123,10 +125,13 @@ def devtest_runs(iid: str, arm: str, since: float) -> dict:
 
 def run_a(iid: str, out: Path, a) -> dict:
     task = load_task(iid)
-    work = tdir(iid) / "a"
+    arm = a.arm
+    work = tdir(iid) / arm.lower()
     copy_base(iid, work)
     prompt = TASK_TEXT.format(ps=task["problem_statement"].strip()) + A_TOOLS
-    env = base_env("A", iid, a.max_turns)
+    env = base_env(arm, iid, a.max_turns)
+    if arm == "A2":
+        env["SWEB_PROOF"] = "1"
     env["PATH"] = str(BIN) + os.pathsep + env["PATH"]
     env["SWEB_ROOT"] = str(work)
     cmd = [claude_exe(), "-p", "--output-format", "stream-json", "--verbose", "--model", a.model,
@@ -153,7 +158,7 @@ def run_a(iid: str, out: Path, a) -> dict:
     (out / "patch.diff").write_text(patch, encoding="utf-8", newline="\n")
     c = usage.claim(s.get("final_text", ""))
     rec = {
-        "arm": "A", "instance_id": iid, "wall_s": round(wall, 1), "timed_out": timed_out, "exit_code": p.returncode,
+        "arm": arm, "instance_id": iid, "wall_s": round(wall, 1), "timed_out": timed_out, "exit_code": p.returncode,
         "claim_line": c, "claimed_done": bool(c) if c is not None else bool(patch and s.get("result_subtype") == "success"),
         "claim_source": "DONE line" if c is not None else "fallback: success + non-empty patch",
         "patch_files": files, "patch_bytes": len(patch), "turns": s.get("num_turns"), "tool_calls": s.get("tool_calls"),
@@ -161,13 +166,13 @@ def run_a(iid: str, out: Path, a) -> dict:
         "tokens_exact": s.get("tokens_exact"),
         "claude_reported_cost_usd": s.get("claude_reported_cost_usd"), "model": s.get("model"),
         "result_subtype": s.get("result_subtype"), "is_error": s.get("is_error"), "tool_names": s.get("tool_names"),
-        "test_runs": devtest_runs(iid, "A", t0), "final_text": (s.get("final_text") or "")[-3000:],
+        "test_runs": devtest_runs(iid, arm, t0), "final_text": (s.get("final_text") or "")[-3000:],
     }
     return rec
 
 
-def throng_toml(iid: str) -> str:
-    run = f"{VENV_PY} {DEVTEST} --task {iid}"
+def throng_toml(iid: str, proof: bool = False) -> str:
+    run = f"{VENV_PY} {DEVTEST} --task {iid}" + (" --proof" if proof else "")
     if " " in str(VENV_PY) + str(DEVTEST):
         raise SystemExit("paths with spaces are not supported in the throng.toml check")
     return f'# Benchmark check: the task\'s tests in its Docker image (bench/swebench/devtest.py).\n[check.test]\nrun = "{run.replace(chr(92), chr(92) * 2)}"\n'
@@ -175,11 +180,12 @@ def throng_toml(iid: str) -> str:
 
 def run_b(iid: str, out: Path, a) -> dict:
     task = load_task(iid)
-    work = tdir(iid) / "b"
+    arm = a.arm
+    work = tdir(iid) / arm.lower()
     copy_base(iid, work)
-    (work / "throng.toml").write_text(throng_toml(iid), encoding="utf-8")
+    (work / "throng.toml").write_text(throng_toml(iid, proof=arm == "B2"), encoding="utf-8")
     prompt = TASK_TEXT.format(ps=task["problem_statement"].strip())
-    env = base_env("B", iid, a.max_turns)
+    env = base_env(arm, iid, a.max_turns)
     env["THRONG_HOME"] = str(WORK / "th")
     env["THRONG_TOOLS_HOME"] = str(WORK / "tools")
     env["PATH"] = str(THRONG.parent) + os.pathsep + env["PATH"]
@@ -230,20 +236,20 @@ def run_b(iid: str, out: Path, a) -> dict:
         patch, files = "", []
     (out / "patch.diff").write_text(patch, encoding="utf-8", newline="\n")
     rec = {
-        "arm": "B", "instance_id": iid, "wall_s": round(wall, 1), "timed_out": timed_out, "exit_code": p.returncode,
+        "arm": arm, "instance_id": iid, "wall_s": round(wall, 1), "timed_out": timed_out, "exit_code": p.returncode,
         "throng_status": status, "winner": (field("winner") or "").strip() or None,
         "claimed_done": verified, "claim_source": "throng engine verdict (status verified)",
         "patch_files": files, "patch_bytes": len(patch), "workers": workers,
         "tokens": tok, "tokens_total": sum(tok.get(k, 0) for k in usage.FIELDS), "cost_equiv_usd": round(cost_eq, 4),
         "claude_reported_cost_usd": round(reported, 4), "model": a.model,
-        "test_runs": devtest_runs(iid, "B", t0), "run_dir": run_dir,
+        "test_runs": devtest_runs(iid, arm, t0), "run_dir": run_dir,
     }
     return rec
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--arm", required=True, choices=["A", "B"])
+    ap.add_argument("--arm", required=True, choices=["A", "B", "A2", "B2"])
     ap.add_argument("--run", required=True)
     ap.add_argument("--model", default="sonnet")
     ap.add_argument("--max-turns", type=int, default=50)
@@ -260,8 +266,9 @@ def main() -> int:
     log = lambda m: print(f"{time.strftime('%H:%M:%S')} {a.arm} {a.instance}: {m}", flush=True)
     wait_for_ram(a.min_ram_gb, log)
     log("start")
-    rec = run_a(a.instance, out, a) if a.arm == "A" else run_b(a.instance, out, a)
-    rec.update(settings={"model": a.model, "max_turns": a.max_turns, "minutes": a.minutes, "agents": a.agents if a.arm == "B" else 1})
+    rec = run_a(a.instance, out, a) if a.arm in ("A", "A2") else run_b(a.instance, out, a)
+    rec.update(settings={"model": a.model, "max_turns": a.max_turns, "minutes": a.minutes, "agents": a.agents if a.arm in ("B", "B2") else 1,
+                         "proof_gate": a.arm in ("A2", "B2")})
     (out / "record.json").write_text(json.dumps(rec, indent=1), encoding="utf-8")
     log(f"done in {rec['wall_s']:.0f}s, claimed_done={rec['claimed_done']}, files={len(rec['patch_files'])}, tokens={rec['tokens_total']}, cost_eq=${rec['cost_equiv_usd']}")
     return 0

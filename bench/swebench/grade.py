@@ -22,7 +22,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import DATASET, RESULTS, WORK, _git, load_index, make_patch, task_ids, tdir  # noqa: E402
 
-MODEL = {"A": "claude-code-alone", "B": "throng-fanout", "gold": "gold", "B-unverified": "throng-unverified"}
+MODEL = {"A": "claude-code-alone", "B": "throng-fanout", "gold": "gold", "B-unverified": "throng-unverified",
+         "A2": "claude-code-alone-proof", "B2": "throng-fanout-proof", "B2-unverified": "throng-proof-unverified"}
 
 
 def throng_patch_to_git(iid: str, text: str) -> str:
@@ -72,16 +73,17 @@ def main() -> int:
             from swebench.harness.utils import load_swebench_dataset
             inst = load_swebench_dataset(DATASET, "test", [iid])[0]
             patch = inst["patch"]
-        elif a.arm == "B-unverified":
-            rec_p = root / "B" / iid / "record.json"
+        elif a.arm.endswith("-unverified"):
+            barm = a.arm.split("-")[0]
+            rec_p = root / barm / iid / "record.json"
             if not rec_p.exists():
                 continue
             rec = json.loads(rec_p.read_text(encoding="utf-8"))
             if rec.get("claimed_done"):
                 continue
-            up = root / "B" / iid / "throng-result.patch"
+            up = root / barm / iid / "throng-result.patch"
             patch = throng_patch_to_git(iid, up.read_text(encoding="utf-8")) if up.exists() else ""
-            (root / "B" / iid / "unverified.diff").write_text(patch, encoding="utf-8", newline="\n")
+            (root / barm / iid / "unverified.diff").write_text(patch, encoding="utf-8", newline="\n")
         else:
             p = root / a.arm / iid / "patch.diff"
             if not p.exists():
