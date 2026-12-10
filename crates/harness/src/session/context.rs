@@ -88,10 +88,15 @@ pub fn languages(ws: &WorkspaceState) -> Vec<(String, usize)> {
     v
 }
 
-/// Swap point for the repo map. Uses the harness repo map when it exists;
-/// until then a directory outline with the files' top-level definitions.
+/// The repo map (ranked symbols, `crate::repomap`); a plain outline of
+/// top-level definitions when the map finds nothing it can parse.
 pub fn repo_map_text(ws: &WorkspaceState, focus: &str, max_tokens: usize) -> String {
-    outline(ws, focus, max_tokens)
+    let m = crate::repomap::render_state(ws, focus, max_tokens);
+    if m.trim().is_empty() {
+        outline(ws, focus, max_tokens)
+    } else {
+        m
+    }
 }
 
 fn def_re() -> &'static Regex {

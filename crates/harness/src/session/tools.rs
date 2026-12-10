@@ -24,11 +24,7 @@ pub fn lead_specs(mode: Mode) -> Vec<ToolSpec> {
         "Ranked code search: files that best match the words of a query (identifiers, concepts), with their best matching lines. Use it to find where something lives when you do not know the exact text.",
         json!({"type":"object","properties":{"query":{"type":"string"},"glob":{"type":"string","description":"optional file filter such as src/**/*.rs"}},"required":["query"]}),
     ));
-    v.push(t(
-        "repo_map",
-        "A compact map of the repository: the most relevant files with their top-level definitions. Optional focus (words or paths to rank first) and max_tokens (default 1500).",
-        json!({"type":"object","properties":{"focus":{"type":"string"},"max_tokens":{"type":"integer"}},"required":[]}),
-    ));
+    v.extend(pick("repo_map"));
     v.extend(pick("edit_file"));
     v.extend(pick("write_file"));
     v.push(t(
