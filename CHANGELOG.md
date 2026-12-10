@@ -8,6 +8,9 @@ Release notes come from this file: the release job publishes the section whose h
 - Add `sandbox = "off" | "standard" | "strict"` (`.throng/config.toml`, user config or `THRONG_SANDBOX`). Strict limits reads to the repo, toolchains and system folders and adds a seccomp filter on Linux. Check results end with the active sandbox.
 - Add `throng sandbox`: shows the level and what enforces it; `--reset-labels` removes every Windows label throng set.
 - Keep the cargo home read-only for builds: warm-up runs `cargo fetch` first, so build scripts cannot change crate sources other projects use.
+- Add `throng arena` (build with `--features arena`): red proposes scenarios (a fixture repo, a task, typed faults, a seed), blue runs throng's own swarm to patch throng, and a deterministic referee checks 8 invariants on every run. Scenarios that break one go into a permanent archive and replay from their seed. A patch is kept on `arena/gen-N` only if resilience rises, no archived scenario regresses, the test suite passes and benchmark wall time drops no more than 3%. `throng arena pin` hashes the protected set (referee, catalog, archive format, sandbox, guard, redactor, CI, the `arena` feature flags); a changed hash aborts the generation.
+- Add fault hooks to the engine and harness behind the `arena` cargo feature (off by default, never in release builds): process spawn and exit, build slots, cache reads and writes, model calls, tool output.
+- Add an Arena view to the UI: resilience, recovery, containment and benchmark curves per generation, the archived scenarios and the kept patches.
 
 ## 0.3.0 (2026-12-10)
 
