@@ -24,7 +24,6 @@ jobs:
     runs-on: ubuntu-latest
     # The codebase predates rustfmt.toml. Report only until one `cargo fmt --all`
     # lands on main, then delete this line.
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
