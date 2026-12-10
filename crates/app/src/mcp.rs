@@ -29,7 +29,7 @@ fn tools() -> Value {
                 "repo": repo,
                 "goal": {"type": "string", "description": "What the swarm must achieve, stated so a test run can confirm it."},
                 "agents": {"type": "integer", "minimum": 1, "maximum": 5000, "description": "Number of agents (default 6)."},
-                "pattern": {"type": "string", "enum": ["fanout", "map", "pipeline", "continuous", "improve"], "description": "fanout (default): same goal, best verified wins. map: one agent per item. pipeline: plan, implement, review. continuous: coordinator keeps spawning work until the budget ends. improve: self-improving rounds (see throng_improve)."},
+                "pattern": {"type": "string", "enum": ["fanout", "map", "pipeline", "continuous", "improve", "solve"], "description": "fanout (default): same goal, best verified wins. map: one agent per item. pipeline: plan, implement, review. continuous: coordinator keeps spawning work until the budget ends. improve: self-improving rounds (see throng_improve). solve: issue resolution (reproduction tests, candidate patches, selection matrix)."},
                 "items": {"type": "string", "description": "map pattern: newline-separated work items (or a glob of files)."},
                 "provider": {"type": "string", "enum": ["ollama", "anthropic", "openai"], "description": "Model provider (default ollama, local and free)."},
                 "model": {"type": "string", "description": "Model name (default: qwen3.8:27b for ollama)."},

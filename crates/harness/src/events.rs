@@ -193,6 +193,16 @@ pub enum SwarmEvent {
     },
     /// Swarm-level prompt-cache metrics, emitted when the swarm finishes.
     /// `prefix_cache_hit_ratio` = cache_read / (input + cache_read), over all agents.
+    /// Solve: the candidate x test selection matrix. `matrix[c][t]` is whether
+    /// candidate `c` passed test `t`; `scores` are human-readable per candidate.
+    Selection {
+        swarm: String,
+        candidates: Vec<String>,
+        tests: Vec<String>,
+        matrix: Vec<Vec<bool>>,
+        scores: Vec<String>,
+        selected: Option<String>,
+    },
     Metrics {
         swarm: String,
         input_tokens: u64,

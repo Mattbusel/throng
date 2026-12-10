@@ -25,7 +25,7 @@ pub struct RunArgs {
     pub model: Option<String>,
     #[arg(long)]
     pub base_url: Option<String>,
-    /// fanout | map | pipeline | continuous
+    /// fanout | map | pipeline | continuous | improve | target | solve
     #[arg(long, default_value = "fanout")]
     pub pattern: String,
     /// Map pattern: one work item per file matching this glob.

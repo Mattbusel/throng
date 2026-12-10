@@ -1658,8 +1658,8 @@ impl Session {
             return Ok((false, "goal is required".into()));
         }
         let pattern: Pattern = if pattern.trim().is_empty() { Pattern::FanOut } else { pattern.parse()? };
-        if !matches!(pattern, Pattern::FanOut | Pattern::Map | Pattern::Target | Pattern::Pipeline) {
-            return Ok((false, "pattern must be fanout, map or target".into()));
+        if !matches!(pattern, Pattern::FanOut | Pattern::Map | Pattern::Target | Pattern::Pipeline | Pattern::Solve) {
+            return Ok((false, "pattern must be fanout, map, target or solve".into()));
         }
         let items: Vec<String> = items.and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
         let default_agents = self.inner.cfg.session.swarm_agents.unwrap_or(3);

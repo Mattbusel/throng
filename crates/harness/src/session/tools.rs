@@ -49,10 +49,10 @@ pub fn lead_specs_with(mode: Mode, extra: Vec<ToolSpec>) -> Vec<ToolSpec> {
     ));
     v.push(t(
         "swarm",
-        "Start a swarm of agents on a sub-goal. Each agent works in its own copy of your current workspace; the engine verifies results and only a verified change merges back into your workspace. pattern: fanout (several independent attempts at the same goal, first verified wins: hard bugs), map (one agent per item in `items`, results merged: independent changes across files), target (rounds of agents driving a failing test suite green). Returns the verified diff or why nothing verified.",
+        "Start a swarm of agents on a sub-goal. Each agent works in its own copy of your current workspace; the engine verifies results and only a verified change merges back into your workspace. pattern: fanout (several independent attempts at the same goal, first verified wins: hard bugs), map (one agent per item in `items`, results merged: independent changes across files), target (rounds of agents driving a failing test suite green), solve (issue resolution: agents write failing reproduction tests, several candidate patches are run against them and the existing suite, the best is selected). Returns the verified diff or why nothing verified.",
         json!({"type":"object","properties":{
             "goal":{"type":"string","description":"What the swarm must achieve, self-contained: the agents do not see this conversation."},
-            "pattern":{"type":"string","enum":["fanout","map","target"]},
+            "pattern":{"type":"string","enum":["fanout","map","target","solve"]},
             "agents":{"type":"integer","description":"How many agents (fanout, target) or how many at once (map). Default 3."},
             "items":{"type":"array","items":{"type":"string"},"description":"map: one self-contained instruction per item, naming the file(s) it changes."}
         },"required":["goal","pattern"]}),

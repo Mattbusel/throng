@@ -16,6 +16,8 @@ use std::collections::{BTreeMap, HashSet};
 
 #[path = "target.rs"]
 pub mod target;
+#[path = "solve.rs"]
+pub mod solve;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -36,6 +38,9 @@ pub enum Pattern {
     Improve,
     /// Drive a failing test suite to passing, round after round.
     Target,
+    /// Issue resolution: reproduce, patch with several candidates, select by
+    /// running the candidate x test matrix through the engine.
+    Solve,
 }
 
 impl std::str::FromStr for Pattern {
@@ -48,7 +53,8 @@ impl std::str::FromStr for Pattern {
             "continuous" | "auto" | "autonomous" => Pattern::Continuous,
             "improve" | "better" | "make_better" => Pattern::Improve,
             "target" | "tests" | "make_pass" => Pattern::Target,
-            o => return Err(anyhow!("unknown pattern '{o}' (fanout, map, pipeline, continuous, improve, target)")),
+            "solve" | "resolve" | "issue" => Pattern::Solve,
+            o => return Err(anyhow!("unknown pattern '{o}' (fanout, map, pipeline, continuous, improve, target, solve)")),
         })
     }
 }
@@ -132,6 +138,11 @@ pub struct SwarmSpec {
     pub reviewer: Option<ProviderConfig>,
     #[serde(default)]
     pub reflector: Option<ProviderConfig>,
+    /// Solve: reproduction agents (default 2) and patch candidates (default 4).
+    #[serde(default)]
+    pub solve_repro: Option<usize>,
+    #[serde(default)]
+    pub solve_patch: Option<usize>,
 }
 
 fn yes() -> bool {
@@ -168,6 +179,8 @@ impl SwarmSpec {
             worker: None,
             reviewer: None,
             reflector: None,
+            solve_repro: None,
+            solve_patch: None,
         }
     }
 
@@ -689,6 +702,7 @@ impl Swarm {
                 let (st, n, s) = self.target(&project, &base, &tree).await?;
                 (st, None, n, s)
             }
+            Pattern::Solve => self.solve(&project, &base, &tree).await?,
         };
         // Final verification of what we would hand back.
         // Started from a given state: unchanged means no change.
