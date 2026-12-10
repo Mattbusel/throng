@@ -22,7 +22,9 @@ static PRESETS: &[Preset] = &[
     Preset { name: "together", base_url: "https://api.together.xyz/v1", key_env: Some("TOGETHER_API_KEY"), default_model: "Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8", headers: &[] },
     Preset { name: "fireworks", base_url: "https://api.fireworks.ai/inference/v1", key_env: Some("FIREWORKS_API_KEY"), default_model: "accounts/fireworks/models/qwen3-coder-480b-a35b-instruct", headers: &[] },
     Preset { name: "cerebras", base_url: "https://api.cerebras.ai/v1", key_env: Some("CEREBRAS_API_KEY"), default_model: "qwen-3-coder-480b", headers: &[] },
-    Preset { name: "github-models", base_url: "https://models.github.ai/inference", key_env: Some("GITHUB_TOKEN"), default_model: "openai/gpt-4.1", headers: &[] },
+    Preset { name: "moonshot", base_url: "https://api.moonshot.ai/v1", key_env: Some("MOONSHOT_API_KEY"), default_model: "kimi-k2-0905-preview", headers: &[] },
+    Preset { name: "zai", base_url: "https://api.z.ai/api/paas/v4", key_env: Some("ZAI_API_KEY"), default_model: "glm-4.6", headers: &[] },
+    Preset { name: "qwen", base_url: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", key_env: Some("DASHSCOPE_API_KEY"), default_model: "qwen3-coder-plus", headers: &[] },
     Preset { name: "lmstudio", base_url: "http://localhost:1234/v1", key_env: None, default_model: "", headers: &[] },
     Preset { name: "vllm", base_url: "http://localhost:8000/v1", key_env: None, default_model: "", headers: &[] },
 ];
@@ -84,7 +86,7 @@ mod tests {
 
     #[test]
     fn every_preset_resolves() {
-        assert_eq!(presets().len(), 11);
+        assert_eq!(presets().len(), 13);
         for p in presets() {
             assert!(preset(p.name).is_some());
             let prov = build_provider(&cfg(p.name)).unwrap();
