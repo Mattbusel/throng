@@ -9,6 +9,7 @@
 
 pub mod cache;
 pub mod cpu;
+pub mod detect;
 #[cfg(windows)]
 pub mod hidden;
 pub mod lanes;
@@ -531,7 +532,7 @@ impl Engine {
             profiles.push(p("fmt", &["fmt", "--all", "--", "--check"]));
             profiles.push(p("build", &["build", "--message-format=short"]));
         }
-        profiles.extend(read_custom_profiles(&base.root));
+        profiles.extend(generic_profiles(&base.root, kind == ProjectKind::Rust));
         // Several throng processes (desktop app, terminal, MCP) can share one
         // data dir: the result cache is shared, build slots are per process.
         let dir_name = if self.inner.instance == 0 { id.clone() } else { format!("{id}-i{}", self.inner.instance) };
@@ -1241,7 +1242,7 @@ impl Engine {
                         key: hex(k),
                         ok: code == 0,
                         exit_code: code,
-                        counts: rust::parse_test_counts(&out),
+                        counts: rust::parse_test_counts(&out).or_else(|| detect::parse_counts(&out)),
                         failing: rust::failing_tests(&out),
                         flaky: vec![],
                         output: out,
@@ -1682,6 +1683,17 @@ struct CustomCheck {
 
 /// `throng.toml` at the repo root declares checks for any language:
 /// `[check.test] run = "npm test"  inputs = ["src/**", "package.json"]`.
+/// Custom `throng.toml` checks; when there are none and the project is not
+/// Rust, fall back to ecosystem detection.
+pub fn generic_profiles(root: &Path, rust: bool) -> Vec<Profile> {
+    let v = read_custom_profiles(root);
+    if v.is_empty() && !rust {
+        detect::detect_profiles(root)
+    } else {
+        v
+    }
+}
+
 fn read_custom_profiles(root: &Path) -> Vec<Profile> {
     let Ok(txt) = std::fs::read_to_string(root.join("throng.toml")) else { return vec![] };
     let Ok(t) = toml::from_str::<ThrongToml>(&txt) else { return vec![] };
