@@ -1281,9 +1281,13 @@ impl Session {
                                     fb.push_str(&format!("--- {} (exit {}) failing: {}\n{}\n", u.unit, u.exit_code, u.failing.join(", "), compact::head_tail(&u.output_tail, 3000)));
                                 }
                                 if gate_fail {
-                                    fb = format!("[throng] The tests pass but the verification gate failed: {detail}\nFix it (remove hardcoded secrets, read them from the environment instead) and run check.");
+                                    fb = format!(
+                                        "[throng] The tests pass but the verification gate failed: {detail}\nFix it (remove hardcoded secrets, read them from the environment instead) and run check."
+                                    );
                                 } else if tamper_fail {
-                                    fb = format!("[throng] The tests pass, but only because the tests were weakened: {detail}\nRestore the tests (new tests are fine) and fix the code instead, then run check.");
+                                    fb = format!(
+                                        "[throng] The tests pass, but only because the tests were weakened: {detail}\nRestore the tests (new tests are fine) and fix the code instead, then run check."
+                                    );
                                 } else if mutation_fail {
                                     fb = format!("[throng] The tests pass but do not catch mutations of your changed lines: {detail}\nAdd or strengthen tests so these mutants fail, then run check.");
                                 } else {

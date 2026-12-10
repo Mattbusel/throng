@@ -38,7 +38,17 @@ pub struct GateResult {
 
 impl GateResult {
     pub fn line(&self) -> String {
-        format!("{} {}", self.profile, if !self.installed { "not installed" } else if self.ok { "pass" } else { "FAIL" })
+        format!(
+            "{} {}",
+            self.profile,
+            if !self.installed {
+                "not installed"
+            } else if self.ok {
+                "pass"
+            } else {
+                "FAIL"
+            }
+        )
     }
 }
 
@@ -165,4 +175,3 @@ pub async fn run_security(profile: &str, base: &WorkspaceState, state: &Workspac
 pub fn passes(r: &GateResult) -> bool {
     r.ok && r.installed
 }
-

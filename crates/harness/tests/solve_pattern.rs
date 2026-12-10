@@ -150,11 +150,7 @@ async fn adaptive_solve_stops_after_the_first_verified_patch() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn adaptive_solve_escalates_when_the_first_patch_fails() {
-    let patches = vec![
-        vec![call("edit_file", edit("a - b", "a * b")), finish()],
-        vec![call("edit_file", edit("a - b", "a + b")), finish()],
-        vec![call("edit_file", edit("a - b", "a + b")), finish()],
-    ];
+    let patches = vec![vec![call("edit_file", edit("a - b", "a * b")), finish()], vec![call("edit_file", edit("a - b", "a + b")), finish()], vec![call("edit_file", edit("a - b", "a + b")), finish()]];
     let (r, evs) = run_with("mock-solve-e", vec![("repro-0", "tests/repro_0.rs", FAILING)], 1, patches, Escalation::Adaptive).await;
     let (cands, _, _, selected) = selection(&evs);
     assert_eq!(cands, vec!["patch-0", "patch-1", "patch-2"]);

@@ -813,7 +813,24 @@ pub async fn run_agent(spec: AgentSpec, rt: Runtime) -> AgentResult {
     let tokens = rt.budget.agent_tokens(&id);
     set_state(state, &summary);
     emit(SwarmEvent::AgentDone { agent: id.clone(), state, summary: summary.chars().take(600).collect(), files_changed, added, removed, steps, tokens });
-    AgentResult { id, role: spec.role, state, summary, final_state, check, steps, tokens, files_changed, added, removed, error, wall_ms: t0.elapsed().as_millis() as u64, transcript: msgs, lessons, strategy: None }
+    AgentResult {
+        id,
+        role: spec.role,
+        state,
+        summary,
+        final_state,
+        check,
+        steps,
+        tokens,
+        files_changed,
+        added,
+        removed,
+        error,
+        wall_ms: t0.elapsed().as_millis() as u64,
+        transcript: msgs,
+        lessons,
+        strategy: None,
+    }
 }
 
 #[cfg(test)]

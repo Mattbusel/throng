@@ -272,7 +272,12 @@ impl Swarm {
                 let gist = chk.and_then(|r| r.units.iter().find(|u| !u.ok).map(|u| format!("{}: {}", u.unit, crate::swarm::failure_gist(&u.output)))).unwrap_or_default();
                 let failing: Vec<String> = chk.map(|r| r.units.iter().flat_map(|u| u.failing.clone()).take(8).collect()).unwrap_or_default();
                 let files = changed_between(&start, &live[i].1);
-                fail_notes.push(format!("Attempt {id} failed.\nFailure output: {detail}; failing tests: {}\n{gist}\nIts diff: changed {} ({} added/removed lines)", failing.join(", "), files.join(", "), d.len()));
+                fail_notes.push(format!(
+                    "Attempt {id} failed.\nFailure output: {detail}; failing tests: {}\n{gist}\nIts diff: changed {} ({} added/removed lines)",
+                    failing.join(", "),
+                    files.join(", "),
+                    d.len()
+                ));
                 let agreement: f64 = live.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, o)| jaccard(d, &o.2)).sum();
                 rows.push(Row { id: id.clone(), repro_passed: passed.iter().take(repro_units.len()).filter(|b| **b).count(), passed, broke, lines: d.len(), agreement, detail });
             }
@@ -336,7 +341,8 @@ impl Swarm {
             table.push_str(&format!("[{i}] {c}\n"));
         }
         let mode = if repro_units.is_empty() { "no reproduction test was kept; selected on the existing test profile" } else { "selected on reproduction tests, then regressions, then diff size" };
-        let summary = format!("solve: selected {} of {} candidates ({mode}){}\n{}\n{}{}", winner.id, rows.len(), if ok { "" } else { "; no candidate fully passed" }, notes.join("\n"), table, self.waves_text());
+        let summary =
+            format!("solve: selected {} of {} candidates ({mode}){}\n{}\n{}{}", winner.id, rows.len(), if ok { "" } else { "; no candidate fully passed" }, notes.join("\n"), table, self.waves_text());
         let st = live.iter().find(|l| l.0 == winner.id).map(|l| l.1.clone()).unwrap_or_else(|| base.clone());
         Ok((st, Some(winner.id.clone()), verified_n, summary))
     }

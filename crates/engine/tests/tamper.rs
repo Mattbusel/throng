@@ -101,7 +101,8 @@ fn python_findings() {
     assert!(compare_file("src/helpers.py", Some(PY), Some(&gone)).is_empty());
 }
 
-const TS: &str = "describe('x', () => {\n  it('adds', () => {\n    expect(add(1, 2)).toBe(3);\n    expect(add(2, 2)).toBe(4);\n  });\n  test('subs', () => {\n    expect(sub(2, 1)).toBe(1);\n  });\n});\n";
+const TS: &str =
+    "describe('x', () => {\n  it('adds', () => {\n    expect(add(1, 2)).toBe(3);\n    expect(add(2, 2)).toBe(4);\n  });\n  test('subs', () => {\n    expect(sub(2, 1)).toBe(1);\n  });\n});\n";
 
 #[test]
 fn typescript_findings() {

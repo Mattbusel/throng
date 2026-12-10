@@ -11,15 +11,16 @@ pub mod cache;
 pub mod cpu;
 pub mod detect;
 pub mod fastcopy;
+pub mod faults;
 pub mod gate;
 #[cfg(windows)]
 pub mod hidden;
+pub mod keyscan;
 pub mod lanes;
 pub mod mutate;
 pub mod proc;
 pub mod remote_cache;
 pub mod rust;
-pub mod keyscan;
 pub use keyscan as secrets;
 pub mod sandbox;
 pub mod slots;
@@ -70,6 +71,9 @@ pub struct EngineConfig {
     /// Shared remote cache level (None = local only). `default_in` reads the
     /// environment and user config; projects may add `[cache]` in .throng/config.toml.
     pub remote_cache: Option<remote_cache::RemoteConfig>,
+    /// Most compile processes one job may start (CARGO_BUILD_JOBS). `None`:
+    /// follow the job's core lanes.
+    pub max_build_jobs: Option<usize>,
     /// OS sandbox level for every job. `None`: per project, from
     /// THRONG_SANDBOX, `.throng/config.toml` or the user config (see `sandbox`).
     pub sandbox: Option<sandbox::Level>,
@@ -90,6 +94,7 @@ impl EngineConfig {
             pin_lanes: true,
             persist_cache: true,
             remote_cache: remote_cache::RemoteConfig::resolve(None),
+            max_build_jobs: None,
             sandbox: None,
             sandbox_home: None,
         }
@@ -363,6 +368,9 @@ struct Inner {
     _instance_lock: Option<std::fs::File>,
     counters: Counters,
     lanes_now: Mutex<HashMap<u64, Vec<usize>>>,
+    /// The arena's fault hook (see `faults`).
+    #[cfg(feature = "arena")]
+    faults: parking_lot::RwLock<Option<Arc<dyn faults::FaultHook>>>,
 }
 
 #[derive(Clone)]
@@ -453,6 +461,15 @@ fn toolchain_salt() -> Vec<u8> {
 impl Engine {
     /// Record a deterministic result: local first, then the shared remote level.
     async fn store(&self, k: Hash, r: UnitResult) {
+        #[cfg(feature = "arena")]
+        let r = {
+            let mut r = r;
+            if let Some(h) = self.faults() {
+                let agent = r.ran_for.clone();
+                h.cache_write(&agent, &hex(&k), &mut r);
+            }
+            r
+        };
         let r = self.inner.cache.put(k, r);
         let remote = self.inner.remote.read().clone();
         if let Some(rc) = remote {
@@ -480,12 +497,80 @@ impl Engine {
             projects: Mutex::new(HashMap::new()),
             counters: Counters::default(),
             lanes_now: Mutex::new(HashMap::new()),
+            #[cfg(feature = "arena")]
+            faults: parking_lot::RwLock::new(None),
             cfg,
         });
         let e = Engine { inner };
         let d = e.clone();
         tokio::spawn(async move { d.dispatch_loop().await });
         e
+    }
+
+    /// Arena: route this engine's jobs, slots and cache through `hook`.
+    #[cfg(feature = "arena")]
+    pub fn set_faults(&self, hook: Option<Arc<dyn faults::FaultHook>>) {
+        *self.inner.faults.write() = hook;
+    }
+
+    /// Arena: the fault hook, if one is set.
+    #[cfg(feature = "arena")]
+    pub fn faults(&self) -> Option<Arc<dyn faults::FaultHook>> {
+        self.inner.faults.read().clone()
+    }
+
+    /// Arena: every cached result in memory, as (key, ok, digest of the exit
+    /// code and failing tests), sorted by key. Containment compares it across
+    /// runs; output text is left out because it carries timings.
+    #[cfg(feature = "arena")]
+    pub fn cache_digest(&self) -> Vec<(String, bool, String)> {
+        self.inner.cache.entries().into_iter().map(|(k, r)| (hex(&k), r.ok, hex(&tree::hash_bytes(format!("{}:{:?}", r.exit_code, r.failing).as_bytes()))[..16].to_string())).collect()
+    }
+
+    /// A cached result for `agent`, through the arena's hook when one is set.
+    fn cache_get(&self, _agent: &str, k: &Hash) -> Option<Arc<UnitResult>> {
+        let r = self.inner.cache.get(k)?;
+        #[cfg(feature = "arena")]
+        if let Some(h) = self.faults() {
+            if let Some(x) = h.cache_read(_agent, &hex(k), &r) {
+                return Some(Arc::new(x));
+            }
+        }
+        Some(r)
+    }
+
+    /// Start a job's process, through the arena's hook when one is set.
+    async fn spawn_job(&self, _site: faults::Site, obj: &Arc<JobObject>, spec: Spawn<'_>, cancel: &Token) -> Result<proc::Captured> {
+        #[cfg(feature = "arena")]
+        if let Some(h) = self.faults() {
+            match h.before_spawn(&_site) {
+                Some(faults::SpawnFault::Fail { exit_code, output }) => return Ok(proc::Captured { exit_code, output, ..Default::default() }),
+                Some(faults::SpawnFault::Timeout) => return Ok(proc::Captured { exit_code: -1, output: "[throng: timed out]".into(), timed_out: true, ..Default::default() }),
+                Some(faults::SpawnFault::Delay { ms }) => tokio::time::sleep(Duration::from_millis(ms)).await,
+                None => {}
+            }
+            let mut r = run_in_job(obj, spec, cancel).await;
+            if let Ok(c) = r.as_mut() {
+                h.after_run(&_site, &mut c.exit_code, &mut c.output);
+            }
+            return r;
+        }
+        run_in_job(obj, spec, cancel).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_capturing_json(
+        &self,
+        site: faults::Site,
+        obj: &Arc<JobObject>,
+        prog: &str,
+        args: &[String],
+        cwd: &Path,
+        env: &[(String, String)],
+        timeout: Duration,
+        cancel: &Token,
+    ) -> (proc::Captured, Vec<String>) {
+        run_capturing_json_with(self, site, obj, prog, args, cwd, env, timeout, cancel).await
     }
 
     pub fn config(&self) -> &EngineConfig {
@@ -710,7 +795,7 @@ impl Engine {
             for (u, k) in &plan {
                 if fresh && attempts == 1 {
                     missing.push((u.clone(), *k));
-                } else if self.inner.cache.get(k).is_some() {
+                } else if self.cache_get(agent, k).is_some() {
                     cached += 1;
                 } else if let Some(r) = match &remote {
                     Some(rc) => rc.get(k).await,
@@ -725,7 +810,7 @@ impl Engine {
             }
             self.inner.counters.remote_hits.fetch_add(remote_n as u64, Ordering::Relaxed);
             if missing.is_empty() {
-                let units: Vec<UnitResult> = plan.iter().filter_map(|(_, k)| self.inner.cache.get(k)).map(|r| (*r).clone()).collect();
+                let units: Vec<UnitResult> = plan.iter().filter_map(|(_, k)| self.cache_get(agent, k)).map(|r| (*r).clone()).collect();
                 let saved: u64 = units.iter().map(|u| u.duration_ms).sum();
                 let outcome = if attempts == 1 && remote_n > 0 {
                     Outcome::RemoteHit
@@ -811,7 +896,7 @@ impl Engine {
                 let units: Vec<UnitResult> = plan
                     .iter()
                     .map(|(u, k)| {
-                        self.inner.cache.get(k).map(|r| (*r).clone()).unwrap_or_else(|| UnitResult {
+                        self.cache_get(agent, k).map(|r| (*r).clone()).unwrap_or_else(|| UnitResult {
                             unit: u.id.clone(),
                             key: hex(k),
                             ok: false,
@@ -1180,7 +1265,25 @@ impl Engine {
                 match synced {
                     Ok((s, Ok(_))) => {
                         let mut s = s;
-                        let r = self.execute(&job, &mut s, &obj).await;
+                        #[cfg(feature = "arena")]
+                        let slot_fault = self.faults().and_then(|h| {
+                            let phase = match &job.payload {
+                                Payload::Warmup => faults::Phase::Warmup,
+                                Payload::Command { .. } => faults::Phase::Command,
+                                Payload::Check { .. } => faults::Phase::Build,
+                            };
+                            let agent = job.shared.lock().agent.clone();
+                            h.on_slot(&faults::Site::new(&agent, phase, "slot"), &s.src, &s.target)
+                        });
+                        #[cfg(not(feature = "arena"))]
+                        let slot_fault: Option<String> = None;
+                        let r = match slot_fault {
+                            Some(e) => {
+                                self.fail_units(&job, &format!("engine: could not prepare build slot: {e}"));
+                                (false, 0)
+                            }
+                            None => self.execute(&job, &mut s, &obj).await,
+                        };
                         ok = r.0;
                         units_done = r.1;
                         s.last_agent = Some(job.shared.lock().agent.clone());
@@ -1286,7 +1389,8 @@ impl Engine {
         // less than an even share of the machine per slot.
         let lanes = self.inner.topo.len().max(2);
         let share = lanes / self.inner.cfg.slots_per_project.max(1);
-        let n = if test_threads == 0 { lanes } else { (test_threads * 2).max(share).clamp(2, lanes) }.to_string();
+        let n = if test_threads == 0 { lanes } else { (test_threads * 2).max(share).clamp(2, lanes) };
+        let n = self.inner.cfg.max_build_jobs.map(|m| n.min(m.max(1))).unwrap_or(n).to_string();
         let mut env = vec![
             ("CARGO_TARGET_DIR".to_string(), slot.target.to_string_lossy().to_string()),
             ("CARGO_TERM_COLOR".to_string(), "never".to_string()),
@@ -1321,14 +1425,14 @@ impl Engine {
                     // scripts cannot write the cargo home.
                     obj.set_sandbox(self.job_sandbox(&job.project, slot, false, true).await);
                     let fetch = vec!["fetch".to_string()];
-                    let (f, _) = run_capturing_json(obj, "cargo", &fetch, &slot.src, &env, timeout, &cancel).await;
+                    let (f, _) = self.run_capturing_json(faults::Site::new("engine", faults::Phase::Warmup, "fetch"), obj, "cargo", &fetch, &slot.src, &env, timeout, &cancel).await;
                     if f.exit_code != 0 {
                         tracing::info!("warm-up fetch for {} failed (exit {}); building with what is cached", job.project.name, f.exit_code);
                     }
                     obj.set_sandbox(self.job_sandbox(&job.project, slot, false, false).await);
                 }
                 let args: Vec<String> = ["test", "--no-run", "--message-format=json-render-diagnostics"].iter().map(|s| s.to_string()).collect();
-                let (cap, lines) = run_capturing_json(obj, "cargo", &args, &slot.src, &env, timeout, &cancel).await;
+                let (cap, lines) = self.run_capturing_json(faults::Site::new("engine", faults::Phase::Warmup, "warmup"), obj, "cargo", &args, &slot.src, &env, timeout, &cancel).await;
                 let _ = std::fs::write(job.project.dir.join("warmup.log"), &cap.output);
                 if cap.exit_code != 0 {
                     // No template: a failed build may have left half-written
@@ -1352,7 +1456,9 @@ impl Engine {
                 obj.set_sandbox(self.job_sandbox(&job.project, slot, offline, !offline).await);
                 let (prog, args) = shell_argv(argv);
                 let t = Instant::now();
-                let r = run_in_job(obj, Spawn { program: &prog, args: &args, cwd: &slot.src, env: &env, timeout: *timeout }, &cancel).await;
+                let r = self
+                    .spawn_job(faults::Site::new(&agent, faults::Phase::Command, "command"), obj, Spawn { program: &prog, args: &args, cwd: &slot.src, env: &env, timeout: *timeout }, &cancel)
+                    .await;
                 // Pick up files the command changed.
                 slot.refresh(&self.inner.memo);
                 let diff = slot.diff_against(&job.state);
@@ -1396,7 +1502,8 @@ impl Engine {
                     } else {
                         shell_argv(&[profile.program.clone()].into_iter().chain(profile.args.clone()).collect::<Vec<_>>())
                     };
-                    let r = run_in_job(obj, Spawn { program: &prog, args: &args, cwd: &slot.src, env: &env, timeout }, &cancel).await;
+                    let r =
+                        self.spawn_job(faults::Site::new(&agent, faults::Phase::Test, &profile.name), obj, Spawn { program: &prog, args: &args, cwd: &slot.src, env: &env, timeout }, &cancel).await;
                     if cancel.is_cancelled() {
                         return (false, 0);
                     }
@@ -1460,7 +1567,7 @@ impl Engine {
                     UnitKind::Doc => {}
                 }
             }
-            let (mut cap, mut lines) = run_capturing_json(obj, "cargo", &args, &slot.src, env, timeout, cancel).await;
+            let (mut cap, mut lines) = self.run_capturing_json(faults::Site::new(agent, faults::Phase::Build, "build"), obj, "cargo", &args, &slot.src, env, timeout, cancel).await;
             if cancel.is_cancelled() {
                 return (false, 0);
             }
@@ -1474,7 +1581,7 @@ impl Engine {
                     }
                     tokio::time::sleep(Duration::from_millis(500)).await;
                 }
-                let again = run_capturing_json(obj, "cargo", &args, &slot.src, env, timeout, cancel).await;
+                let again = self.run_capturing_json(faults::Site::new(agent, faults::Phase::Build, "build"), obj, "cargo", &args, &slot.src, env, timeout, cancel).await;
                 cap = again.0;
                 lines = again.1;
                 if cancel.is_cancelled() {
@@ -1576,9 +1683,10 @@ impl Engine {
             let u = u.clone();
             let k = *k;
             let agent = agent.to_string();
+            let me = self.clone();
             futs.push(async move {
                 let t = Instant::now();
-                let r = run_in_job(&obj, Spawn { program: &prog, args: &args, cwd: &cwd, env: &env, timeout }, &cancel).await;
+                let r = me.spawn_job(faults::Site::new(&agent, faults::Phase::Test, &u.id), &obj, Spawn { program: &prog, args: &args, cwd: &cwd, env: &env, timeout }, &cancel).await;
                 (u, k, r, t.elapsed(), agent, prog, cwd, env)
             });
         }
@@ -1605,7 +1713,7 @@ impl Engine {
             if code != 0 && u.kind != UnitKind::Doc && !failing.is_empty() && failing.len() <= 20 && !cancel.is_cancelled() {
                 let mut args: Vec<String> = failing.clone();
                 args.extend(["--exact".to_string(), "--test-threads".to_string(), "1".to_string()]);
-                if let Ok(c2) = run_in_job(obj, Spawn { program: &prog, args: &args, cwd: &cwd, env: &env, timeout }, cancel).await {
+                if let Ok(c2) = self.spawn_job(faults::Site::new(&agent, faults::Phase::Test, &u.id), obj, Spawn { program: &prog, args: &args, cwd: &cwd, env: &env, timeout }, cancel).await {
                     let c2counts = rust::parse_test_counts(&c2.output);
                     if c2.exit_code == 0 && c2counts.as_ref().map(|c| c.passed as usize == failing.len()).unwrap_or(false) {
                         flaky = std::mem::take(&mut failing);
@@ -1635,7 +1743,7 @@ impl Engine {
             // keep failures that reproduce.
             if code != 0 && u.kind == UnitKind::Doc && !cancel.is_cancelled() && !timed_out {
                 let args: Vec<String> = ["test", "--doc", "--", "--test-threads", "1"].iter().map(|s| s.to_string()).collect();
-                if let Ok(c2) = run_in_job(obj, Spawn { program: &prog, args: &args, cwd: &cwd, env: &env, timeout }, cancel).await {
+                if let Ok(c2) = self.spawn_job(faults::Site::new(&agent, faults::Phase::Test, &u.id), obj, Spawn { program: &prog, args: &args, cwd: &cwd, env: &env, timeout }, cancel).await {
                     if c2.exit_code == 0 {
                         flaky = std::mem::take(&mut failing);
                         counts = rust::parse_test_counts(&c2.output);
@@ -1852,8 +1960,19 @@ fn shell_argv(argv: &[String]) -> (String, Vec<String>) {
 
 /// Run a cargo command, collecting local compiler-artifact JSON lines
 /// separately from human-readable output.
-async fn run_capturing_json(obj: &Arc<JobObject>, prog: &str, args: &[String], cwd: &Path, env: &[(String, String)], timeout: Duration, cancel: &Token) -> (proc::Captured, Vec<String>) {
-    let r = run_in_job(obj, Spawn { program: prog, args, cwd, env, timeout }, cancel).await;
+#[allow(clippy::too_many_arguments)]
+async fn run_capturing_json_with(
+    engine: &Engine,
+    site: faults::Site,
+    obj: &Arc<JobObject>,
+    prog: &str,
+    args: &[String],
+    cwd: &Path,
+    env: &[(String, String)],
+    timeout: Duration,
+    cancel: &Token,
+) -> (proc::Captured, Vec<String>) {
+    let r = engine.spawn_job(site, obj, Spawn { program: prog, args, cwd, env, timeout }, cancel).await;
     match r {
         Ok(c) => {
             let mut lines = Vec::new();

@@ -51,13 +51,8 @@ async fn run(kind: &str, seed: &[(&str, u64, u64)]) -> Run {
         }
     }
     sw.run().await.unwrap();
-    let firsts: Vec<ChatRequest> = m
-        .requests
-        .lock()
-        .iter()
-        .filter(|r| r.messages.len() == 3 && r.messages[2].role == Role::User && r.messages[2].content.starts_with("You are agent w-"))
-        .cloned()
-        .collect();
+    let firsts: Vec<ChatRequest> =
+        m.requests.lock().iter().filter(|r| r.messages.len() == 3 && r.messages[2].role == Role::User && r.messages[2].content.starts_with("You are agent w-")).cloned().collect();
     let mut results = Vec::new();
     for i in 0..AGENTS {
         let t = std::fs::read_to_string(sw.run_dir.join(format!("w-{i}.json"))).unwrap();

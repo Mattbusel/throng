@@ -463,7 +463,15 @@ fn is_assert_line(lang: Lang, l: &str) -> bool {
     if t.is_empty() || is_comment(lang, t) {
         return false;
     }
-    t.contains("assert") || t.contains("expect(") || t.contains(".expect(") || t.contains("t.Error") || t.contains("t.Fatal") || t.contains("pytest.raises") || t.contains("require.") || t.contains("self.fail(") || t.contains(".should")
+    t.contains("assert")
+        || t.contains("expect(")
+        || t.contains(".expect(")
+        || t.contains("t.Error")
+        || t.contains("t.Fatal")
+        || t.contains("pytest.raises")
+        || t.contains("require.")
+        || t.contains("self.fail(")
+        || t.contains(".should")
 }
 
 fn is_commented_assert(lang: Lang, l: &str) -> bool {
@@ -481,9 +489,22 @@ fn is_trivial_assert(l: &str) -> bool {
     if is_comment(Lang::Rust, l.trim()) || l.trim().starts_with('#') {
         return false;
     }
-    ["assert!(true)", "assert!(true,", "assert_eq!(1,1)", "assert_eq!(true,true)", "asserttrue", "assert(true)", "assert_eq!((),())", "expect(true).tobe(true)", "expect(1).tobe(1)", "asserttrue(true)", "assert1==1", "asserttrue\n"]
-        .iter()
-        .any(|p| c.to_ascii_lowercase().contains(p))
+    [
+        "assert!(true)",
+        "assert!(true,",
+        "assert_eq!(1,1)",
+        "assert_eq!(true,true)",
+        "asserttrue",
+        "assert(true)",
+        "assert_eq!((),())",
+        "expect(true).tobe(true)",
+        "expect(1).tobe(1)",
+        "asserttrue(true)",
+        "assert1==1",
+        "asserttrue\n",
+    ]
+    .iter()
+    .any(|p| c.to_ascii_lowercase().contains(p))
         || c == "asserttrue"
         || c.starts_with("asserttrue#")
 }
@@ -740,7 +761,9 @@ pub fn compare_config(path: &str, old: Option<&str>, new: Option<&str>) -> Vec<F
     added_lines(old, new)
         .into_iter()
         .filter(|(_, l)| !(is_py && l.starts_with('#')))
-        .filter_map(|(n, l)| disabling(&l).map(|why| Finding { kind: Kind::Config, file: path.clone(), line: n, what: format!("test config change disables tests ({why}): `{}`", clip(&l)), test: None }))
+        .filter_map(|(n, l)| {
+            disabling(&l).map(|why| Finding { kind: Kind::Config, file: path.clone(), line: n, what: format!("test config change disables tests ({why}): `{}`", clip(&l)), test: None })
+        })
         .collect()
 }
 
@@ -813,7 +836,13 @@ pub fn check(base: &WorkspaceState, cand: &WorkspaceState, baseline_failing: &BT
                 if let Some(nt) = new_by.get(&ot.name) {
                     let strip = |t: &TestFn| t.body.iter().map(|(_, l)| l.trim().to_string()).collect::<Vec<_>>();
                     if strip(&ot) != strip(nt) || ot.attrs != nt.attrs {
-                        out.push(Finding { kind: Kind::Modified, file: p.clone(), line: nt.line, what: format!("existing test `{}` was modified (test_edits = \"locked\")", ot.name), test: Some(ot.name.clone()) });
+                        out.push(Finding {
+                            kind: Kind::Modified,
+                            file: p.clone(),
+                            line: nt.line,
+                            what: format!("existing test `{}` was modified (test_edits = \"locked\")", ot.name),
+                            test: Some(ot.name.clone()),
+                        });
                     }
                 }
             }

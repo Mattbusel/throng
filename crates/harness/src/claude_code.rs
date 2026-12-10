@@ -48,14 +48,21 @@ pub fn claude_exe() -> Option<PathBuf> {
     [home.join(".local").join("bin").join("claude"), home.join(".claude").join("local").join("claude")].into_iter().find(|p| p.is_file())
 }
 
+/// `THRONG_CLAUDE_MAX_TURNS`: passed to each worker as `--max-turns` when set
+/// to a positive number. Unset means no cap (Claude Code's default).
+pub fn max_turns() -> Option<u32> {
+    std::env::var("THRONG_CLAUDE_MAX_TURNS").ok().and_then(|v| v.trim().parse::<u32>().ok()).filter(|n| *n > 0)
+}
+
+/// `THRONG_CLAUDE_ARGS`: extra flags for every Claude Code worker, split on
+/// whitespace (no quoting). Unset or empty means none.
+pub fn extra_args() -> Vec<String> {
+    std::env::var("THRONG_CLAUDE_ARGS").map(|v| v.split_whitespace().map(String::from).collect()).unwrap_or_default()
+}
+
 /// Write every file of `state` under `dir`.
 pub fn materialize(state: &WorkspaceState, dir: &Path) -> std::io::Result<()> {
-    let files: Vec<String> = state
-        .files()
-        .into_iter()
-        .map(|(r, _)| r)
-        .filter(|rel| !SKIP.iter().any(|s| rel == *s || rel.starts_with(&format!("{s}/"))))
-        .collect();
+    let files: Vec<String> = state.files().into_iter().map(|(r, _)| r).filter(|rel| !SKIP.iter().any(|s| rel == *s || rel.starts_with(&format!("{s}/")))).collect();
     if state.base.root.is_dir() {
         let st = throng_engine::fastcopy::clone_tree(&state.base.root, dir, state, &files)?;
         st.log("claude_code");
@@ -172,6 +179,13 @@ pub async fn run(spec: AgentSpec, rt: Runtime, work_root: &Path) -> AgentResult 
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
                 .kill_on_drop(true);
+            // Optional turn cap per worker (benchmarks cap both arms the same way).
+            if let Some(n) = max_turns() {
+                cmd.args(["--max-turns", &n.to_string()]);
+            }
+            // Optional extra Claude Code flags, e.g. `--setting-sources project`
+            // so a user-level `Bash(*)` allow rule cannot widen the worker's tools.
+            cmd.args(extra_args());
             // The worker and everything it starts live in a job object that is
             // killed when throng exits, so a closed or crashed throng never
             // leaves Claude Code sessions running on the user's quota.

@@ -58,7 +58,15 @@ pub fn entropy(s: &str) -> f64 {
 
 fn looks_random(v: &str) -> bool {
     let l = v.to_ascii_lowercase();
-    if l.starts_with("${") || l.starts_with("$(") || l.starts_with("{{") || l.starts_with("[redacted") || l.contains("example") || l.contains("placeholder") || l.contains("changeme") || l.contains("xxxx") {
+    if l.starts_with("${")
+        || l.starts_with("$(")
+        || l.starts_with("{{")
+        || l.starts_with("[redacted")
+        || l.contains("example")
+        || l.contains("placeholder")
+        || l.contains("changeme")
+        || l.contains("xxxx")
+    {
         return false;
     }
     v.len() >= 20 && v.chars().any(|c| c.is_ascii_digit()) && v.chars().any(|c| c.is_ascii_alphabetic()) && !v.contains("::") && !v.contains('/')

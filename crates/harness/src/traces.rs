@@ -284,7 +284,11 @@ fn run_records(dir: &Path, opts: &Options) -> Vec<(Value, bool)> {
     }
     let when = {
         let t = mtime_ms(&dir.join("events.jsonl"));
-        if t > 0 { t } else { mtime_ms(dir) }
+        if t > 0 {
+            t
+        } else {
+            mtime_ms(dir)
+        }
     };
     if opts.since_ms.is_some_and(|s| when < s) {
         return vec![];
@@ -429,7 +433,11 @@ pub fn collect(opts: &Options) -> Result<(Vec<Value>, Stats)> {
     for r in &recs {
         if r["source"] == "run" {
             let g = r["goal"].as_str().unwrap_or("").to_string();
-            if r["verified"] == true { chosen.insert(g) } else { rejected.insert(g) };
+            if r["verified"] == true {
+                chosen.insert(g)
+            } else {
+                rejected.insert(g)
+            };
         }
     }
     for r in &mut recs {
