@@ -43,20 +43,30 @@ pub struct Message {
     /// signatures) that must be replayed verbatim on the next turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw: Option<serde_json::Value>,
+    /// Cache breakpoint: this message ends a prefix shared across requests
+    /// (and across a swarm's agents), so providers with explicit prompt
+    /// caching mark it. Never set on anything that differs per agent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cache: bool,
 }
 
 impl Message {
+    /// Mark this message as the end of a shared, cacheable prefix.
+    pub fn cached(mut self) -> Message {
+        self.cache = true;
+        self
+    }
     pub fn system(s: impl Into<String>) -> Message {
-        Message { role: Role::System, content: s.into(), tool_calls: vec![], tool_call_id: None, raw: None }
+        Message { role: Role::System, content: s.into(), tool_calls: vec![], tool_call_id: None, raw: None, cache: false }
     }
     pub fn user(s: impl Into<String>) -> Message {
-        Message { role: Role::User, content: s.into(), tool_calls: vec![], tool_call_id: None, raw: None }
+        Message { role: Role::User, content: s.into(), tool_calls: vec![], tool_call_id: None, raw: None, cache: false }
     }
     pub fn assistant(s: impl Into<String>, calls: Vec<ToolCall>, raw: Option<serde_json::Value>) -> Message {
-        Message { role: Role::Assistant, content: s.into(), tool_calls: calls, tool_call_id: None, raw }
+        Message { role: Role::Assistant, content: s.into(), tool_calls: calls, tool_call_id: None, raw, cache: false }
     }
     pub fn tool(id: impl Into<String>, s: impl Into<String>) -> Message {
-        Message { role: Role::Tool, content: s.into(), tool_calls: vec![], tool_call_id: Some(id.into()), raw: None }
+        Message { role: Role::Tool, content: s.into(), tool_calls: vec![], tool_call_id: Some(id.into()), raw: None, cache: false }
     }
 }
 
@@ -111,6 +121,18 @@ impl Usage {
     /// Cost in USD, with cache reads and writes at the model's cache rates when it has them.
     pub fn cost_usd(&self, price: &pricing::ModelPrice) -> f64 {
         pricing::cost_usd(price, self.input_tokens, self.output_tokens, self.cache_read_tokens, self.cache_write_tokens)
+    }
+}
+
+/// Share of prompt tokens served from the provider's prompt cache:
+/// `cache_read / (input + cache_read)`, summed over a swarm's agents. 0 when
+/// nothing was sent.
+pub fn prefix_cache_hit_ratio(input_tokens: u64, cache_read_tokens: u64) -> f64 {
+    let d = input_tokens + cache_read_tokens;
+    if d == 0 {
+        0.0
+    } else {
+        cache_read_tokens as f64 / d as f64
     }
 }
 

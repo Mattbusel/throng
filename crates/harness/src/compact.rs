@@ -161,7 +161,12 @@ pub fn shrink_tool_output(label: &str, content: &str, limit: usize, notes: &mut 
 /// and the original task (the first user message).
 pub fn head_len(msgs: &[Message]) -> usize {
     match msgs.iter().position(|m| m.role == Role::User) {
-        Some(i) => i + 1,
+        // A swarm agent's task is a second leading user message (the first is
+        // the shared goal); it is part of the original task too.
+        Some(i) => match msgs.get(i + 1) {
+            Some(n) if n.role == Role::User && !is_summary(n) && !n.content.starts_with(TRIMMED_TAG) => i + 2,
+            _ => i + 1,
+        },
         None => msgs.iter().take_while(|m| m.role == Role::System).count(),
     }
 }

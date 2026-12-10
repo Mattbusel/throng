@@ -191,6 +191,14 @@ pub enum SwarmEvent {
         level: String,
         text: String,
     },
+    /// Swarm-level prompt-cache metrics, emitted when the swarm finishes.
+    /// `prefix_cache_hit_ratio` = cache_read / (input + cache_read), over all agents.
+    Metrics {
+        swarm: String,
+        input_tokens: u64,
+        cache_read_tokens: u64,
+        prefix_cache_hit_ratio: f64,
+    },
     SwarmDone {
         swarm: String,
         status: String,

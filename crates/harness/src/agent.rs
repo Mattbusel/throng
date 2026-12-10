@@ -57,6 +57,13 @@ pub struct AgentSpec {
     pub target: Option<Arc<Grade>>,
     /// Path prefixes the agent may write (empty: anywhere the guard allows).
     pub writable: Vec<String>,
+    /// Per-agent notes that must stay out of the shared prefix: the project
+    /// knowledge briefing (which differs per agent through the lesson holdout)
+    /// and tool-request news. Sent with the agent's own task.
+    pub notes: String,
+    /// The repository map rendered once for the whole swarm (focused on the
+    /// goal) and reused by every worker. None: render it here.
+    pub repo_map: Option<Arc<str>>,
 }
 
 /// A test-suite score: how many tests pass and which fail.
@@ -162,9 +169,12 @@ fn system_prompt(spec: &AgentSpec, rt: &Runtime) -> String {
         Role::Reflector => "You are the reflector. You read what the agents of the last round tried, what the verification engine said, and the code, and you write down durable lessons that will make the next round's agents succeed more often: where things live, conventions the code follows, traps that made agents fail and how to avoid them. Do not edit files. Each lesson must be a specific, checkable fact about this repository, not general advice. Call finish with `summary` set to a JSON array of lesson strings.",
         Role::Reviewer => "You are the reviewer. The workers' changes are already applied to your workspace. Run `check`, read the diffs of changed files, fix any problems with small edits, and make sure the check passes before you finish.",
     };
+    // Workers of one swarm share this prompt byte for byte (their id, task and
+    // notes come later, in the per-agent message), so providers cache it once
+    // for all of them. Single-agent roles keep their id here.
+    let who = if spec.role == Role::Worker { "You are one worker agent in a throng swarm. Workers are named `agent w-<n>`; your own id and task come in the last message.".to_string() } else { format!("You are agent {} in a throng swarm.", spec.id) };
     let mut s = format!(
-        "{role}\nYou are agent {} in a throng swarm. You work in your own isolated copy of the repository; other agents cannot see your edits until the swarm merges verified work.\n\nRules:\n- Explore with repo_map, list_files, search and read_file before editing. Keep edits minimal and on task.\n- `check` runs the project's real build and tests through the verification engine (results are cached by content, so repeating it is cheap). Never claim tests pass unless `check` said PASS.\n- Commands run offline. git push, the GitHub CLI, network tools and secret files are blocked by the guard; do not try to work around it.\n- If an open-source tool you know of would make the task much easier and it is not installed, call request_tool once with its name, why, and install command; the user decides. Do not wait for it.\n- When you are done, call finish with a short summary of what you changed and why.\n",
-        spec.id
+        "{role}\n{who} You work in your own isolated copy of the repository; other agents cannot see your edits until the swarm merges verified work.\n\nRules:\n- Explore with repo_map, list_files, search and read_file before editing. Keep edits minimal and on task.\n- `check` runs the project's real build and tests through the verification engine (results are cached by content, so repeating it is cheap). Never claim tests pass unless `check` said PASS.\n- Commands run offline. git push, the GitHub CLI, network tools and secret files are blocked by the guard; do not try to work around it.\n- If an open-source tool you know of would make the task much easier and it is not installed, call request_tool once with its name, why, and install command; the user decides. Do not wait for it.\n- When you are done, call finish with a short summary of what you changed and why.\n"
     );
     if !rt.native_tools {
         s.push_str("\n");
@@ -181,12 +191,29 @@ fn system_prompt(spec: &AgentSpec, rt: &Runtime) -> String {
         rt.project.profiles.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ")
     ));
     if spec.role == Role::Worker {
-        s.push_str(&repo_map_section(&spec.start, &format!("{}\n{}", spec.task, spec.goal), crate::repomap::DEFAULT_PROMPT_TOKENS));
+        match &spec.repo_map {
+            Some(m) => s.push_str(m),
+            None => s.push_str(&repo_map_section(&spec.start, &spec.goal, crate::repomap::DEFAULT_PROMPT_TOKENS)),
+        }
     }
     if !spec.context.is_empty() {
         s.push_str(&format!("\n{}\n", spec.context));
     }
     s
+}
+
+/// The opening of every agent's conversation, in cache order: (1) the shared
+/// system prompt, (2) the shared swarm goal (a cache breakpoint ends each of
+/// these), then (3) the part that differs per agent: id, task, scope, notes.
+pub fn initial_messages(spec: &AgentSpec, rt: &Runtime) -> Vec<Message> {
+    let mut own = format!("You are agent {}.\n\nYour task: {}", spec.id, spec.task);
+    if !spec.scope.is_empty() {
+        own.push_str(&format!("\n\nYour scope (files you own): {}", spec.scope.join(", ")));
+    }
+    if !spec.notes.trim().is_empty() {
+        own.push_str(&format!("\n\n{}", spec.notes.trim()));
+    }
+    vec![Message::system(system_prompt(spec, rt)), Message::user(format!("Goal of the swarm: {}", spec.goal)).cached(), Message::user(own)]
 }
 
 /// A short repository map for a system prompt, focused on the task: the
@@ -546,7 +573,7 @@ pub async fn run_agent(spec: AgentSpec, rt: Runtime) -> AgentResult {
         writable: spec.writable.clone(),
         target: spec.target.clone(),
     };
-    let mut msgs = vec![Message::system(system_prompt(&spec, &rt)), Message::user(format!("Goal of the swarm: {}\n\nYour task: {}", spec.goal, spec.task))];
+    let mut msgs = initial_messages(&spec, &rt);
     let tools = if rt.native_tools { tools::specs() } else { vec![] };
     let mut steps = 0;
     let mut summary = String::new();

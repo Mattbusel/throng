@@ -260,6 +260,8 @@ pub async fn runtime(a: RuntimeArgs, data_dir: Option<PathBuf>) -> anyhow::Resul
                 require_change: false,
                 target: None,
                 writable: vec![],
+                notes: String::new(),
+                repo_map: None,
             };
             let rt = rt.clone();
             hs.push(tokio::spawn(async move { run_agent(spec, rt).await }));

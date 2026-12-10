@@ -250,6 +250,15 @@ pub struct SwarmResult {
     pub wall_ms: u64,
     pub tokens: u64,
     pub cost_usd: f64,
+    /// Uncached prompt tokens, summed over agents.
+    #[serde(default)]
+    pub input_tokens: u64,
+    /// Prompt tokens served from the provider's cache, summed over agents.
+    #[serde(default)]
+    pub cache_read_tokens: u64,
+    /// cache_read_tokens / (input_tokens + cache_read_tokens).
+    #[serde(default)]
+    pub prefix_cache_hit_ratio: f64,
     pub summary: String,
     pub run_dir: String,
 }
@@ -273,6 +282,7 @@ pub struct Swarm {
     /// Tools agents asked the user to install (shared by all swarms).
     pub requests: Arc<crate::requests::ToolRequests>,
     briefs: Mutex<HashMap<String, Briefing>>,
+    repo_maps: Mutex<HashMap<String, Arc<str>>>,
     cycle: std::sync::atomic::AtomicUsize,
     lane: String,
     /// Start from this project and workspace state instead of snapshotting
@@ -423,6 +433,7 @@ impl Swarm {
             knowledge: Knowledge::open(&engine_data_dir, &repo_for_knowledge),
             requests: crate::requests::ToolRequests::open(&engine_data_dir),
             briefs: Mutex::new(HashMap::new()),
+            repo_maps: Mutex::new(HashMap::new()),
             cycle: std::sync::atomic::AtomicUsize::new(0),
             lane,
             start_from: Mutex::new(None),
@@ -489,6 +500,13 @@ impl Swarm {
         }
     }
 
+    /// The repository map for workers, rendered once per (state, goal) and
+    /// reused by every agent of the swarm so their system prompts match.
+    fn shared_repo_map(&self, state: &WorkspaceState, goal: &str) -> Arc<str> {
+        let key = format!("{}\n{}", throng_engine::tree::hex(&state.id()), goal);
+        self.repo_maps.lock().entry(key).or_insert_with(|| Arc::from(crate::agent::repo_map_section(state, goal, crate::repomap::DEFAULT_PROMPT_TOKENS))).clone()
+    }
+
     fn spec_for(&self, idx: usize, role: Role, task: String, start: WorkspaceState, scope: Vec<String>, context: String) -> AgentSpec {
         let worker = role == Role::Worker;
         let n = self.spec.agents.max(1);
@@ -515,6 +533,8 @@ impl Swarm {
             require_change: self.spec.pattern == Pattern::Improve && worker,
             target: None,
             writable: self.spec.writable.clone(),
+            notes: String::new(),
+            repo_map: None,
         }
         .briefed(self)
     }
@@ -600,10 +620,19 @@ impl Swarm {
                 wall_ms: t0.elapsed().as_millis() as u64,
                 tokens: self.budget.tokens(),
                 cost_usd: self.budget.cost_usd(),
+                input_tokens: self.budget.prompt_usage().0,
+                cache_read_tokens: self.budget.prompt_usage().1,
+                prefix_cache_hit_ratio: crate::llm::prefix_cache_hit_ratio(self.budget.prompt_usage().0, self.budget.prompt_usage().1),
                 summary: String::new(),
                 run_dir: self.run_dir.display().to_string(),
             },
         };
+        self.emit(SwarmEvent::Metrics {
+            swarm: self.id.clone(),
+            input_tokens: result.input_tokens,
+            cache_read_tokens: result.cache_read_tokens,
+            prefix_cache_hit_ratio: result.prefix_cache_hit_ratio,
+        });
         self.emit(SwarmEvent::SwarmDone {
             swarm: self.id.clone(),
             status: result.status.clone(),
@@ -735,6 +764,9 @@ impl Swarm {
             wall_ms: t0.elapsed().as_millis() as u64,
             tokens: self.budget.tokens(),
             cost_usd: self.budget.cost_usd(),
+            input_tokens: self.budget.prompt_usage().0,
+            cache_read_tokens: self.budget.prompt_usage().1,
+            prefix_cache_hit_ratio: crate::llm::prefix_cache_hit_ratio(self.budget.prompt_usage().0, self.budget.prompt_usage().1),
             summary,
             run_dir: self.run_dir.display().to_string(),
         })
@@ -1119,13 +1151,16 @@ impl AgentSpec {
         if sw.spec.learn && (self.role == Role::Worker || self.role == Role::Reviewer) {
             let b = sw.knowledge.brief(&self.task, &self.scope);
             if !b.text.is_empty() {
-                self.context = format!("{}\n\n{}", self.context, b.text);
+                self.notes = b.text.clone();
             }
             let tools = sw.requests.brief();
             if !tools.is_empty() {
-                self.context = format!("{}\n\n{}", self.context, tools);
+                self.notes = if self.notes.is_empty() { tools } else { format!("{}\n\n{}", self.notes, tools) };
             }
             sw.briefs.lock().insert(self.id.clone(), b);
+        }
+        if self.role == Role::Worker {
+            self.repo_map = Some(sw.shared_repo_map(&self.start, &self.goal));
         }
         self
     }

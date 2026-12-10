@@ -25,6 +25,8 @@ pub struct BudgetState {
     pub cfg: Budget,
     tokens: AtomicU64,
     cost_micro: AtomicU64,
+    usage_input: AtomicU64,
+    usage_cache_read: AtomicU64,
     per_agent: Mutex<HashMap<String, u64>>,
     per_model: Mutex<HashMap<String, (u64, u64)>>,
     stopped: AtomicBool,
@@ -37,6 +39,8 @@ impl BudgetState {
             cfg,
             tokens: AtomicU64::new(0),
             cost_micro: AtomicU64::new(0),
+            usage_input: AtomicU64::new(0),
+            usage_cache_read: AtomicU64::new(0),
             per_agent: Mutex::new(HashMap::new()),
             per_model: Mutex::new(HashMap::new()),
             stopped: AtomicBool::new(false),
@@ -45,6 +49,11 @@ impl BudgetState {
     }
     pub fn tokens(&self) -> u64 {
         self.tokens.load(Ordering::Relaxed)
+    }
+    /// Uncached prompt tokens and prompt tokens read from the provider's
+    /// cache, summed over every agent so far.
+    pub fn prompt_usage(&self) -> (u64, u64) {
+        (self.usage_input.load(Ordering::Relaxed), self.usage_cache_read.load(Ordering::Relaxed))
     }
     pub fn cost_usd(&self) -> f64 {
         self.cost_micro.load(Ordering::Relaxed) as f64 / 1e6
@@ -118,6 +127,8 @@ impl BudgetState {
     /// writes; cost bills those at the model's cache rates when it has them.
     fn record(&self, agent: &str, model: &str, u: &Usage, price: Option<pricing::ModelPrice>) {
         let t = u.total_tokens();
+        self.usage_input.fetch_add(u.input_tokens, Ordering::Relaxed);
+        self.usage_cache_read.fetch_add(u.cache_read_tokens, Ordering::Relaxed);
         self.note_model(model, t, price.as_ref().map(|p| (u.cost_usd(p) * 1e6).round() as u64).unwrap_or(0));
         let total = self.tokens.fetch_add(t, Ordering::Relaxed) + t;
         *self.per_agent.lock().entry(agent.to_string()).or_default() += t;

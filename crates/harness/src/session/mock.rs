@@ -20,6 +20,9 @@ pub struct Scripted {
     pub prompt_tokens: std::sync::atomic::AtomicU64,
     /// Delay before each reply, in ms (to exercise interrupts).
     pub delay_ms: std::sync::atomic::AtomicU64,
+    /// Report cache reads for a prefix (system + cache-marked messages) seen before.
+    pub simulate_cache: std::sync::atomic::AtomicBool,
+    seen_prefixes: Mutex<std::collections::HashSet<String>>,
 }
 
 /// A reply with text only (ends the lead's turn).
@@ -52,6 +55,8 @@ impl Scripted {
             seq: Default::default(),
             prompt_tokens: Default::default(),
             delay_ms: Default::default(),
+            simulate_cache: Default::default(),
+            seen_prefixes: Default::default(),
         });
         crate::llm::register_provider(kind, s.clone());
         s
@@ -150,7 +155,9 @@ impl Provider for Scripted {
         if d > 0 {
             tokio::time::sleep(std::time::Duration::from_millis(d)).await;
         }
-        let system = req.messages.first().map(|m| m.content.clone()).unwrap_or_default();
+        // Scripts match the system prompt or, for swarm agents, the per-agent
+        // message that follows the shared prefix (the agent's id and task).
+        let system = req.messages.iter().take(3).map(|m| m.content.as_str()).collect::<Vec<_>>().join("\n");
         let next = {
             let mut sc = self.scripts.lock();
             sc.iter_mut().find(|(m, q)| !q.is_empty() && (m.is_empty() || system.contains(m.as_str()))).and_then(|(_, q)| q.pop_front())
@@ -169,6 +176,20 @@ impl Provider for Scripted {
             p => p,
         };
         r.usage = Usage { input_tokens: prompt, output_tokens: 50, ..Default::default() };
+        if self.simulate_cache.load(std::sync::atomic::Ordering::Relaxed) {
+            // A prefix cache: the system prompt plus the leading cache-marked
+            // messages. A prefix seen before is read from the cache, once.
+            let n_prefix = req.messages.iter().take_while(|m| m.role == crate::llm::Role::System || m.cache).count();
+            let prefix: String = req.messages.iter().take(n_prefix).map(|m| m.content.as_str()).collect::<Vec<_>>().join("\u{1}");
+            let ptok = (req.messages.iter().take(n_prefix).map(|m| m.content.len() as u64).sum::<u64>() / 4).min(prompt);
+            if n_prefix > 0 && !self.seen_prefixes.lock().insert(prefix) {
+                r.usage.cache_read_tokens = ptok;
+                r.usage.input_tokens = prompt - ptok;
+            } else if n_prefix > 0 {
+                r.usage.cache_write_tokens = ptok;
+                r.usage.input_tokens = prompt - ptok;
+            }
+        }
         Ok(r)
     }
 }
