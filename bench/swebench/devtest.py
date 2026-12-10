@@ -13,6 +13,10 @@ python bench/swebench/devtest.py [--task <instance>] [--dir <tree>]   (defaults:
    Tests that already failed before any change are ignored.
 Exit code 0 on PASS, 1 on FAIL, 2 when the tests could not run.
 
+Proof mode (--proof or SWEB_PROOF=1; arms A2 and B2): PASS also needs proof that the change fixes
+something. The test-side changes alone (test files and files under test folders) are run on the
+base code; at least one test that passes with the change must fail (or not run) without it.
+
 The tail of the output is written for throng's engine too: one `test <name> ... FAILED` line per
 failure, `---- <name> stdout ----` blocks, and a `test result:` count line.
 """
@@ -43,6 +47,12 @@ FAIL = {"FAILED", "ERROR"}
 def is_test_file(rel: str) -> bool:
     b = rel.rsplit("/", 1)[-1]
     return rel.endswith(".py") and b.startswith("test") and b != "conftest.py"
+
+
+def is_test_side(rel: str) -> bool:
+    """Test files, conftest and anything under a test folder: what proof mode keeps on the base code."""
+    parts = rel.split("/")
+    return is_test_file(rel) or parts[-1] == "conftest.py" or any(p in ("tests", "test", "testing") for p in parts[:-1])
 
 
 def directive(task: dict, rel: str) -> str | None:
@@ -120,7 +130,30 @@ def display(test_log: str, full_log: str, ran: bool) -> str:
     return "\n".join(keep[-220:])
 
 
-def run(iid: str, work: Path | None, baseline: bool = False) -> dict:
+def _exec(task: dict, changed: dict, deleted: list, extra: list) -> tuple[str, bool]:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tf:
+        def add(name: str, data: bytes, mode: int = 0o644) -> None:
+            ti = tarfile.TarInfo(name)
+            ti.size = len(data)
+            ti.mode = mode
+            ti.mtime = int(time.time())
+            tf.addfile(ti, io.BytesIO(data))
+        add("run.sh", build_script(task, deleted, extra).encode(), 0o755)
+        for rel, data in changed.items():
+            add("repo/" + rel, data)
+    name = f"sbt-{os.getpid()}-{random.randrange(1 << 30):x}"
+    cmd = ["docker", "run", "--rm", "-i", "--memory", MEM, "--cpus", "4", "--name", name, "--entrypoint", "",
+           task["image"], "/bin/bash", "-c", "mkdir -p /tmp/sbin && tar -xf - -C /tmp/sbin && /bin/bash /tmp/sbin/run.sh"]
+    try:
+        p = subprocess.run(cmd, input=buf.getvalue(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=TIMEOUT)
+        return p.stdout.decode("utf-8", errors="replace"), False
+    except subprocess.TimeoutExpired as e:
+        subprocess.run(["docker", "kill", name], capture_output=True)
+        return (e.stdout or b"").decode("utf-8", errors="replace") + f"\n[timed out after {TIMEOUT}s]", True
+
+
+def run(iid: str, work: Path | None, baseline: bool = False, proof: bool = False) -> dict:
     task = load_task(iid)
     t0 = time.time()
     if baseline:
@@ -136,28 +169,7 @@ def run(iid: str, work: Path | None, baseline: bool = False) -> dict:
             d = directive(task, rel)
             if d and d not in gold.split() and d not in extra:
                 extra.append(d)
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w") as tf:
-        def add(name: str, data: bytes, mode: int = 0o644) -> None:
-            ti = tarfile.TarInfo(name)
-            ti.size = len(data)
-            ti.mode = mode
-            ti.mtime = int(time.time())
-            tf.addfile(ti, io.BytesIO(data))
-        add("run.sh", build_script(task, deleted, extra).encode(), 0o755)
-        for rel, data in changed.items():
-            add("repo/" + rel, data)
-    name = f"sbt-{os.getpid()}-{random.randrange(1 << 30):x}"
-    cmd = ["docker", "run", "--rm", "-i", "--memory", MEM, "--cpus", "4", "--name", name, "--entrypoint", "",
-           task["image"], "/bin/bash", "-c", "mkdir -p /tmp/sbin && tar -xf - -C /tmp/sbin && /bin/bash /tmp/sbin/run.sh"]
-    timed_out = False
-    try:
-        p = subprocess.run(cmd, input=buf.getvalue(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=TIMEOUT)
-        log = p.stdout.decode("utf-8", errors="replace")
-    except subprocess.TimeoutExpired as e:
-        subprocess.run(["docker", "kill", name], capture_output=True)
-        timed_out = True
-        log = (e.stdout or b"").decode("utf-8", errors="replace") + f"\n[timed out after {TIMEOUT}s]"
+    log, timed_out = _exec(task, changed, deleted, extra)
     secs = time.time() - t0
     statuses = parse(task, log)
     ran = bool(statuses)
@@ -177,7 +189,19 @@ def run(iid: str, work: Path | None, baseline: bool = False) -> dict:
     passed = sum(1 for s in statuses.values() if s not in FAIL)
     ok = ran and not broke and not new_fail
     test_log = log.split(START, 1)[1].split(END, 1)[0] if (START in log and END in log) else ""
-    rec.update(ok=ok, passed=passed, broke=broke, new_failures=new_fail, ignored=ignored, log=log, test_log=test_log)
+    rec.update(ok=ok, passed=passed, broke=broke, new_failures=new_fail, ignored=ignored, log=log, test_log=test_log, proof=proof)
+    if proof and ok:
+        side = {r: d for r, d in changed.items() if is_test_side(r)}
+        if not any(is_test_file(r) for r in side):
+            rec.update(ok=False, proof_tests=[], proof_reason="no test file was added or changed")
+        else:
+            t1 = time.time()
+            log2, _ = _exec(task, side, [d for d in deleted if is_test_side(d)], extra)
+            st2 = parse(task, log2)
+            proven = sorted(t for t, s in statuses.items() if s == "PASSED" and base.get(t) != "PASSED" and (st2.get(t) in FAIL or t not in st2))
+            rec.update(ok=bool(proven), proof_tests=proven, proof_seconds=time.time() - t1,
+                       proof_reason="" if proven else "every test that passes with the change also passes without it")
+            rec["seconds"] = time.time() - t0
     return rec
 
 
@@ -188,8 +212,15 @@ def report(rec: dict) -> str:
         out.append(f"RESULT: ERROR. The tests did not run: {why}.")
         return "\n".join(out)
     bad = rec["broke"] + rec["new_failures"]
+    unproven = rec.get("proof") and not bad and not rec["ok"]
     if rec["ok"]:
         out.append(f"RESULT: PASS. {rec['passed']} tests pass; no test that passed before fails.")
+        if rec.get("proof"):
+            out.append(f"Proof: {len(rec['proof_tests'])} test(s) fail without your change and pass with it: " + ", ".join(rec["proof_tests"][:10]))
+    elif unproven:
+        out.append(f"RESULT: FAIL. No test proves the fix ({rec['proof_reason']}). {rec['passed']} tests pass and nothing that passed before fails, "
+                   "but the change is only accepted with a test that fails without it and passes with it. Add or change such a test.")
+        bad = ["proof: no test fails without the change"]
     else:
         out.append(f"RESULT: FAIL. {len(bad)} test(s) fail that passed before your change, or are new and fail:")
         for t in bad[:40]:
@@ -215,16 +246,17 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--task", default=os.environ.get("SWEB_TASK"))
     ap.add_argument("--dir", default=".")
+    ap.add_argument("--proof", action="store_true", default=os.environ.get("SWEB_PROOF") == "1")
     a, _ignored = ap.parse_known_args()
     if not a.task:
         print("swebench-test: no task (set SWEB_TASK or pass --task)")
         return 2
-    rec = run(a.task, Path(a.dir).resolve())
+    rec = run(a.task, Path(a.dir).resolve(), proof=a.proof)
     sys.stdout.write(report(rec) + "\n")
     sys.stdout.flush()
     # One line per run, for counting test runs and their time per arm.
     entry = {k: rec.get(k) for k in ("seconds", "ran", "ok", "passed", "broke", "new_failures", "changed", "extra_tests", "timed_out")}
-    entry.update(t=time.time(), arm=os.environ.get("SWEB_ARM", ""), cwd=str(Path(a.dir).resolve()))
+    entry.update(t=time.time(), arm=os.environ.get("SWEB_ARM", ""), cwd=str(Path(a.dir).resolve()), proof=rec.get("proof"), proof_tests=rec.get("proof_tests"))
     with open(tdir(a.task) / "devtest_runs.jsonl", "a", encoding="utf-8") as f:
         f.write(json.dumps(entry) + "\n")
     if not rec["ran"]:

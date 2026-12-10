@@ -1,9 +1,0 @@
---- a/sympy/core/function.py
-+++ b/sympy/core/function.py
-@@ -508,5 +508,5 @@
-         except (AttributeError, KeyError):
-             try:
--                return Float(self._imp_(*self.args), prec)
-+                return Float(self._imp_(*[i.evalf(prec) for i in self.args]), prec)
-             except (AttributeError, TypeError, ValueError):
-                 return
