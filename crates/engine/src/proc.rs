@@ -76,6 +76,7 @@ impl Clip {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct Spawn<'a> {
     pub program: &'a str,
     pub args: &'a [String],
@@ -90,7 +91,7 @@ pub struct Spawn<'a> {
 /// nothing a test or command opens (browser tabs, dialogs, windows) reaches
 /// the user's screen.
 #[cfg(windows)]
-pub async fn run_in_job(job: &Arc<JobObject>, spec: Spawn<'_>, cancel: &tokio_util_cancel::Token) -> Result<Captured> {
+async fn run_in_job_once(job: &Arc<JobObject>, spec: Spawn<'_>, cancel: &tokio_util_cancel::Token) -> Result<Captured> {
     let start = Instant::now();
     let mut child = crate::hidden::spawn_suspended(spec.program, spec.args, spec.cwd, spec.env)?;
     let output = child.output.take().expect("pipe");
@@ -363,9 +364,40 @@ mod imp {
 #[path = "proc_unix.rs"]
 mod imp;
 #[cfg(unix)]
-pub use imp::run_in_job;
+use imp::run_in_job as run_in_job_once;
 
 pub use imp::JobObject;
+
+/// Run a process tree inside `job`, capturing merged stdout+stderr.
+///
+/// A spawn that fails because the executable is momentarily locked (a linker
+/// still closing it, an antivirus scan of a fresh binary: Windows "being used
+/// by another process", os error 32; Unix ETXTBSY "Text file busy") is retried
+/// with backoff instead of being reported as the code's failure.
+pub async fn run_in_job(job: &Arc<JobObject>, spec: Spawn<'_>, cancel: &tokio_util_cancel::Token) -> Result<Captured> {
+    let mut attempt = 0u32;
+    loop {
+        match run_in_job_once(job, spec, cancel).await {
+            Err(e) if attempt < 6 && is_transient_spawn_error(&format!("{e:#}")) && !cancel.is_cancelled() => {
+                attempt += 1;
+                tokio::time::sleep(Duration::from_millis(50u64 << attempt)).await;
+            }
+            r => return r,
+        }
+    }
+}
+
+/// True for spawn errors caused by a file lock rather than the program.
+pub fn is_transient_spawn_error(msg: &str) -> bool {
+    let m = msg.to_ascii_lowercase();
+    m.starts_with("spawn ")
+        && (m.contains("os error 32")
+            || m.contains("being used by another process")
+            || m.contains("os error 26")
+            || m.contains("text file busy")
+            || m.contains("os error 5)")
+            || m.contains("access is denied"))
+}
 
 pub fn mask_of(lanes: &[usize]) -> usize {
     lanes.iter().fold(0usize, |m, &i| if i < usize::BITS as usize { m | (1usize << i) } else { m })

@@ -1410,6 +1410,10 @@ impl Engine {
         let mut all_ok = true;
         let n = results.len();
         for (u, k, r, dur, agent, prog, cwd, env) in results {
+            // A unit whose binary could not even be started (still locked after
+            // the spawn retries) says nothing about the code: never cache it, so
+            // the check loop runs it again instead of serving the failure.
+            let spawn_failed = r.is_err();
             let (mut code, mut out, timed_out) = match r {
                 Ok(c) => (c.exit_code, c.output, c.timed_out),
                 Err(e) => (-1, format!("{e:#}"), false),
@@ -1480,7 +1484,7 @@ impl Engine {
                 ran_at_ms: now_ms(),
                 ran_for: agent,
             };
-            if !timed_out {
+            if !timed_out && !spawn_failed {
                 self.inner.cache.put(k, res);
             }
         }
