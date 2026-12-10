@@ -34,6 +34,8 @@ Or `brew install mattbusel/tap/throng`, `scoop bucket add mattbusel https://gith
 
 VS Code, Cursor, Windsurf: download the `.vsix` for your platform from the [latest release](https://github.com/Mattbusel/throng/releases/latest) and run `code --install-extension throng-<platform>-0.2.0.vsix`.
 
+Claude Code: `/plugin install throng --marketplace Mattbusel/throng` adds `/verify`, `/swarm`, `/improve` and the throng tools (needs the throng binary above).
+
 GitHub: add [throng agent swarm](https://github.com/marketplace/actions/throng-agent-swarm) to a workflow, or install the [throng-agent](https://github.com/apps/throng-agent) app.
 
 ## Use
