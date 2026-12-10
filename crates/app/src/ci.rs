@@ -223,6 +223,17 @@ pub fn after_trigger(body: &str, triggers: &[String]) -> Option<String> {
     None
 }
 
+fn autofix_goal(workflow: &str, branch: &str) -> String {
+    format!("Make the failing checks pass. Workflow \"{workflow}\" failed on branch {branch}. Fix the code, not the checks: do not delete, skip or weaken tests.")
+}
+
+fn review_goal(n: u64, title: &str, body: &str) -> String {
+    format!(
+        "Review pull request #{n}: {title}\n\n{}\n\nFind real bugs in this change and fix them, adding tests where they are missing. Keep every existing test passing. Change nothing that is not wrong.",
+        clip(body.trim(), 4000)
+    )
+}
+
 fn issue_goal(title: &str, body: &str) -> String {
     let body = body.trim();
     if body.is_empty() {
@@ -316,7 +327,7 @@ pub fn derive(name: &str, ev: &Value, cfg: &CiConfig) -> Plan {
             let wf = s(&r["name"]);
             Plan::Run(Task {
                 mode: Mode::Autofix,
-                goal: format!("Make the failing checks pass. Workflow \"{wf}\" failed on branch {branch}. Fix the code, not the checks: do not delete, skip or weaken tests."),
+                goal: autofix_goal(&wf, &branch),
                 title: format!("fix {wf}"),
                 number: pr["number"].as_u64(),
                 pull: true,
@@ -343,12 +354,7 @@ pub fn derive(name: &str, ev: &Value, cfg: &CiConfig) -> Plan {
             let n = pr["number"].as_u64();
             Plan::Run(Task {
                 mode: Mode::Review,
-                goal: format!(
-                    "Review pull request #{}: {}\n\n{}\n\nFind real bugs in this change and fix them, adding tests where they are missing. Keep every existing test passing. Change nothing that is not wrong.",
-                    n.unwrap_or(0),
-                    title,
-                    clip(s(&pr["body"]).trim(), 4000)
-                ),
+                goal: review_goal(n.unwrap_or(0), &title, &s(&pr["body"])),
                 title,
                 number: n,
                 pull: true,
@@ -368,18 +374,33 @@ pub fn derive(name: &str, ev: &Value, cfg: &CiConfig) -> Plan {
             if goal.is_empty() && number.is_none() {
                 return Plan::Skip("dispatch without a goal or an issue".into());
             }
+            // The throng GitHub App dispatches every trigger this way:
+            // mode fix (default), autofix (with branch and run_id) or review.
+            let branch = s(&inputs["branch"]).trim().to_string();
+            let mode = match s(&inputs["mode"]).trim() {
+                "autofix" if !branch.is_empty() && number.is_some() => Mode::Autofix,
+                "autofix" => return Plan::Skip("autofix dispatch needs a pull request number and a branch".into()),
+                "review" if number.is_some() => Mode::Review,
+                "review" => return Plan::Skip("review dispatch needs a pull request number".into()),
+                _ => Mode::Fix,
+            };
+            let pull = mode != Mode::Fix || inputs["pull"].as_bool().unwrap_or(false) || s(&inputs["pull"]) == "true";
+            let goal = match mode {
+                Mode::Autofix if goal.is_empty() => autofix_goal("CI", &branch),
+                _ => goal,
+            };
             Plan::Run(Task {
-                mode: Mode::Fix,
-                title: goal.lines().next().unwrap_or("").to_string(),
+                mode,
+                title: if mode == Mode::Autofix { "fix CI".to_string() } else { goal.lines().next().unwrap_or("").to_string() },
                 goal,
                 number,
-                pull: false,
+                pull,
                 comment_id: num(&inputs["comment_id"]),
                 actor: inputs["actor"].as_str().map(String::from).or_else(|| ev["sender"]["login"].as_str().map(String::from)),
                 check_actor: false,
                 association: None,
-                head_branch: None,
-                workflow_run_id: None,
+                head_branch: (mode == Mode::Autofix).then_some(branch),
+                workflow_run_id: num(&inputs["run_id"]),
             })
         }
         other => Plan::Skip(format!("event '{other}' does not start throng")),
@@ -782,7 +803,7 @@ pub fn thousands(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -813,7 +834,9 @@ pub struct Published {
 
 /// Push the verified change and tell the issue about it.
 /// `base` is the branch a new pull request targets.
-pub async fn publish(gh: &Gh, git: &Git, task: &Task, out: &Outcome, base: &str, branch: &str, prov: &ProviderPick, run_url: Option<&str>) -> Result<Published> {
+/// `web` is the repository's page, e.g. https://github.com/o/r.
+#[allow(clippy::too_many_arguments)]
+pub async fn publish(gh: &Gh, git: &Git, task: &Task, out: &Outcome, base: &str, branch: &str, prov: &ProviderPick, run_url: Option<&str>, web: &str) -> Result<Published> {
     let mut p = Published::default();
     let run_line = run_url.map(|u| format!("\n\nRun log: {u}")).unwrap_or_default();
     let stats = out.stats(prov);
@@ -836,7 +859,22 @@ pub async fn publish(gh: &Gh, git: &Git, task: &Task, out: &Outcome, base: &str,
                     out.check
                 );
                 let title = format!("throng: {}", clip(if task.title.is_empty() { &task.goal } else { &task.title }, 90).lines().next().unwrap_or(""));
-                let (pr, created) = gh.open_or_update_pr(branch, base, &title, &body).await?;
+                let (pr, created) = match gh.open_or_update_pr(branch, base, &title, &body).await {
+                    Ok(x) => x,
+                    Err(e) if e.to_string().contains("not permitted to create") => {
+                        // The repository does not let GITHUB_TOKEN open pull requests.
+                        let compare = format!("{web}/compare/{base}...{branch}?expand=1");
+                        if let Some(n) = task.number {
+                            let c = gh
+                                .comment(n, &format!("Pushed a verified change to `{branch}`. GitHub Actions may not open pull requests in this repository, so open it here: {compare}\n\nTo let throng open them: Settings > Actions > General > Allow GitHub Actions to create and approve pull requests.\n\nVerified: {}\n\n{stats}{run_line}", out.check))
+                                .await?;
+                            p.comment_url = c["html_url"].as_str().map(String::from);
+                        }
+                        p.pr_url = Some(compare);
+                        return Ok(p);
+                    }
+                    Err(e) => return Err(e),
+                };
                 p.pr_number = pr["number"].as_u64();
                 p.pr_url = pr["html_url"].as_str().map(String::from);
                 p.pr_created = created;
@@ -1056,7 +1094,10 @@ async fn execute(ctx: &Ctx, gh: &Gh, mut task: Task, branch: &str, data_dir: Opt
         if let Some(n) = task.number {
             let i = gh.get(&format!("/repos/{}/issues/{n}", ctx.repo)).await?;
             task.title = s(&i["title"]);
-            task.goal = issue_goal(&task.title, &s(&i["body"]));
+            task.goal = match task.mode {
+                Mode::Review => review_goal(n, &task.title, &s(&i["body"])),
+                _ => issue_goal(&task.title, &s(&i["body"])),
+            };
         }
     }
     match task.mode {
@@ -1103,7 +1144,8 @@ async fn execute(ctx: &Ctx, gh: &Gh, mut task: Task, branch: &str, data_dir: Opt
         ctx.cfg.agents
     );
     let out = run_swarm(&ctx.workspace, &task, &ctx.cfg, &prov, data_dir).await?;
-    let published = publish(gh, &git, &task, &out, &base, branch, &prov, ctx.run_url().as_deref()).await?;
+    let web = format!("{}/{}", ctx.server, ctx.repo);
+    let published = publish(gh, &git, &task, &out, &base, branch, &prov, ctx.run_url().as_deref(), &web).await?;
     let code = if out.verified { EXIT_VERIFIED } else { EXIT_NOT_VERIFIED };
     if ctx.report {
         let rec = run_record(ctx, &task, &prov, &out, &published);
@@ -1339,6 +1381,18 @@ mod tests {
         assert_eq!(t.number, Some(4));
         assert!(t.goal.is_empty());
         assert!(matches!(derive("push", &json!({}), &cfg()), Plan::Skip(_)));
+        // The App's dispatches: autofix and review.
+        let ev = json!({"inputs": {"mode": "autofix", "issue": "12", "branch": "feat/x", "run_id": "901"}});
+        let Plan::Run(t) = derive("workflow_dispatch", &ev, &cfg()) else { panic!() };
+        assert_eq!(t.mode, Mode::Autofix);
+        assert_eq!((t.number, t.pull, t.head_branch.as_deref(), t.workflow_run_id), (Some(12), true, Some("feat/x"), Some(901)));
+        assert!(t.goal.starts_with("Make the failing checks pass"));
+        assert!(matches!(derive("workflow_dispatch", &json!({"inputs": {"mode": "autofix", "issue": "12"}}), &cfg()), Plan::Skip(_)));
+        let Plan::Run(t) = derive("workflow_dispatch", &json!({"inputs": {"mode": "review", "issue": "9"}}), &cfg()) else { panic!() };
+        assert_eq!((t.mode, t.number, t.pull), (Mode::Review, Some(9), true));
+        assert!(t.goal.is_empty());
+        let Plan::Run(t) = derive("workflow_dispatch", &json!({"inputs": {"goal": "x", "issue": "9", "pull": "true"}}), &cfg()) else { panic!() };
+        assert_eq!((t.mode, t.pull), (Mode::Fix, true));
     }
 
     #[test]
@@ -1388,15 +1442,19 @@ mod tests {
 
     // ---- mock GitHub (and throng cloud) server -------------------------------
 
+    /// (method, path with query, JSON body, auth header)
+    type Call = (String, String, Value, Option<String>);
+
     #[derive(Clone, Default)]
     struct Mock {
-        calls: Arc<Mutex<Vec<(String, String, Value, Option<String>)>>>,
+        calls: Arc<Mutex<Vec<Call>>>,
         existing_pr: Arc<Mutex<bool>>,
+        deny_pr: Arc<Mutex<bool>>,
         permission: Arc<Mutex<String>>,
     }
 
     impl Mock {
-        fn calls(&self) -> Vec<(String, String, Value, Option<String>)> {
+        fn calls(&self) -> Vec<Call> {
             self.calls.lock().clone()
         }
         fn find(&self, method: &str, path_prefix: &str) -> Vec<Value> {
@@ -1424,6 +1482,7 @@ mod tests {
                     ok(json!([]))
                 }
             }
+            ("POST", "/repos/o/r/pulls") if *m.deny_pr.lock() => (StatusCode::FORBIDDEN, Json(json!({"message": "GitHub Actions is not permitted to create or approve pull requests."}))),
             ("POST", "/repos/o/r/pulls") => (StatusCode::CREATED, Json(json!({"number": 8, "html_url": "https://github.com/o/r/pull/8"}))),
             ("PATCH", "/repos/o/r/pulls/8") => ok(json!({"number": 8, "html_url": "https://github.com/o/r/pull/8"})),
             ("POST", "/repos/o/r/pulls/9/reviews") => ok(json!({"id": 5, "html_url": "https://github.com/o/r/pull/9#review-5"})),
@@ -1502,7 +1561,7 @@ mod tests {
         let git = Git::new(&ws, remote.to_str().unwrap(), "https://github.com", Some("tok"));
         let Plan::Run(task) = derive("issue_comment", &comment_event("/throng", false), &cfg()) else { panic!() };
         let branch = branch_name(&task, None);
-        let p = publish(&gh, &git, &task, &outcome(true), "main", &branch, &prov(), Some("https://github.com/o/r/actions/runs/1")).await.unwrap();
+        let p = publish(&gh, &git, &task, &outcome(true), "main", &branch, &prov(), Some("https://github.com/o/r/actions/runs/1"), "https://github.com/o/r").await.unwrap();
         assert_eq!(p.pr_number, Some(8));
         assert!(p.pr_created);
         assert_eq!(p.branch.as_deref(), Some("throng/7-parser-drops-the-last-token"));
@@ -1536,13 +1595,32 @@ mod tests {
         let branch = branch_name(&task, None);
         // An older run's branch is already on the remote: it gets replaced.
         run_git(&ws, &["push", "-q", remote.to_str().unwrap(), &format!("main:refs/heads/{branch}")]);
-        let p = publish(&gh, &git, &task, &outcome(true), "main", &branch, &prov(), None).await.unwrap();
+        let p = publish(&gh, &git, &task, &outcome(true), "main", &branch, &prov(), None, "https://github.com/o/r").await.unwrap();
         assert!(!p.pr_created);
         assert_eq!(p.pr_number, Some(8));
         assert!(m.find("POST", "/repos/o/r/pulls").is_empty());
         assert_eq!(m.find("PATCH", "/repos/o/r/pulls/8").len(), 1);
         assert!(m.find("POST", "/repos/o/r/issues/7/comments")[0]["body"].as_str().unwrap().starts_with("Updated #8"));
         assert_eq!(run_git(&remote, &["rev-parse", &format!("refs/heads/{branch}")]), run_git(&ws, &["rev-parse", "throng/swarm-1"]));
+    }
+
+    #[tokio::test]
+    async fn publish_without_pr_permission_links_compare() {
+        let m = Mock::default();
+        *m.deny_pr.lock() = true;
+        let api = serve(m.clone()).await;
+        let (_t, ws, remote) = fixture();
+        let gh = Gh::new(&api, "tok", "o/r");
+        let git = Git::new(&ws, remote.to_str().unwrap(), "https://github.com", None);
+        let Plan::Run(task) = derive("issue_comment", &comment_event("/throng", false), &cfg()) else { panic!() };
+        let branch = branch_name(&task, None);
+        let p = publish(&gh, &git, &task, &outcome(true), "main", &branch, &prov(), None, "https://github.com/o/r").await.unwrap();
+        assert_eq!(p.pr_number, None);
+        assert_eq!(p.pr_url.as_deref(), Some("https://github.com/o/r/compare/main...throng/7-parser-drops-the-last-token?expand=1"));
+        let c = m.find("POST", "/repos/o/r/issues/7/comments");
+        assert!(c[0]["body"].as_str().unwrap().contains("Allow GitHub Actions to create and approve pull requests"));
+        // The branch was still pushed.
+        run_git(&remote, &["rev-parse", &format!("refs/heads/{branch}")]);
     }
 
     #[tokio::test]
@@ -1553,7 +1631,7 @@ mod tests {
         let gh = Gh::new(&api, "tok", "o/r");
         let git = Git::new(&ws, remote.to_str().unwrap(), "https://github.com", None);
         let Plan::Run(task) = derive("issue_comment", &comment_event("/throng", false), &cfg()) else { panic!() };
-        let p = publish(&gh, &git, &task, &outcome(false), "main", "throng/7-x", &prov(), None).await.unwrap();
+        let p = publish(&gh, &git, &task, &outcome(false), "main", "throng/7-x", &prov(), None, "https://github.com/o/r").await.unwrap();
         assert_eq!(p.pr_number, None);
         assert!(m.find("POST", "/repos/o/r/pulls").is_empty());
         let c = m.find("POST", "/repos/o/r/issues/7/comments");
@@ -1575,14 +1653,14 @@ mod tests {
         c.review = true;
         let ev = json!({"action": "completed", "workflow_run": {"id": 1, "name": "CI", "conclusion": "failure", "head_branch": "feat/x", "pull_requests": [{"number": 12}], "head_commit": {"message": "x"}}});
         let Plan::Run(task) = derive("workflow_run", &ev, &c) else { panic!() };
-        let p = publish(&gh, &git_, &task, &outcome(true), "main", "unused", &prov(), None).await.unwrap();
+        let p = publish(&gh, &git_, &task, &outcome(true), "main", "unused", &prov(), None, "https://github.com/o/r").await.unwrap();
         assert_eq!(p.branch.as_deref(), Some("feat/x"));
         assert_eq!(run_git(&remote, &["rev-parse", "refs/heads/feat/x"]), run_git(&ws, &["rev-parse", "throng/swarm-1"]));
         assert!(m.find("POST", "/repos/o/r/issues/12/comments")[0]["body"].as_str().unwrap().contains("the failing checks now pass"));
         // Review: one review with the diff, nothing pushed.
         let ev = json!({"action": "opened", "pull_request": {"number": 9, "title": "Speed up", "body": "", "draft": false}});
         let Plan::Run(task) = derive("pull_request", &ev, &c) else { panic!() };
-        let p = publish(&gh, &git_, &task, &outcome(true), "main", "unused", &prov(), None).await.unwrap();
+        let p = publish(&gh, &git_, &task, &outcome(true), "main", "unused", &prov(), None, "https://github.com/o/r").await.unwrap();
         assert!(p.review_url.is_some());
         let r = m.find("POST", "/repos/o/r/pulls/9/reviews");
         assert_eq!(r[0]["event"], "COMMENT");
