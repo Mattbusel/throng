@@ -13,9 +13,10 @@
 //! On Unix a job is a set of process groups instead; see `proc_unix.rs`.
 
 #[cfg(windows)]
-use anyhow::{anyhow, Result};
+use anyhow::anyhow;
+// run_in_job (the spawn-retry wrapper) is shared by both platforms.
+use anyhow::Result;
 use std::path::Path;
-#[cfg(windows)]
 use std::sync::Arc;
 use std::time::Duration;
 #[cfg(windows)]
