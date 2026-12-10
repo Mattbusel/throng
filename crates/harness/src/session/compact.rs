@@ -29,39 +29,9 @@ pub fn approx_tokens(msgs: &[Message]) -> u64 {
     (msgs.iter().map(|m| m.content.len() + m.tool_calls.iter().map(|c| c.args.to_string().len() + c.name.len()).sum::<usize>()).sum::<usize>() / 4) as u64
 }
 
-/// First `head` and last `tail` lines' worth of a long text, with a marker.
+/// Head and tail of a long text with a marker (the worker compactor's clip).
 pub fn head_tail(s: &str, limit: usize) -> String {
-    if s.len() <= limit {
-        return s.to_string();
-    }
-    let lines: Vec<&str> = s.lines().collect();
-    let budget = limit / 2;
-    let mut head = Vec::new();
-    let mut used = 0;
-    for l in &lines {
-        if used + l.len() + 1 > budget {
-            break;
-        }
-        used += l.len() + 1;
-        head.push(*l);
-    }
-    let mut tail = Vec::new();
-    used = 0;
-    for l in lines.iter().rev() {
-        if used + l.len() + 1 > budget || head.len() + tail.len() >= lines.len() {
-            break;
-        }
-        used += l.len() + 1;
-        tail.push(*l);
-    }
-    tail.reverse();
-    let cut = lines.len().saturating_sub(head.len() + tail.len());
-    if head.is_empty() && tail.is_empty() {
-        let h: String = s.chars().take(budget).collect();
-        let t: String = s.chars().rev().take(budget).collect::<String>().chars().rev().collect();
-        return format!("{h}\n[... {} characters cut to save context ...]\n{t}", s.len().saturating_sub(2 * budget));
-    }
-    format!("{}\n[... {cut} lines cut to save context ...]\n{}", head.join("\n"), tail.join("\n"))
+    crate::compact::clip_output(s, limit, None).unwrap_or_else(|| s.to_string())
 }
 
 /// Shorten tool outputs longer than `limit` characters in `msgs`.

@@ -189,13 +189,8 @@ async fn compaction_keeps_todos_and_files() {
     assert!(msgs[0].content.contains("value.txt"), "files survive");
     assert!(msgs.len() <= 10, "older turns were replaced: {}", msgs.len());
     assert_eq!(out.pending, vec!["value.txt".to_string()]);
-    // No orphan tool results: every tool message follows its call.
-    for (i, mm) in msgs.iter().enumerate() {
-        if mm.role == throng_harness::llm::Role::Tool {
-            let id = mm.tool_call_id.clone().unwrap();
-            assert!(msgs[..i].iter().any(|p| p.tool_calls.iter().any(|c| c.id == id)), "orphan tool result {id}");
-        }
-    }
+    // No orphan tool results: every call keeps its result.
+    assert!(throng_harness::compact::tool_pairs_intact(&msgs));
     // The compacted session resumes to the same conversation.
     let id = s.id().to_string();
     drop(s);
@@ -353,13 +348,7 @@ async fn interrupt_stops_the_turn_and_keeps_pairs() {
     assert!(!s.is_running());
     // The next turn starts cleanly and every tool result still has its call.
     m.delay_ms.store(0, std::sync::atomic::Ordering::Relaxed);
-    let msgs = s.messages();
-    for (i, mm) in msgs.iter().enumerate() {
-        if mm.role == throng_harness::llm::Role::Tool {
-            let id = mm.tool_call_id.clone().unwrap();
-            assert!(msgs[..i].iter().any(|p| p.tool_calls.iter().any(|c| c.id == id)), "orphan tool result {id}");
-        }
-    }
+    assert!(throng_harness::compact::tool_pairs_intact(&s.messages()));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
