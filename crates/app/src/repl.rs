@@ -33,7 +33,7 @@ fn agent_tag(id: &str) -> String {
 }
 
 #[cfg(windows)]
-fn enable_vt() {
+pub(crate) fn enable_vt() {
     use windows_sys::Win32::System::Console::{GetConsoleMode, GetStdHandle, SetConsoleMode, ENABLE_VIRTUAL_TERMINAL_PROCESSING, STD_OUTPUT_HANDLE};
     unsafe {
         let h = GetStdHandle(STD_OUTPUT_HANDLE);
@@ -45,7 +45,7 @@ fn enable_vt() {
     }
 }
 #[cfg(not(windows))]
-fn enable_vt() {}
+pub(crate) fn enable_vt() {}
 
 fn term_width() -> usize {
     #[cfg(windows)]
@@ -142,7 +142,7 @@ fn save_settings(data: &Path, s: &Settings) {
     let _ = std::fs::write(settings_path(data), serde_json::to_string_pretty(s).unwrap_or_default());
 }
 
-fn repo_root(cwd: &Path) -> PathBuf {
+pub(crate) fn repo_root(cwd: &Path) -> PathBuf {
     let mut p = cwd.to_path_buf();
     loop {
         if p.join(".git").exists() {
@@ -156,7 +156,7 @@ fn repo_root(cwd: &Path) -> PathBuf {
 
 // ---------- the session ----------
 
-struct Session {
+pub(crate) struct Session {
     core: Arc<Core>,
     repo: PathBuf,
     data: PathBuf,
@@ -217,6 +217,12 @@ pub async fn run(data_dir: Option<PathBuf>) -> anyhow::Result<i32> {
 }
 
 impl Session {
+    /// The swarm-command handler on its own, for the conversational terminal.
+    pub(crate) fn new(core: Arc<Core>, repo: PathBuf, data: PathBuf) -> Session {
+        let set = load_settings(&data);
+        Session { core, repo, data, set, last: None }
+    }
+
     fn model(&self) -> String {
         self.set.model.clone().unwrap_or_else(|| crate::core::default_model(&self.set.provider).to_string())
     }
@@ -255,7 +261,7 @@ impl Session {
     }
 
     /// Returns false to quit.
-    async fn command(&mut self, cmd: &str) -> bool {
+    pub(crate) async fn command(&mut self, cmd: &str) -> bool {
         let mut parts = cmd.splitn(2, ' ');
         let name = parts.next().unwrap_or("");
         let arg = parts.next().unwrap_or("").trim();
@@ -548,7 +554,7 @@ impl Session {
         println!("  {DIM}effect = change in success rate for agents shown the lesson vs agents it was withheld from{RESET}");
     }
 
-    async fn swarm(&mut self, goal: &str, pattern: Option<&str>) {
+    pub(crate) async fn swarm(&mut self, goal: &str, pattern: Option<&str>) {
         let pattern = pattern.unwrap_or(&self.set.pattern).to_string();
         let mut args = json!({
             "repo": self.repo, "goal": goal, "agents": self.set.agents, "pattern": pattern, "rounds": self.set.rounds, "ambition": self.set.ambition,

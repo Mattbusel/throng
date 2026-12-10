@@ -23,6 +23,7 @@ async-trait = "0.1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
 diffy = "0.4"
 fastrand = "2"
+toml = "0.8"
 llm-prices = "1.8"
 
 [dev-dependencies]

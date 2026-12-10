@@ -75,6 +75,8 @@ pub struct Core {
     keys: Mutex<HashMap<String, String>>,
     ollama: tokio::sync::Mutex<Option<ManagedOllama>>,
     started: Instant,
+    /// Conversational sessions opened over the bridge or the desktop app.
+    pub sessions: Mutex<HashMap<String, throng_harness::session::Session>>,
 }
 
 #[derive(Deserialize)]
@@ -179,6 +181,7 @@ impl Core {
             keys: Mutex::new(HashMap::new()),
             ollama: tokio::sync::Mutex::new(None),
             started: Instant::now(),
+            sessions: Mutex::new(HashMap::new()),
         });
         core.clone().spawn_pumps();
         core
@@ -186,6 +189,11 @@ impl Core {
 
     pub fn subscribe(&self) -> broadcast::Receiver<Arc<String>> {
         self.hub.subscribe()
+    }
+
+    /// Send a message to every UI client (WebSocket and desktop app).
+    pub fn broadcast(&self, msg: String) {
+        let _ = self.hub.send(Arc::new(msg));
     }
 
     fn spawn_pumps(self: Arc<Self>) {
@@ -610,6 +618,7 @@ impl Core {
                 let files = self.apply(s("id").as_deref())?;
                 Ok(json!({"applied": files}))
             }
+            c if c.starts_with("session.") => crate::session_api::call(self, c, args).await,
             other => Err(anyhow!("unknown command '{other}'")),
         }
     }
