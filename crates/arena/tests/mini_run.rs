@@ -202,6 +202,13 @@ async fn two_generations_red_finds_blue_fixes_and_the_fix_is_retained() {
     let report = throng_arena::report::report_text(&d.path().join("arena"));
     assert!(report.contains("| 1 |") && report.contains("| 2 |"), "{report}");
 
+    // Promotion brings the branch into the source repo for review, nothing more.
+    let promoted = throng_arena::subject::promote(&src, &copy, &d.path().join("arena"), None).unwrap();
+    assert_eq!(promoted.len(), 1);
+    assert!(promoted[0].1.exists());
+    assert!(git(&src, &["rev-parse", "--verify", "arena/gen-1"]).is_ok());
+    assert!(std::fs::read_to_string(src.join("src/defense.rs")).unwrap().contains("false"), "the source's working tree is untouched");
+
     // A later candidate that undoes the fix regresses the archive: rejected.
     let work = d.path().join("arena").join("work").join("regress");
     std::fs::create_dir_all(&work).unwrap();
