@@ -92,7 +92,7 @@ impl Provider for Anthropic {
         "anthropic"
     }
     fn price(&self, model: &str) -> Option<(f64, f64)> {
-        anthropic_price(model)
+        pricing::io_price("anthropic", model).or_else(|| anthropic_price(model))
     }
 
     async fn chat(&self, req: &ChatRequest, on_delta: Delta<'_>) -> std::result::Result<ChatResponse, ProviderError> {

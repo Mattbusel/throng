@@ -180,7 +180,7 @@ impl Provider for Gemini {
         "gemini"
     }
     fn price(&self, model: &str) -> Option<(f64, f64)> {
-        gemini_price(model)
+        pricing::io_price("gemini", model).or_else(|| gemini_price(model))
     }
 
     async fn chat(&self, req: &ChatRequest, on_delta: Delta<'_>) -> std::result::Result<ChatResponse, ProviderError> {

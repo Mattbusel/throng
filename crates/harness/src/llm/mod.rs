@@ -5,6 +5,7 @@ pub mod gemini;
 pub mod ollama;
 pub mod openai;
 pub mod presets;
+pub mod pricing;
 pub mod sched;
 
 pub use presets::{detect_from_env, preset, presets, Preset};

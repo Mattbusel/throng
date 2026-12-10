@@ -36,8 +36,8 @@ impl Provider for OpenAi {
     fn kind(&self) -> &str {
         &self.name
     }
-    fn price(&self, _model: &str) -> Option<(f64, f64)> {
-        self.price
+    fn price(&self, model: &str) -> Option<(f64, f64)> {
+        self.price.or_else(|| super::pricing::io_price(&self.name, model))
     }
 
     async fn chat(&self, req: &ChatRequest, on_delta: Delta<'_>) -> std::result::Result<ChatResponse, ProviderError> {
