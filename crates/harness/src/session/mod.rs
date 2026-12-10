@@ -393,7 +393,12 @@ impl Session {
         let name = repo.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "repo".into());
         let base_dir = crate::repo::snapshot(&repo, &engine.instance_dir())?;
         let project = engine.open_project(&base_dir, &name)?;
-        engine.ensure_ready(&project).await?;
+        // Warm the engine (first build) in the background: the user can type
+        // meanwhile, and the first check waits for it.
+        let (e2, p2) = (engine.clone(), project.clone());
+        tokio::spawn(async move {
+            let _ = e2.ensure_ready(&p2).await;
+        });
         let mut ws = WorkspaceState::new(project.base.clone());
 
         let default_lead = config::detect_default(&|k| std::env::var(k).ok());
@@ -790,7 +795,10 @@ impl Session {
         if project.base.id == old_project.base.id {
             return Ok(vec![]);
         }
-        self.inner.engine.ensure_ready(&project).await?;
+        let (e2, p2) = (self.inner.engine.clone(), project.clone());
+        tokio::spawn(async move {
+            let _ = e2.ensure_ready(&p2).await;
+        });
         let mut ws = WorkspaceState::new(project.base.clone());
         let mut conflicts = Vec::new();
         for (p, base, theirs) in carried {
