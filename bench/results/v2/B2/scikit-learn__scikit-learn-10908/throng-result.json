@@ -1,0 +1,38 @@
+{
+  "id": "s9316076",
+  "status": "verified",
+  "winner": "w-1",
+  "branch": null,
+  "patch": "<HOME>\\sbw\\th\\runs\\s9316076\\result.patch",
+  "applied": true,
+  "verified": {
+    "profile": "test",
+    "ok": true,
+    "outcome": "hit",
+    "summary": "PASS test, 49 passed, 0 failed (1 unit(s): 1 cached, 0 ran; Hit) in 0 ms",
+    "wait_ms": 0,
+    "state_id": "7b872080a73393b7",
+    "units": [
+      {
+        "unit": "test",
+        "ok": true,
+        "exit_code": 0,
+        "passed": 49,
+        "failed": 0,
+        "cached": true,
+        "ran_for": "grade",
+        "ran_at_ms": 1796909364432,
+        "failing": [],
+        "flaky": [],
+        "output_tail": "RESULT: PASS. 49 tests pass; no test that passed before fails.\nProof: 1 test(s) fail without your change and pass with it: sklearn/feature_extraction/tests/test_text.py::test_get_feature_names_with_vocabulary_unfitted\n\nfailures:\n\ntest result: ok. 49 passed; 0 failed; 0 ignored"
+      }
+    ]
+  },
+  "agents": 3,
+  "verified_agents": 2,
+  "wall_ms": 51805,
+  "tokens": 182196,
+  "cost_usd": 0.045486,
+  "summary": "winner w-1 (2 of 3 agents verified): `CountVectorizer.get_feature_names()` now works when `vocabulary` was passed to the constructor, even if the vectorizer hasn't been fitted.\n\nThe change is in `_check_vocabulary` in `sklearn/feature_extraction/text.py`. If `vocabulary_` isn't set yet, it now calls `_validate_vocabulary()` first, as `transform` already does. If no `vocabulary` was given, it still raises `NotFittedError`.\n\nI added `test_get_feature_names_with_vocabulary_unfitted` to `sklearn/feature_extraction/tests/test_text.py`. `throng grade --repo .` now reports 49 of 49 tests passing. The first grading run, before I added the test, scored 48 of 49 and rejected the change for having no test. I didn't run the new test without the fix.\n\nDONE",
+  "run_dir": "<HOME>\\sbw\\th\\runs\\s9316076"
+}

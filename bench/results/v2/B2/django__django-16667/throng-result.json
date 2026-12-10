@@ -1,0 +1,38 @@
+{
+  "id": "s8686097",
+  "status": "verified",
+  "winner": "w-1",
+  "branch": null,
+  "patch": "<HOME>\\sbw\\th\\runs\\s8686097\\result.patch",
+  "applied": true,
+  "verified": {
+    "profile": "test",
+    "ok": true,
+    "outcome": "hit",
+    "summary": "PASS test, 27 passed, 0 failed (1 unit(s): 1 cached, 0 ran; Hit) in 1 ms",
+    "wait_ms": 1,
+    "state_id": "b7913bac00ad59e1",
+    "units": [
+      {
+        "unit": "test",
+        "ok": true,
+        "exit_code": 0,
+        "passed": 27,
+        "failed": 0,
+        "cached": true,
+        "ran_for": "grade",
+        "ran_at_ms": 1796908755520,
+        "failing": [],
+        "flaky": [],
+        "output_tail": "RESULT: PASS. 27 tests pass; no test that passed before fails.\nProof: 1 test(s) fail without your change and pass with it: test_value_from_datadict_overflow (forms_tests.widget_tests.test_selectdatewidget.SelectDateWidgetTest.test_value_from_datadict_overflow)\n\nfailures:\n\ntest result: ok. 27 passed; 0 failed; 0 ignored"
+      }
+    ]
+  },
+  "agents": 3,
+  "verified_agents": 1,
+  "wall_ms": 80174,
+  "tokens": 352199,
+  "cost_usd": 0.029184,
+  "summary": "winner w-1 (1 of 3 agents verified): `SelectDateWidget.value_from_datadict` no longer crashes on oversized dates. In `django/forms/widgets.py` it now catches `OverflowError` along with `ValueError`. For the year in the issue (`1234567821345678`), it returns the pseudo-ISO string `1234567821345678-1-1`, as it already did for other invalid dates. The form then reports a validation error instead of raising a 500.\n\nI added `test_value_from_datadict_overflow` to `tests/forms_tests/widget_tests/test_selectdatewidget.py`, using the issue's values. `throng grade --repo .` now shows 27 of 27 tests passing. The first grade run, with only the code change, was rejected because no test covered the fix. I didn't run the new test without the fix.\n\nDONE",
+  "run_dir": "<HOME>\\sbw\\th\\runs\\s8686097"
+}

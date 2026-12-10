@@ -1,0 +1,42 @@
+diff --git a/django/forms/boundfield.py b/django/forms/boundfield.py
+index 2ff8b0e..a061f15 100644
+--- a/django/forms/boundfield.py
++++ b/django/forms/boundfield.py
+@@ -277,7 +277,7 @@ class BoundWidget:
+ 
+     @property
+     def id_for_label(self):
+-        return 'id_%s_%s' % (self.data['name'], self.data['index'])
++        return self.data['attrs'].get('id')
+ 
+     @property
+     def choice_label(self):
+diff --git a/tests/forms_tests/tests/test_forms.py b/tests/forms_tests/tests/test_forms.py
+index f3ee64c..ff12ae4 100644
+--- a/tests/forms_tests/tests/test_forms.py
++++ b/tests/forms_tests/tests/test_forms.py
+@@ -714,13 +714,23 @@ Java</label></li>
+             'value="paul" id="id_name_1" required> Paul</label>'
+         )
+ 
++    def test_boundwidget_id_for_label_custom_auto_id(self):
++        class BeatleForm(Form):
++            name = MultipleChoiceField(
++                choices=[('john', 'John'), ('paul', 'Paul')],
++                widget=CheckboxSelectMultiple,
++            )
++        fields = list(BeatleForm(auto_id='prefix_%s')['name'])
++        self.assertEqual(fields[0].id_for_label, 'prefix_name_0')
++        self.assertEqual(fields[1].id_for_label, 'prefix_name_1')
++
+     def test_iterable_boundfield_select(self):
+         class BeatleForm(Form):
+             name = ChoiceField(choices=[('john', 'John'), ('paul', 'Paul'), ('george', 'George'), ('ringo', 'Ringo')])
+         fields = list(BeatleForm(auto_id=False)['name'])
+         self.assertEqual(len(fields), 4)
+ 
+-        self.assertEqual(fields[0].id_for_label, 'id_name_0')
++        self.assertIsNone(fields[0].id_for_label)
+         self.assertEqual(fields[0].choice_label, 'John')
+         self.assertHTMLEqual(fields[0].tag(), '<option value="john">John</option>')
+         self.assertHTMLEqual(str(fields[0]), '<option value="john">John</option>')

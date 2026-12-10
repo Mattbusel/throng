@@ -1,0 +1,49 @@
+{
+ "arm": "A2",
+ "instance_id": "django__django-15278",
+ "wall_s": 28.4,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "django/db/backends/sqlite3/schema.py",
+  "tests/schema/tests.py"
+ ],
+ "patch_bytes": 1718,
+ "turns": 7,
+ "tool_calls": 6,
+ "tokens": {
+  "input_tokens": 10,
+  "output_tokens": 1158,
+  "cache_read_input_tokens": 43277,
+  "cache_creation_input_tokens": 2392,
+  "cache_write_5m": 0,
+  "cache_write_1h": 2392
+ },
+ "tokens_total": 46837,
+ "cost_equiv_usd": 0.0255,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.025495700000000003,
+ "model": "claude-sonnet-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 1,
+  "Edit": 2,
+  "Bash": 3
+ },
+ "test_runs": {
+  "count": 2,
+  "seconds": 15.0
+ },
+ "final_text": "I fixed the crash. Adding a nullable `OneToOneField` (or any unique column) on SQLite now works instead of raising \"Cannot add a UNIQUE column\".\n\nSQLite can't add a UNIQUE column with `ALTER TABLE ADD COLUMN`. In `django/db/backends/sqlite3/schema.py`, `add_field` now remakes the table whenever the field is unique. It already did that for non-null fields and fields with a default.\n\nI added `test_add_field_o2o_nullable` to `tests/schema/tests.py`. `swebench-test` reports 167 tests passing, and this new test fails without the fix and passes with it.\n\nDONE",
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": true
+ }
+}

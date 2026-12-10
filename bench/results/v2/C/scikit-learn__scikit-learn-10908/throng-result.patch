@@ -1,0 +1,9 @@
+--- a/sklearn/feature_extraction/text.py
++++ b/sklearn/feature_extraction/text.py
+@@ -301,4 +301,6 @@
+     def _check_vocabulary(self):
+         """Check if vocabulary is empty or missing (not fit-ed)"""
++        if not hasattr(self, 'vocabulary_'):
++            self._validate_vocabulary()
+         msg = "%(name)s - Vocabulary wasn't fitted."
+         check_is_fitted(self, 'vocabulary_', msg=msg),

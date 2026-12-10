@@ -376,6 +376,7 @@ pub async fn run(spec: AgentSpec, rt: Runtime, work_root: &Path) -> AgentResult 
         wall_ms: t0.elapsed().as_millis() as u64,
         transcript: vec![],
         lessons: vec![],
+        strategy: None,
     }
 }
 

@@ -1,0 +1,5 @@
+name: claude-code-alone
+system: "Claude Code (claude -p, model sonnet = claude-sonnet-5-5), one session, tools Read/Write/Edit/Glob/Grep + swebench-test"
+dataset: SWE-bench/SWE-bench_Verified (fixed random subset, seed 20261210, bench/swebench/tasks.txt)
+harness: swebench 5.0.2 run_evaluation, local Docker, Epoch optimized images
+attempts: 1 (pass@1; B's three workers are one attempt)

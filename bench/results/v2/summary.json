@@ -1,0 +1,505 @@
+{
+ "run": "v2",
+ "arms": {
+  "A": {
+   "name": "Claude Code alone",
+   "tasks": 20,
+   "resolved": 14,
+   "claimed_done": 19,
+   "false_done": 6,
+   "false_done_ids": [
+    "matplotlib__matplotlib-26208",
+    "django__django-14404",
+    "django__django-16667",
+    "django__django-13794",
+    "django__django-14155",
+    "matplotlib__matplotlib-25332"
+   ],
+   "resolved_ids": [
+    "sympy__sympy-12096",
+    "django__django-16950",
+    "scikit-learn__scikit-learn-10908",
+    "django__django-12209",
+    "django__django-15987",
+    "django__django-14534",
+    "django__django-11603",
+    "sphinx-doc__sphinx-8638",
+    "django__django-15278",
+    "scikit-learn__scikit-learn-14496",
+    "django__django-11951",
+    "pylint-dev__pylint-6386",
+    "sympy__sympy-21847",
+    "pytest-dev__pytest-6202"
+   ],
+   "said_not_done_but_resolved": [
+    "django__django-12209"
+   ],
+   "false_done_rate_of_claims": 0.3157894736842105,
+   "wall_s_median": 16.75,
+   "wall_s_total": 531.6,
+   "tokens_total": 1044913,
+   "cost_equiv_usd_total": 0.79,
+   "cost_equiv_per_resolved": 0.06,
+   "test_runs_total": 21,
+   "held_back": [
+    "django__django-12209"
+   ],
+   "held_back_unverified_resolved": []
+  },
+  "C": {
+   "name": "throng solve",
+   "tasks": 20,
+   "resolved": 15,
+   "claimed_done": 20,
+   "false_done": 5,
+   "false_done_ids": [
+    "matplotlib__matplotlib-26208",
+    "django__django-16667",
+    "django__django-14534",
+    "django__django-14155",
+    "pylint-dev__pylint-6386"
+   ],
+   "resolved_ids": [
+    "sympy__sympy-12096",
+    "django__django-14404",
+    "django__django-16950",
+    "django__django-13794",
+    "scikit-learn__scikit-learn-10908",
+    "django__django-12209",
+    "django__django-15987",
+    "django__django-11603",
+    "sphinx-doc__sphinx-8638",
+    "django__django-15278",
+    "matplotlib__matplotlib-25332",
+    "scikit-learn__scikit-learn-14496",
+    "django__django-11951",
+    "sympy__sympy-21847",
+    "pytest-dev__pytest-6202"
+   ],
+   "said_not_done_but_resolved": [],
+   "false_done_rate_of_claims": 0.25,
+   "wall_s_median": 127.2,
+   "wall_s_total": 3196.1,
+   "tokens_total": 6314919,
+   "cost_equiv_usd_total": 4.27,
+   "cost_equiv_per_resolved": 0.28,
+   "test_runs_total": 116,
+   "held_back": [],
+   "held_back_unverified_resolved": [],
+   "workers": {
+    "finished": 80,
+    "said_done": 76,
+    "said_done_engine_rejected": 0,
+    "stopped_by_winner": 0
+   }
+  },
+  "B": {
+   "name": "throng fan-out x3 + gate",
+   "tasks": 14,
+   "resolved": 9,
+   "claimed_done": 14,
+   "false_done": 5,
+   "false_done_ids": [
+    "matplotlib__matplotlib-26208",
+    "django__django-14404",
+    "django__django-16667",
+    "django__django-14534",
+    "django__django-14155"
+   ],
+   "resolved_ids": [
+    "sympy__sympy-12096",
+    "django__django-16950",
+    "django__django-13794",
+    "scikit-learn__scikit-learn-10908",
+    "django__django-12209",
+    "django__django-15987",
+    "django__django-11603",
+    "sphinx-doc__sphinx-8638",
+    "django__django-15278"
+   ],
+   "said_not_done_but_resolved": [],
+   "false_done_rate_of_claims": 0.35714285714285715,
+   "wall_s_median": 52.400000000000006,
+   "wall_s_total": 997.4,
+   "tokens_total": 1999828,
+   "cost_equiv_usd_total": 1.25,
+   "cost_equiv_per_resolved": 0.14,
+   "test_runs_total": 43,
+   "held_back": [],
+   "held_back_unverified_resolved": [],
+   "workers": {
+    "finished": 34,
+    "said_done": 34,
+    "said_done_engine_rejected": 0,
+    "stopped_by_winner": 8
+   }
+  },
+  "A2": {
+   "name": "Claude Code alone, proof test cmd",
+   "tasks": 14,
+   "resolved": 9,
+   "claimed_done": 14,
+   "false_done": 5,
+   "false_done_ids": [
+    "matplotlib__matplotlib-26208",
+    "django__django-16667",
+    "django__django-13794",
+    "django__django-14155",
+    "sphinx-doc__sphinx-8638"
+   ],
+   "resolved_ids": [
+    "sympy__sympy-12096",
+    "django__django-14404",
+    "django__django-16950",
+    "scikit-learn__scikit-learn-10908",
+    "django__django-12209",
+    "django__django-15987",
+    "django__django-14534",
+    "django__django-11603",
+    "django__django-15278"
+   ],
+   "said_not_done_but_resolved": [],
+   "false_done_rate_of_claims": 0.35714285714285715,
+   "wall_s_median": 41.5,
+   "wall_s_total": 1099.0,
+   "tokens_total": 1806501,
+   "cost_equiv_usd_total": 0.94,
+   "cost_equiv_per_resolved": 0.1,
+   "test_runs_total": 45,
+   "held_back": [],
+   "held_back_unverified_resolved": []
+  },
+  "B2": {
+   "name": "throng fan-out x3 + proof gate",
+   "tasks": 11,
+   "resolved": 8,
+   "claimed_done": 10,
+   "false_done": 2,
+   "false_done_ids": [
+    "django__django-16667",
+    "django__django-14155"
+   ],
+   "resolved_ids": [
+    "django__django-13794",
+    "scikit-learn__scikit-learn-10908",
+    "django__django-12209",
+    "django__django-15987",
+    "django__django-14534",
+    "django__django-11603",
+    "sphinx-doc__sphinx-8638",
+    "django__django-15278"
+   ],
+   "said_not_done_but_resolved": [],
+   "false_done_rate_of_claims": 0.2,
+   "wall_s_median": 80.4,
+   "wall_s_total": 1089.2,
+   "tokens_total": 2790087,
+   "cost_equiv_usd_total": 1.35,
+   "cost_equiv_per_resolved": 0.17,
+   "test_runs_total": 72,
+   "held_back": [
+    "sympy__sympy-12096"
+   ],
+   "held_back_unverified_resolved": [
+    "sympy__sympy-12096"
+   ],
+   "workers": {
+    "finished": 20,
+    "said_done": 17,
+    "said_done_engine_rejected": 0,
+    "stopped_by_winner": 13
+   }
+  }
+ },
+ "pairs": {
+  "A vs C": {
+   "tasks": 20,
+   "A": {
+    "resolved": 14,
+    "claimed_done": 19,
+    "false_done": 6,
+    "cost_equiv_usd_total": 0.79,
+    "wall_s_total": 531.6
+   },
+   "C": {
+    "resolved": 15,
+    "claimed_done": 20,
+    "false_done": 5,
+    "cost_equiv_usd_total": 4.27,
+    "wall_s_total": 3196.1
+   },
+   "A_only": [
+    "django__django-14534",
+    "pylint-dev__pylint-6386"
+   ],
+   "C_only": [
+    "django__django-14404",
+    "django__django-13794",
+    "matplotlib__matplotlib-25332"
+   ]
+  },
+  "A vs B": {
+   "tasks": 14,
+   "A": {
+    "resolved": 9,
+    "claimed_done": 13,
+    "false_done": 5,
+    "cost_equiv_usd_total": 0.58,
+    "wall_s_total": 396.0
+   },
+   "B": {
+    "resolved": 9,
+    "claimed_done": 14,
+    "false_done": 5,
+    "cost_equiv_usd_total": 1.25,
+    "wall_s_total": 997.4
+   },
+   "A_only": [
+    "django__django-14534"
+   ],
+   "B_only": [
+    "django__django-13794"
+   ]
+  },
+  "A2 vs B2": {
+   "tasks": 11,
+   "A2": {
+    "resolved": 7,
+    "claimed_done": 11,
+    "false_done": 4,
+    "cost_equiv_usd_total": 0.52,
+    "wall_s_total": 577.5
+   },
+   "B2": {
+    "resolved": 8,
+    "claimed_done": 10,
+    "false_done": 2,
+    "cost_equiv_usd_total": 1.35,
+    "wall_s_total": 1089.2
+   },
+   "A2_only": [
+    "sympy__sympy-12096"
+   ],
+   "B2_only": [
+    "django__django-13794",
+    "sphinx-doc__sphinx-8638"
+   ]
+  },
+  "A vs A2": {
+   "tasks": 14,
+   "A": {
+    "resolved": 9,
+    "claimed_done": 13,
+    "false_done": 5,
+    "cost_equiv_usd_total": 0.58,
+    "wall_s_total": 396.0
+   },
+   "A2": {
+    "resolved": 9,
+    "claimed_done": 14,
+    "false_done": 5,
+    "cost_equiv_usd_total": 0.94,
+    "wall_s_total": 1099.0
+   },
+   "A_only": [
+    "sphinx-doc__sphinx-8638"
+   ],
+   "A2_only": [
+    "django__django-14404"
+   ]
+  },
+  "B vs B2": {
+   "tasks": 11,
+   "B": {
+    "resolved": 8,
+    "claimed_done": 11,
+    "false_done": 3,
+    "cost_equiv_usd_total": 0.89,
+    "wall_s_total": 619.2
+   },
+   "B2": {
+    "resolved": 8,
+    "claimed_done": 10,
+    "false_done": 2,
+    "cost_equiv_usd_total": 1.35,
+    "wall_s_total": 1089.2
+   },
+   "B_only": [
+    "sympy__sympy-12096"
+   ],
+   "B2_only": [
+    "django__django-14534"
+   ]
+  },
+  "B vs C": {
+   "tasks": 14,
+   "B": {
+    "resolved": 9,
+    "claimed_done": 14,
+    "false_done": 5,
+    "cost_equiv_usd_total": 1.25,
+    "wall_s_total": 997.4
+   },
+   "C": {
+    "resolved": 10,
+    "claimed_done": 14,
+    "false_done": 4,
+    "cost_equiv_usd_total": 3.05,
+    "wall_s_total": 2334.2
+   },
+   "B_only": [],
+   "C_only": [
+    "django__django-14404"
+   ]
+  }
+ },
+ "rejections": {
+  "B2": {
+   "sympy__sympy-12096": {
+    "unverified_attempt_resolved": true,
+    "test_command_runs": {
+     "runs": 12,
+     "pass": 0,
+     "regression": 3,
+     "new_test_failing": 0,
+     "no_proof": 9,
+     "did_not_run": 0,
+     "broke_tests": {
+      "test_evalf_bugs": 3,
+      "test_evalf_logs": 2
+     }
+    },
+    "workers": [
+     [
+      "w-0",
+      "FAILED",
+      false
+     ],
+     [
+      "w-1",
+      "FAILED",
+      false
+     ],
+     [
+      "w-2",
+      "FAILED",
+      false
+     ]
+    ]
+   }
+  }
+ },
+ "gold_resolved": [
+  "sympy__sympy-12096",
+  "matplotlib__matplotlib-26208",
+  "django__django-14404",
+  "django__django-16950",
+  "django__django-16667",
+  "django__django-13794",
+  "scikit-learn__scikit-learn-10908",
+  "django__django-12209",
+  "django__django-15987",
+  "django__django-14534",
+  "django__django-14155",
+  "django__django-11603",
+  "sphinx-doc__sphinx-8638",
+  "django__django-15278",
+  "matplotlib__matplotlib-25332",
+  "scikit-learn__scikit-learn-14496",
+  "django__django-11951",
+  "pylint-dev__pylint-6386",
+  "sympy__sympy-21847",
+  "pytest-dev__pytest-6202"
+ ],
+ "tasks": {
+  "A": [
+   "sympy__sympy-12096",
+   "matplotlib__matplotlib-26208",
+   "django__django-14404",
+   "django__django-16950",
+   "django__django-16667",
+   "django__django-13794",
+   "scikit-learn__scikit-learn-10908",
+   "django__django-12209",
+   "django__django-15987",
+   "django__django-14534",
+   "django__django-14155",
+   "django__django-11603",
+   "sphinx-doc__sphinx-8638",
+   "django__django-15278",
+   "matplotlib__matplotlib-25332",
+   "scikit-learn__scikit-learn-14496",
+   "django__django-11951",
+   "pylint-dev__pylint-6386",
+   "sympy__sympy-21847",
+   "pytest-dev__pytest-6202"
+  ],
+  "C": [
+   "sympy__sympy-12096",
+   "matplotlib__matplotlib-26208",
+   "django__django-14404",
+   "django__django-16950",
+   "django__django-16667",
+   "django__django-13794",
+   "scikit-learn__scikit-learn-10908",
+   "django__django-12209",
+   "django__django-15987",
+   "django__django-14534",
+   "django__django-14155",
+   "django__django-11603",
+   "sphinx-doc__sphinx-8638",
+   "django__django-15278",
+   "matplotlib__matplotlib-25332",
+   "scikit-learn__scikit-learn-14496",
+   "django__django-11951",
+   "pylint-dev__pylint-6386",
+   "sympy__sympy-21847",
+   "pytest-dev__pytest-6202"
+  ],
+  "B": [
+   "sympy__sympy-12096",
+   "matplotlib__matplotlib-26208",
+   "django__django-14404",
+   "django__django-16950",
+   "django__django-16667",
+   "django__django-13794",
+   "scikit-learn__scikit-learn-10908",
+   "django__django-12209",
+   "django__django-15987",
+   "django__django-14534",
+   "django__django-14155",
+   "django__django-11603",
+   "sphinx-doc__sphinx-8638",
+   "django__django-15278"
+  ],
+  "A2": [
+   "sympy__sympy-12096",
+   "matplotlib__matplotlib-26208",
+   "django__django-14404",
+   "django__django-16950",
+   "django__django-16667",
+   "django__django-13794",
+   "scikit-learn__scikit-learn-10908",
+   "django__django-12209",
+   "django__django-15987",
+   "django__django-14534",
+   "django__django-14155",
+   "django__django-11603",
+   "sphinx-doc__sphinx-8638",
+   "django__django-15278"
+  ],
+  "B2": [
+   "sympy__sympy-12096",
+   "django__django-16667",
+   "django__django-13794",
+   "scikit-learn__scikit-learn-10908",
+   "django__django-12209",
+   "django__django-15987",
+   "django__django-14534",
+   "django__django-14155",
+   "django__django-11603",
+   "sphinx-doc__sphinx-8638",
+   "django__django-15278"
+  ]
+ }
+}

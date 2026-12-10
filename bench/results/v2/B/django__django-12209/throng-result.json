@@ -1,0 +1,38 @@
+{
+  "id": "s9574112",
+  "status": "verified",
+  "winner": "w-2",
+  "branch": null,
+  "patch": "<HOME>\\sbw\\th\\runs\\s9574112\\result.patch",
+  "applied": true,
+  "verified": {
+    "profile": "test",
+    "ok": true,
+    "outcome": "hit",
+    "summary": "PASS test, 1 passed, 0 failed (1 unit(s): 1 cached, 0 ran; Hit) in 0 ms",
+    "wait_ms": 0,
+    "state_id": "ac8f69e34775fbb6",
+    "units": [
+      {
+        "unit": "test",
+        "ok": true,
+        "exit_code": 0,
+        "passed": 1,
+        "failed": 0,
+        "cached": true,
+        "ran_for": "grade",
+        "ran_at_ms": 1796909628061,
+        "failing": [],
+        "flaky": [],
+        "output_tail": "\nRESULT: PASS. 1 tests pass; no test that passed before fails.\n\nfailures:\n\ntest result: ok. 1 passed; 0 failed; 0 ignored"
+      }
+    ]
+  },
+  "agents": 3,
+  "verified_agents": 3,
+  "wall_ms": 114433,
+  "tokens": 249708,
+  "cost_usd": 0.100191,
+  "summary": "winner w-2 (3 of 3 agents verified): I changed `Model.save_base()` in `django/db/models/base.py` so it no longer forces an INSERT when `raw=True`. I added `not raw` to the condition that skips the UPDATE when the pk field has a default.\n\n`raw=True` is what `loaddata` uses. With this change, loading a fixture with explicit pk values does an UPDATE when the objects already exist, so loading it twice works again. That is the Django 2.2 behaviour.\n\nA plain `Sample(pk=s0.pk, name='Test 1').save()` still does an INSERT when the pk has a default. The change doesn't touch that case. I didn't add a regression test.\n\n`throng grade --repo .` reported `SCORE: 1 of 1 tests pass (0 fail)`. It printed no PROGRESS line, so I can't confirm the \"yes\" it requires.\n\nDONE",
+  "run_dir": "<HOME>\\sbw\\th\\runs\\s9574112"
+}

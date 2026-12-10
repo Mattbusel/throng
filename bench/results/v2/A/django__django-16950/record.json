@@ -1,0 +1,47 @@
+{
+ "arm": "A",
+ "instance_id": "django__django-16950",
+ "wall_s": 16.4,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "django/forms/models.py"
+ ],
+ "patch_bytes": 860,
+ "turns": 4,
+ "tool_calls": 3,
+ "tokens": {
+  "input_tokens": 6,
+  "output_tokens": 996,
+  "cache_read_input_tokens": 23598,
+  "cache_creation_input_tokens": 5189,
+  "cache_write_5m": 0,
+  "cache_write_1h": 5189
+ },
+ "tokens_total": 29789,
+ "cost_equiv_usd": 0.0331,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.0330878,
+ "model": "claude-sonnet-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 1,
+  "Edit": 1,
+  "Bash": 1
+ },
+ "test_runs": {
+  "count": 1,
+  "seconds": 4.4
+ },
+ "final_text": "I fixed this in `BaseInlineFormSet.add_fields` in `django/forms/models.py`.\n\n**Cause:** When the parent object is new, Django clears the parent's auto-generated key because it gets regenerated on save. That is right for the parent's pk. It is wrong when the inline's foreign key points at a different field with a default, like the UUID `id` here. Clearing it set `Thing.id` to null, and the inline's foreign key then pointed at a null value.\n\n**Fix:** The key is now only cleared if the target field is the parent's pk, or if the form has no submitted data. For a bound form whose foreign key targets a non-pk field with a default, the value is kept.\n\nI did not add a new test. `swebench-test` passed, with 3 tests run and none that passed before now failing.\n\nDONE",
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1
+ }
+}

@@ -1,0 +1,40 @@
+{
+  "id": "s15468001",
+  "status": "unverified",
+  "winner": null,
+  "branch": null,
+  "patch": "<HOME>\\sbw\\th\\runs\\s15468001\\result.patch",
+  "applied": false,
+  "verified": {
+    "profile": "test",
+    "ok": false,
+    "outcome": "hit",
+    "summary": "FAIL test, 77 passed, 1 failed (1 unit(s): 1 cached, 0 ran; Hit) in 0 ms",
+    "wait_ms": 0,
+    "state_id": "0535c91f1ed97ef4",
+    "units": [
+      {
+        "unit": "test",
+        "ok": false,
+        "exit_code": 1,
+        "passed": 77,
+        "failed": 1,
+        "cached": true,
+        "ran_for": "grade",
+        "ran_at_ms": 1796915626230,
+        "failing": [
+          "proof: no test fails without the change"
+        ],
+        "flaky": [],
+        "output_tail": "  File \"/testbed/sympy/core/numbers.py\", line 1411, in __mul__\n    return Number.__mul__(self, other)\n  File \"/testbed/sympy/core/decorators.py\", line 77, in __sympifyit_wrapper\n    return func(a, b)\n  File \"/testbed/sympy/core/numbers.py\", line 505, in __mul__\n    return AtomicExpr.__mul__(self, other)\n  File \"/testbed/sympy/core/decorators.py\", line 77, in __sympifyit_wrapper\n    return func(a, b)\n  File \"/testbed/sympy/core/decorators.py\", line 118, in binary_op_wrapper\n    return func(self, other)\n  File \"/testbed/sympy/core/expr.py\", line 141, in __mul__\n    return Mul(self, other)\n  File \"/testbed/sympy/core/operations.py\", line 41, in __new__\n    c_part, nc_part, order_symbols = cls.flatten(args)\n  File \"/testbed/sympy/core/mul.py\", line 391, in flatten\n    c_powers = _gather(c_powers)\n  File \"/testbed/sympy/core/mul.py\", line 384, in _gather\n    d[di] = Add(*li)\n  File \"/testbed/sympy/core/operations.py\", line 30, in __new__\n    args = list(map(_sympify, args))\n  File \"/testbed/sympy/core/sympify.py\", line 362, in _sympify\n    return sympify(a, strict=True)\n  File \"/testbed/sympy/core/sympify.py\", line 238, in sympify\n    if global_evaluate[0] is False:\nRecursionError: maximum recursion depth exceeded while calling a Python object\n\n tests finished: 78 passed, 26 skipped, 2 expected to fail, 12 exceptions, \nin 3.11 seconds \nDO *NOT* COMMIT!\n\nRESULT: FAIL. No test proves the fix (every test that passes with the change also passes without it). 77 tests pass and nothing that passed before fails, but the change is only accepted with a test that fails without it and passes with it. Add or change such a test.\n(24 test(s) already failed before any change; they are ignored.)\nAlso ran the test files you added or changed: sympy/core/tests/test_evalf.py\n\n---- proof: no test fails without the change stdout ----\nNo test proves the fix: every test that passes with the change also passes without it. The change is only accepted with a test that fails without your change and passes with it. Add or change such a test.\nfailures:\n\ntest proof: no test fails without the change ... FAILED\ntest result: FAILED. 77 passed; 1 failed; 24 ignored"
+      }
+    ]
+  },
+  "agents": 3,
+  "verified_agents": 0,
+  "wall_ms": 174584,
+  "tokens": 1121753,
+  "cost_usd": 0.275925,
+  "summary": "no agent produced a verified change (3 agents ran)",
+  "run_dir": "<HOME>\\sbw\\th\\runs\\s15468001"
+}

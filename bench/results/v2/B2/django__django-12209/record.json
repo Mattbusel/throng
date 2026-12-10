@@ -1,0 +1,99 @@
+{
+ "arm": "B2",
+ "instance_id": "django__django-12209",
+ "wall_s": 135.4,
+ "timed_out": false,
+ "exit_code": 0,
+ "throng_status": "verified",
+ "winner": "w-2",
+ "claimed_done": true,
+ "claim_source": "throng engine verdict (status verified)",
+ "patch_files": [
+  "django/db/models/base.py",
+  "tests/basic/tests.py"
+ ],
+ "patch_bytes": 1995,
+ "workers": [
+  {
+   "agent": "w-0",
+   "state": "VERIFIED",
+   "claim_line": true,
+   "turns": 18,
+   "tool_calls": 17,
+   "tokens_total": 141489,
+   "tokens_exact": true,
+   "assistant_messages": 12,
+   "cost_equiv_usd": 0.0888,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Grep": 1,
+    "Read": 2,
+    "Bash": 7,
+    "Edit": 7
+   }
+  },
+  {
+   "agent": "w-1",
+   "state": "VERIFIED",
+   "claim_line": true,
+   "turns": 11,
+   "tool_calls": 10,
+   "tokens_total": 86026,
+   "tokens_exact": true,
+   "assistant_messages": 8,
+   "cost_equiv_usd": 0.0549,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Grep": 2,
+    "Read": 2,
+    "Edit": 3,
+    "Bash": 3
+   }
+  },
+  {
+   "agent": "w-2",
+   "state": "VERIFIED",
+   "claim_line": true,
+   "turns": 14,
+   "tool_calls": 13,
+   "tokens_total": 141069,
+   "tokens_exact": true,
+   "assistant_messages": 11,
+   "cost_equiv_usd": 0.0873,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Grep": 1,
+    "Read": 2,
+    "Bash": 6,
+    "Edit": 4
+   }
+  }
+ ],
+ "tokens": {
+  "input_tokens": 62,
+  "output_tokens": 11418,
+  "cache_read_input_tokens": 336363,
+  "cache_creation_input_tokens": 20741,
+  "cache_write_5m": 0,
+  "cache_write_1h": 20741
+ },
+ "tokens_total": 368584,
+ "cost_equiv_usd": 0.231,
+ "claude_reported_cost_usd": 0.2309,
+ "model": "sonnet",
+ "test_runs": {
+  "count": 6,
+  "seconds": 70.4
+ },
+ "run_dir": "<HOME>\\sbw\\th\\runs\\s9785527",
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 3,
+  "proof_gate": true
+ }
+}

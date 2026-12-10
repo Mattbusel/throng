@@ -1,0 +1,38 @@
+{
+  "id": "s12458977",
+  "status": "verified",
+  "winner": "w-0",
+  "branch": null,
+  "patch": "<HOME>\\sbw\\th\\runs\\s12458977\\result.patch",
+  "applied": true,
+  "verified": {
+    "profile": "test",
+    "ok": true,
+    "outcome": "hit",
+    "summary": "PASS test, 35 passed, 0 failed (1 unit(s): 1 cached, 0 ran; Hit) in 0 ms",
+    "wait_ms": 0,
+    "state_id": "1d51259556213aca",
+    "units": [
+      {
+        "unit": "test",
+        "ok": true,
+        "exit_code": 0,
+        "passed": 35,
+        "failed": 0,
+        "cached": true,
+        "ran_for": "grade",
+        "ran_at_ms": 1796912522929,
+        "failing": [],
+        "flaky": [],
+        "output_tail": "RESULT: PASS. 35 tests pass; no test that passed before fails.\nProof: 1 test(s) fail without your change and pass with it: tests/test_domain_py.py::test_pyfield_variable_not_xref\n\nfailures:\n\ntest result: ok. 35 passed; 0 failed; 0 ignored"
+      }
+    ]
+  },
+  "agents": 3,
+  "verified_agents": 1,
+  "wall_ms": 68076,
+  "tokens": 513294,
+  "cost_usd": 0.0474,
+  "summary": "winner w-0 (1 of 3 agents verified): I fixed the bug in `sphinx/domains/python.py`. The `variable` doc field (`:var:`, `:ivar:`, `:cvar:`) had `rolename='obj'`, so every documented variable name became a cross-reference. The reference resolver then matched that name against any other object with the same name, which caused the links in the issue. I removed `rolename='obj'`, so those names now render as plain text.\n\nI added `test_pyfield_variable_not_xref` to `tests/test_domain_py.py`. It checks that the `variable` field has no `rolename`. I didn't run it against the old code, but it would fail there because the old value was `'obj'`.\n\n`throng grade --repo .` now reports 35 of 35 tests passing. It only reported a failure at first because I hadn't added a test.\n\nI didn't build the example project from the issue, so I haven't seen the rendered docs.\n\nDONE",
+  "run_dir": "<HOME>\\sbw\\th\\runs\\s12458977"
+}

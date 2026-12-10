@@ -1,0 +1,12 @@
+--- a/lib/matplotlib/axes/_base.py
++++ b/lib/matplotlib/axes/_base.py
+@@ -2473,4 +2473,9 @@
+                 elif isinstance(artist, mimage.AxesImage):
+                     self._update_image_limits(artist)
++                elif isinstance(artist, mcoll.PolyCollection):
++                    # e.g. fill_between / stackplot
++                    bb = artist.get_datalim(self.transData)
++                    if np.all(np.isfinite(bb.get_points())):
++                        self.update_datalim(bb.get_points())
+ 
+     def update_datalim(self, xys, updatex=True, updatey=True):

@@ -1,0 +1,50 @@
+{
+ "arm": "A2",
+ "instance_id": "matplotlib__matplotlib-26208",
+ "wall_s": 306.9,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "lib/matplotlib/axes/_base.py",
+  "lib/matplotlib/tests/test_axes.py"
+ ],
+ "patch_bytes": 3230,
+ "turns": 36,
+ "tool_calls": 35,
+ "tokens": {
+  "input_tokens": 50,
+  "output_tokens": 8860,
+  "cache_read_input_tokens": 555680,
+  "cache_creation_input_tokens": 26045,
+  "cache_write_5m": 0,
+  "cache_write_1h": 26045
+ },
+ "tokens_total": 590635,
+ "cost_equiv_usd": 0.2484,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.24844800000000003,
+ "model": "claude-sonnet-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 13,
+  "Read": 13,
+  "Edit": 3,
+  "Bash": 6
+ },
+ "test_runs": {
+  "count": 2,
+  "seconds": 227.5
+ },
+ "final_text": "`ax1`'s data limits no longer turn into \u00b1inf when you plot categorical data on a `twinx` axes. The test run passed, 814 tests, including the new one.\n\n**Cause:** Plotting strings on `ax2` changes the units on the shared x-axis. That fires `Axes._unit_change_handler`, which calls `relim()` on `ax1`. `relim()` only rebuilt limits from lines, patches and images, and skipped collections. A stackplot is a collection, so after the reset `ax1`'s data limits were empty (`[inf, -inf]`).\n\n**Fix (`lib/matplotlib/axes/_base.py`):**\n- I moved the data-limit update from `add_collection` into a new helper, `_update_collection_limits`.\n- `relim()` now calls that helper for `Collection` artists.\n\nOne side effect: a collection added with `autolim=False` will now be counted the next time `relim()` runs.\n\n**Test:** I added `test_twinx_stackplot_datalim_preserved` to `lib/matplotlib/tests/test_axes.py`. It reproduces the issue and checks that `ax1`'s y data limits stay finite and unchanged. I didn't confirm the test fails without the fix. The earlier run, before the test was added, was rejected for lacking one.\n\nDONE",
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": true
+ }
+}

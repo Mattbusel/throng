@@ -1,0 +1,49 @@
+{
+ "arm": "A",
+ "instance_id": "scikit-learn__scikit-learn-14496",
+ "wall_s": 14.5,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "sklearn/cluster/optics_.py"
+ ],
+ "patch_bytes": 1009,
+ "turns": 5,
+ "tool_calls": 4,
+ "tokens": {
+  "input_tokens": 8,
+  "output_tokens": 754,
+  "cache_read_input_tokens": 33042,
+  "cache_creation_input_tokens": 3055,
+  "cache_write_5m": 0,
+  "cache_write_1h": 3055
+ },
+ "tokens_total": 36859,
+ "cost_equiv_usd": 0.0231,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.0230802,
+ "model": "claude-sonnet-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 1,
+  "Bash": 2,
+  "Edit": 1
+ },
+ "test_runs": {
+  "count": 1,
+  "seconds": 4.6
+ },
+ "final_text": "I fixed the float `min_samples` crash in `sklearn/cluster/optics_.py`. A float `min_samples` is now converted to an integer before it reaches `NearestNeighbors`. The line is now `min_samples = int(round(max(2, min_samples * n_samples)))`, as the issue suggested.\n\nThe same line appeared twice in the file, at 440 and 622, so I changed both. `swebench-test` passes (40 tests). I didn't add a test for the float case, and I didn't run the issue's `OPTICS(min_samples=0.1)` example directly.\n\nDONE",
+ "started_at": 1796920692.51585,
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": false
+ }
+}

@@ -1,0 +1,38 @@
+{
+  "id": "s9785527",
+  "status": "verified",
+  "winner": "w-2",
+  "branch": null,
+  "patch": "<HOME>\\sbw\\th\\runs\\s9785527\\result.patch",
+  "applied": true,
+  "verified": {
+    "profile": "test",
+    "ok": true,
+    "outcome": "hit",
+    "summary": "PASS test, 59 passed, 0 failed (1 unit(s): 1 cached, 0 ran; Hit) in 0 ms",
+    "wait_ms": 0,
+    "state_id": "440ca2b58ce923d5",
+    "units": [
+      {
+        "unit": "test",
+        "ok": true,
+        "exit_code": 0,
+        "passed": 59,
+        "failed": 0,
+        "cached": true,
+        "ran_for": "grade",
+        "ran_at_ms": 1796909894248,
+        "failing": [],
+        "flaky": [],
+        "output_tail": "Proof: 1 test(s) fail without your change and pass with it: test_save_explicit_pk_with_default_updates (basic.tests.ModelInstanceCreationTests)\nAlso ran the test files you added or changed: basic.tests\n\nfailures:\n\ntest result: ok. 59 passed; 0 failed; 0 ignored"
+      }
+    ]
+  },
+  "agents": 3,
+  "verified_agents": 3,
+  "wall_ms": 135204,
+  "tokens": 717383,
+  "cost_usd": 0.230904,
+  "summary": "winner w-2 (3 of 3 agents verified): Saving an instance with an explicit pk now does an UPDATE first, then an INSERT only if nothing was updated, as in Django 2.2. `throng grade --repo .` reports 59 of 59 tests passing. I didn't see a PROGRESS line in that output, only SCORE.\n\nThe cause was in `django/db/models/base.py`. `save()` forced an INSERT for any new instance whose pk field has a default. That also hit instances where the caller passed the pk themselves.\n\n- **`__init__`:** it now remembers the pk value only when it came from the field's default. Passing `id=...` or `pk=...` doesn't set that value.\n- **`_save_table`:** it forces an INSERT only if the current pk still equals the remembered default. An explicit pk takes the normal UPDATE-then-INSERT path.\n\nI added `test_save_explicit_pk_with_default_updates` in `tests/basic/tests.py`. It creates a `PrimaryKeyWithDefault` and saves a second instance with the same pk, once via `uuid=` and once via `pk=`. Each save must take one query and leave one row. The grader rejected my first run because no test had changed, which is why the test is there. I didn't run the test separately without the fix to confirm it fails, and I didn't test `loaddata`.\n\nDONE",
+  "run_dir": "<HOME>\\sbw\\th\\runs\\s9785527"
+}

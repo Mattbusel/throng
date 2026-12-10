@@ -1,0 +1,38 @@
+{
+  "id": "s12008236",
+  "status": "verified",
+  "winner": "w-0",
+  "branch": null,
+  "patch": "<HOME>\\sbw\\th\\runs\\s12008236\\result.patch",
+  "applied": true,
+  "verified": {
+    "profile": "test",
+    "ok": true,
+    "outcome": "hit",
+    "summary": "PASS test, 59 passed, 0 failed (1 unit(s): 1 cached, 0 ran; Hit) in 0 ms",
+    "wait_ms": 0,
+    "state_id": "f16080d060fb60e5",
+    "units": [
+      {
+        "unit": "test",
+        "ok": true,
+        "exit_code": 0,
+        "passed": 59,
+        "failed": 0,
+        "cached": true,
+        "ran_for": "grade",
+        "ran_at_ms": 1796912048196,
+        "failing": [],
+        "flaky": [],
+        "output_tail": "\nRESULT: PASS. 59 tests pass; no test that passed before fails.\n\nfailures:\n\ntest result: ok. 59 passed; 0 failed; 0 ignored"
+      }
+    ]
+  },
+  "agents": 3,
+  "verified_agents": 2,
+  "wall_ms": 44107,
+  "tokens": 280624,
+  "cost_usd": 0.056408,
+  "summary": "winner w-0 (2 of 3 agents verified): I set `allow_distinct = True` on `Avg`, `Sum`, `Min` and `Max` in `django/db/models/aggregates.py`. `Avg(..., distinct=True)` and `Sum(..., distinct=True)` no longer raise an exception. `Min` and `Max` accept it too, though it has no effect on them.\n\n`throng grade --repo .` reports 59 of 59 tests passing. The output ended at the SCORE line, so I never saw a PROGRESS line. I didn't add a new test for the DISTINCT behaviour.\n\nDONE",
+  "run_dir": "<HOME>\\sbw\\th\\runs\\s12008236"
+}

@@ -1,0 +1,48 @@
+diff --git a/django/db/backends/sqlite3/schema.py b/django/db/backends/sqlite3/schema.py
+index 6752a8e..a5603b8 100644
+--- a/django/db/backends/sqlite3/schema.py
++++ b/django/db/backends/sqlite3/schema.py
+@@ -327,7 +327,11 @@ class DatabaseSchemaEditor(BaseDatabaseSchemaEditor):
+         # Fields with default values cannot by handled by ALTER TABLE ADD
+         # COLUMN statement because DROP DEFAULT is not supported in
+         # ALTER TABLE.
+-        if not field.null or self.effective_default(field) is not None:
++        if (
++            not field.null or
++            self.effective_default(field) is not None or
++            field.unique
++        ):
+             self._remake_table(model, create_field=field)
+         else:
+             super().add_field(model, field)
+diff --git a/tests/schema/tests.py b/tests/schema/tests.py
+index cd6a52f..93da8b3 100644
+--- a/tests/schema/tests.py
++++ b/tests/schema/tests.py
+@@ -499,6 +499,26 @@ class SchemaTests(TransactionTestCase):
+     def test_m2m_db_constraint_inherited(self):
+         self._test_m2m_db_constraint(InheritedManyToManyField)
+ 
++    @isolate_apps('schema')
++    def test_add_field_o2o_nullable(self):
++        class Author2(Model):
++            class Meta:
++                app_label = 'schema'
++
++        class Note2(Model):
++            class Meta:
++                app_label = 'schema'
++
++        with connection.schema_editor() as editor:
++            editor.create_model(Author2)
++            editor.create_model(Note2)
++        new_field = OneToOneField(Note2, CASCADE, null=True)
++        new_field.set_attributes_from_name('note')
++        with connection.schema_editor() as editor:
++            editor.add_field(Author2, new_field)
++        columns = self.column_classes(Author2)
++        self.assertIn('note_id', columns)
++
+     def test_add_field(self):
+         """
+         Tests adding fields to models

@@ -1,0 +1,16 @@
+--- a/lib/matplotlib/cbook.py
++++ b/lib/matplotlib/cbook.py
+@@ -789,4 +789,13 @@
+         self._mapping = {weakref.ref(x): [weakref.ref(x)] for x in init}
+ 
++    def __getstate__(self):
++        return {"groups": list(self)}
++
++    def __setstate__(self, state):
++        self._mapping = {}
++        for group in state["groups"]:
++            if group:
++                self.join(*group)
++
+     def __contains__(self, item):
+         return weakref.ref(item) in self._mapping

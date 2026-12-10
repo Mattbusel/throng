@@ -1,0 +1,38 @@
+diff --git a/django/template/defaultfilters.py b/django/template/defaultfilters.py
+index 1c84458..800e7d8 100644
+--- a/django/template/defaultfilters.py
++++ b/django/template/defaultfilters.py
+@@ -11,6 +11,7 @@ from urllib.parse import quote
+ from django.utils import formats
+ from django.utils.dateformat import format, time_format
+ from django.utils.encoding import iri_to_uri
++from django.utils.functional import Promise
+ from django.utils.html import (
+     avoid_wrapping, conditional_escape, escape, escapejs,
+     json_script as _json_script, linebreaks, strip_tags, urlize as _urlize,
+@@ -680,6 +681,11 @@ def add(value, arg):
+         try:
+             return value + arg
+         except Exception:
++            try:
++                if isinstance(value, Promise) or isinstance(arg, Promise):
++                    return str(value) + str(arg)
++            except Exception:
++                pass
+             return ''
+ 
+ 
+diff --git a/tests/template_tests/filter_tests/test_add.py b/tests/template_tests/filter_tests/test_add.py
+index 0fcc661..d698519 100644
+--- a/tests/template_tests/filter_tests/test_add.py
++++ b/tests/template_tests/filter_tests/test_add.py
+@@ -51,3 +51,9 @@ class FunctionTests(SimpleTestCase):
+ 
+     def test_add(self):
+         self.assertEqual(add('1', '2'), 3)
++
++    def test_add_lazy_string(self):
++        from django.utils.translation import gettext_lazy
++        lazy = gettext_lazy('lazy')
++        self.assertEqual(add('str', lazy), 'strlazy')
++        self.assertEqual(add(lazy, 'str'), 'lazystr')

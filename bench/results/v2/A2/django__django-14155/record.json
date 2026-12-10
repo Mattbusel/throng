@@ -1,0 +1,49 @@
+{
+ "arm": "A2",
+ "instance_id": "django__django-14155",
+ "wall_s": 40.3,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "django/urls/resolvers.py",
+  "tests/urlpatterns_reverse/tests.py"
+ ],
+ "patch_bytes": 1750,
+ "turns": 10,
+ "tool_calls": 9,
+ "tokens": {
+  "input_tokens": 14,
+  "output_tokens": 2481,
+  "cache_read_input_tokens": 66458,
+  "cache_creation_input_tokens": 4504,
+  "cache_write_5m": 0,
+  "cache_write_1h": 4504
+ },
+ "tokens_total": 73457,
+ "cost_equiv_usd": 0.0495,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.049499800000000004,
+ "model": "claude-sonnet-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 1,
+  "Edit": 4,
+  "Bash": 4
+ },
+ "test_runs": {
+  "count": 2,
+  "seconds": 17.9
+ },
+ "final_text": "`ResolverMatch.__repr__()` now shows the function underneath a `functools.partial`. Before, it showed `functools.partial`. The test run passes: 92 passed, 0 failed.\n\nIn `django/urls/resolvers.py`, `ResolverMatch.__init__()` now takes the partial's underlying function (`func.func`) when it works out the view path. The repr therefore reads `func=urlpatterns_reverse.views.empty_view` instead of `func=functools.partial`. `self.func` still holds the original partial, so `match.func` is unchanged.\n\nThe repr does not show the partial's own arguments or keywords. I tried adding them, then took that out so the repr format stays the same apart from the function name.\n\nI added `test_repr_partial` to `tests/urlpatterns_reverse/tests.py`. It builds a `ResolverMatch` around a partial and checks that the repr names `empty_view`.\n\nDONE",
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": true
+ }
+}

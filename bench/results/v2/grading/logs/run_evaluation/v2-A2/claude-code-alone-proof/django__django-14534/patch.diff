@@ -1,0 +1,40 @@
+diff --git a/django/forms/boundfield.py b/django/forms/boundfield.py
+index 2ff8b0e..a061f15 100644
+--- a/django/forms/boundfield.py
++++ b/django/forms/boundfield.py
+@@ -277,7 +277,7 @@ class BoundWidget:
+ 
+     @property
+     def id_for_label(self):
+-        return 'id_%s_%s' % (self.data['name'], self.data['index'])
++        return self.data['attrs'].get('id')
+ 
+     @property
+     def choice_label(self):
+diff --git a/tests/forms_tests/tests/test_forms.py b/tests/forms_tests/tests/test_forms.py
+index f3ee64c..0f5192a 100644
+--- a/tests/forms_tests/tests/test_forms.py
++++ b/tests/forms_tests/tests/test_forms.py
+@@ -720,11 +720,21 @@ Java</label></li>
+         fields = list(BeatleForm(auto_id=False)['name'])
+         self.assertEqual(len(fields), 4)
+ 
+-        self.assertEqual(fields[0].id_for_label, 'id_name_0')
++        self.assertIsNone(fields[0].id_for_label)
+         self.assertEqual(fields[0].choice_label, 'John')
+         self.assertHTMLEqual(fields[0].tag(), '<option value="john">John</option>')
+         self.assertHTMLEqual(str(fields[0]), '<option value="john">John</option>')
+ 
++    def test_boundwidget_id_for_label_uses_auto_id(self):
++        class BeatleForm(Form):
++            name = MultipleChoiceField(
++                choices=[('john', 'John'), ('paul', 'Paul')],
++                widget=CheckboxSelectMultiple,
++            )
++        form = BeatleForm(auto_id='prefix_%s')
++        ids = [w.id_for_label for w in form['name']]
++        self.assertEqual(ids, ['prefix_name_0', 'prefix_name_1'])
++
+     def test_form_with_noniterable_boundfield(self):
+         # You can iterate over any BoundField, not just those with widget=RadioSelect.
+         class BeatleForm(Form):

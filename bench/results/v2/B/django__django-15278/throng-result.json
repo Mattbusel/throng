@@ -1,0 +1,38 @@
+{
+  "id": "s13155802",
+  "status": "verified",
+  "winner": "w-1",
+  "branch": null,
+  "patch": "<HOME>\\sbw\\th\\runs\\s13155802\\result.patch",
+  "applied": true,
+  "verified": {
+    "profile": "test",
+    "ok": true,
+    "outcome": "hit",
+    "summary": "PASS test, 166 passed, 0 failed (1 unit(s): 1 cached, 0 ran; Hit) in 1 ms",
+    "wait_ms": 1,
+    "state_id": "b65660d561e3f356",
+    "units": [
+      {
+        "unit": "test",
+        "ok": true,
+        "exit_code": 0,
+        "passed": 166,
+        "failed": 0,
+        "cached": true,
+        "ran_for": "grade",
+        "ran_at_ms": 1796913195215,
+        "failing": [],
+        "flaky": [],
+        "output_tail": "\nRESULT: PASS. 166 tests pass; no test that passed before fails.\n\nfailures:\n\ntest result: ok. 166 passed; 0 failed; 0 ignored"
+      }
+    ]
+  },
+  "agents": 3,
+  "verified_agents": 3,
+  "wall_ms": 45213,
+  "tokens": 134087,
+  "cost_usd": 0.062675,
+  "summary": "winner w-1 (3 of 3 agents verified): I changed `add_field` in `django/db/backends/sqlite3/schema.py`. It now remakes the table for unique fields too, which includes a nullable `OneToOneField`. Before, it only did that for non-null fields or fields with a default. SQLite rejects `ALTER TABLE ADD COLUMN ... UNIQUE`, which caused the \"Cannot add a UNIQUE column\" error.\n\n`throng grade --repo .` reports 166 of 166 tests passing. It printed no PROGRESS line, so I can't confirm the \"more tests pass than before\" check. I didn't add a test for this case.\n\nDONE",
+  "run_dir": "<HOME>\\sbw\\th\\runs\\s13155802"
+}
