@@ -125,6 +125,12 @@ export function prose(t: string): string {
     .trim();
 }
 
+/** The file a tool touched: the diff's header when there is one (long args get cut short), else its arguments. */
+export function toolPath(args: string, diff?: string | null): string {
+  const m = diff?.match(/^\+\+\+ b\/(.+)$/m);
+  return m ? m[1].trim() : argPath(args);
+}
+
 /** First path-like argument of a tool call. */
 export function argPath(args: string): string {
   try {
@@ -448,7 +454,8 @@ class Store {
         }
         if (e.diff) {
           const call = a.items.slice().reverse().find((i) => i.kind === "tool" && i.call_id === e.call_id);
-          a.edits.push({ t, path: call && call.kind === "tool" ? argPath(call.args) : e.name, diff: e.diff });
+          a.lastTool = `${e.name} ${toolPath(call && call.kind === "tool" ? call.args : "", e.diff)}`;
+          a.edits.push({ t, path: toolPath(call && call.kind === "tool" ? call.args : "", e.diff), diff: e.diff });
         }
         break;
       }

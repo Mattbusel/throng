@@ -4,7 +4,7 @@
 // it has said and done, streaming.
 
 import { esc, fmtClock, fmtInt, fmtUsd, plural } from "./fmt";
-import { argPath, isActive, prose, store, toolKind, type AgentModel } from "./store";
+import { isActive, prose, store, toolKind, toolPath, type AgentModel } from "./store";
 import { theme } from "./theme";
 import { host } from "./transport";
 import type { HistoryItem } from "./types";
@@ -167,7 +167,7 @@ export class Inspector {
         const st = it.ok === undefined ? "run" : it.ok ? "ok" : "bad";
         const k = `t:${it.call_id}`;
         const open = !!it.diff !== this.open.has(k);
-        return `<div class="it call fold ${st}${open ? " open" : ""}" data-k="${k}"><span class="tk tk-${toolKind(it.name)}">${esc(it.name)}</span><code class="arg">${esc(argPath(it.args))}</code><span class="st ${st}">${st === "run" ? `<i class="spin"></i>` : st === "ok" ? "ok" : "failed"}</span>
+        return `<div class="it call fold ${st}${open ? " open" : ""}" data-k="${k}"><span class="tk tk-${toolKind(it.name)}">${esc(it.name)}</span><code class="arg">${esc(toolPath(it.args, it.diff))}</code><span class="st ${st}">${st === "run" ? `<i class="spin"></i>` : st === "ok" ? "ok" : "failed"}</span>
           <div class="more">${it.diff ? `<pre class="diff">${miniDiff(it.diff)}</pre>` : it.result ? `<pre>${esc(it.result.slice(0, 3000))}</pre>` : ""}</div></div>`;
       }
       case "check": {

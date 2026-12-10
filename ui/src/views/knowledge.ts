@@ -31,9 +31,19 @@ export class KnowledgeView extends View {
     this.el.querySelector("#ktools")!.innerHTML = this.tools(store.toolReqs);
     const f = this.el.querySelector<HTMLButtonElement>("#kforget");
     if (f)
+      // Two clicks instead of confirm(): VS Code webviews block dialogs.
       f.onclick = async () => {
         const repo = store.run?.repo;
-        if (!repo || !confirm("Forget everything throng has learned about this project?")) return;
+        if (!repo) return;
+        if (f.dataset.armed !== "1") {
+          f.dataset.armed = "1";
+          f.textContent = "Click again to forget everything";
+          window.setTimeout(() => {
+            f.dataset.armed = "";
+            f.textContent = "Forget this project";
+          }, 4000);
+          return;
+        }
         await transport.call("forget", { repo });
         void store.loadKnowledge();
       };

@@ -17,6 +17,8 @@ if (!existsSync(join(ui, "index.html"))) {
 }
 rmSync(web, { recursive: true, force: true });
 cpSync(ui, web, { recursive: true });
+// The favicon is for browser tabs; webviews never load it.
+rmSync(join(web, "icon.png"), { force: true });
 
 const opts = {
   entryPoints: [join(here, "src", "extension.ts")],

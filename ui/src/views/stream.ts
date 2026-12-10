@@ -3,7 +3,7 @@
 // timeline. Rendered incrementally so token streams stay cheap.
 
 import { esc, fmtInt, h, plural } from "../fmt";
-import { argPath, prose, store, toolKind, type StreamEntry } from "../store";
+import { prose, store, toolKind, toolPath, type StreamEntry } from "../store";
 import { theme } from "../theme";
 import { checkLine, ICONS, miniDiff, time, unitTable, View } from "./common";
 
@@ -145,7 +145,7 @@ export class StreamList {
         const t = e.tool!;
         const st = t.ok === undefined ? "run" : t.ok ? "ok" : "bad";
         const k = toolKind(t.name);
-        const path = argPath(t.args);
+        const path = toolPath(t.args, t.diff);
         const more = t.diff ? `<pre class="diff">${miniDiff(t.diff)}</pre>` : t.result ? `<pre>${esc(t.result.slice(0, 4000))}</pre>` : "";
         body = `<div class="call fold ${st}${t.diff ? " open" : ""}"><span class="tk tk-${k}">${esc(t.name)}</span><code class="arg">${esc(path)}</code><span class="st ${st}">${st === "run" ? `<i class="spin"></i>` : st === "ok" ? "ok" : "failed"}</span>${more ? `<div class="more">${more}</div>` : ""}</div>`;
         break;
