@@ -1,0 +1,49 @@
+{
+ "arm": "A2",
+ "instance_id": "scikit-learn__scikit-learn-10908",
+ "wall_s": 21.2,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "sklearn/feature_extraction/tests/test_text.py",
+  "sklearn/feature_extraction/text.py"
+ ],
+ "patch_bytes": 1180,
+ "turns": 5,
+ "tool_calls": 4,
+ "tokens": {
+  "input_tokens": 10,
+  "output_tokens": 1054,
+  "cache_read_input_tokens": 43964,
+  "cache_creation_input_tokens": 1689,
+  "cache_write_5m": 0,
+  "cache_write_1h": 1689
+ },
+ "tokens_total": 46717,
+ "cost_equiv_usd": 0.0217,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.0217124,
+ "model": "claude-sonnet-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 1,
+  "Edit": 1,
+  "Bash": 2
+ },
+ "test_runs": {
+  "count": 2,
+  "seconds": 8.4
+ },
+ "final_text": "`CountVectorizer.get_feature_names()` no longer raises `NotFittedError` when you pass `vocabulary` at construction but haven't fitted.\n\nThe fix is in `_check_vocabulary` in `sklearn/feature_extraction/text.py`. If `vocabulary_` isn't set yet, it now calls `_validate_vocabulary()` first, the same step `transform` already runs. With no `vocabulary` given, it still raises `NotFittedError`.\n\nI added `test_get_feature_names_with_vocabulary_unfitted` to `sklearn/feature_extraction/tests/test_text.py`. It builds an unfitted vectorizer with `vocabulary=['a', 'b', 'c']` and checks that `get_feature_names()` returns that list. The final `swebench-test` run passed (49 tests). The first run failed only because no test had been added.\n\nI didn't run the new test against the unfixed code. The harness's check that a test fails without the fix is what rejected my first attempt, and it accepted this one.\n\nDONE",
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": true
+ }
+}

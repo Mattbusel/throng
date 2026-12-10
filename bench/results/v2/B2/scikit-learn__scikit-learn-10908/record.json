@@ -1,0 +1,97 @@
+{
+ "arm": "B2",
+ "instance_id": "scikit-learn__scikit-learn-10908",
+ "wall_s": 52.0,
+ "timed_out": false,
+ "exit_code": 0,
+ "throng_status": "verified",
+ "winner": "w-1",
+ "claimed_done": true,
+ "claim_source": "throng engine verdict (status verified)",
+ "patch_files": [
+  "sklearn/feature_extraction/tests/test_text.py",
+  "sklearn/feature_extraction/text.py"
+ ],
+ "patch_bytes": 1204,
+ "workers": [
+  {
+   "agent": "w-0",
+   "state": "VERIFIED",
+   "claim_line": true,
+   "turns": 5,
+   "tool_calls": 4,
+   "tokens_total": 38807,
+   "tokens_exact": true,
+   "assistant_messages": 4,
+   "cost_equiv_usd": 0.0215,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Grep": 1,
+    "Edit": 1,
+    "Bash": 2
+   }
+  },
+  {
+   "agent": "w-1",
+   "state": "VERIFIED",
+   "claim_line": true,
+   "turns": 5,
+   "tool_calls": 4,
+   "tokens_total": 40037,
+   "tokens_exact": true,
+   "assistant_messages": 4,
+   "cost_equiv_usd": 0.0239,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Grep": 1,
+    "Edit": 1,
+    "Bash": 2
+   }
+  },
+  {
+   "agent": "w-2",
+   "state": "stopped",
+   "claim_line": null,
+   "turns": null,
+   "tool_calls": 6,
+   "tokens_total": 37626,
+   "tokens_exact": false,
+   "assistant_messages": 4,
+   "cost_equiv_usd": 0.0134,
+   "has_result": false,
+   "result_subtype": null,
+   "tool_names": {
+    "Grep": 1,
+    "Read": 2,
+    "Edit": 1,
+    "Bash": 2
+   }
+  }
+ ],
+ "tokens": {
+  "input_tokens": 24,
+  "output_tokens": 2062,
+  "cache_read_input_tokens": 107526,
+  "cache_creation_input_tokens": 6858,
+  "cache_write_5m": 0,
+  "cache_write_1h": 6858
+ },
+ "tokens_total": 116470,
+ "cost_equiv_usd": 0.0588,
+ "claude_reported_cost_usd": 0.0455,
+ "model": "sonnet",
+ "test_runs": {
+  "count": 6,
+  "seconds": 107.5
+ },
+ "run_dir": "<HOME>\\sbw\\th\\runs\\s9316076",
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 3,
+  "proof_gate": true
+ }
+}

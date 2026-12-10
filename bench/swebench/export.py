@@ -24,6 +24,9 @@ from grade import MODEL  # noqa: E402
 META = {
     "A": "Claude Code (claude -p, model sonnet = claude-sonnet-5-5), one session, tools Read/Write/Edit/Glob/Grep + swebench-test",
     "B": "throng fan-out: 3 Claude Code workers (same model and tools, test command = throng grade), engine-verified first result wins",
+    "A2": "as A, test command in proof mode (a test must fail without the change and pass with it)",
+    "B2": "as B, engine check in proof mode",
+    "C": "throng solve (v0.3.0): 2 reproduction agents, 4 patch agents, selection matrix through the engine; Claude Code workers as in B",
 }
 
 
@@ -40,7 +43,7 @@ def main() -> int:
     ap.add_argument("--run", required=True)
     a = ap.parse_args()
     root = RESULTS / a.run
-    for arm in ("A", "B"):
+    for arm in [x for x in META if (root / x).exists()]:
         sub = root / "submission" / arm
         (sub / "logs").mkdir(parents=True, exist_ok=True)
         (sub / "trajs").mkdir(parents=True, exist_ok=True)

@@ -1,0 +1,50 @@
+{
+ "arm": "A",
+ "instance_id": "pytest-dev__pytest-6202",
+ "wall_s": 15.7,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "src/_pytest/python.py"
+ ],
+ "patch_bytes": 432,
+ "turns": 5,
+ "tool_calls": 4,
+ "tokens": {
+  "input_tokens": 8,
+  "output_tokens": 689,
+  "cache_read_input_tokens": 33268,
+  "cache_creation_input_tokens": 8081,
+  "cache_write_5m": 0,
+  "cache_write_1h": 8081
+ },
+ "tokens_total": 42046,
+ "cost_equiv_usd": 0.0426,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.0425568,
+ "model": "claude-sonnet-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 1,
+  "Read": 1,
+  "Edit": 1,
+  "Bash": 1
+ },
+ "test_runs": {
+  "count": 1,
+  "seconds": 6.2
+ },
+ "final_text": "I removed the `.replace(\".[\", \"[\")` call from `getmodpath` in `src/_pytest/python.py`. It now returns `\".\".join(parts)`, so a parametrized test ID like `test_boo[..[]` keeps both dots in the report headline.\n\n`swebench-test` passed (74 passed, 1 xfailed). I didn't add a test for the `..[` case, and I didn't run the `tox -e linting,py37` command from the issue.\n\nI don't know why the replace was there. Presumably it cleaned up names where a `[` part followed a `.`, but the existing tests don't depend on it.\n\nDONE",
+ "started_at": 1796921833.9520912,
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": false
+ }
+}

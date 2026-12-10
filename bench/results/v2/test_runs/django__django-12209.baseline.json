@@ -1,0 +1,6 @@
+{
+"statuses": {
+"partial(func, *args, **keywords) - new function with partial application": "PASSED"
+},
+"seconds": 3.580197811126709
+}

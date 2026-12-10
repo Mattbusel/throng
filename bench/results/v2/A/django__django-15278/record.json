@@ -1,0 +1,48 @@
+{
+ "arm": "A",
+ "instance_id": "django__django-15278",
+ "wall_s": 12.9,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "django/db/backends/sqlite3/schema.py"
+ ],
+ "patch_bytes": 781,
+ "turns": 4,
+ "tool_calls": 3,
+ "tokens": {
+  "input_tokens": 6,
+  "output_tokens": 579,
+  "cache_read_input_tokens": 23246,
+  "cache_creation_input_tokens": 2589,
+  "cache_write_5m": 0,
+  "cache_write_1h": 2589
+ },
+ "tokens_total": 26420,
+ "cost_equiv_usd": 0.0185,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.018482600000000002,
+ "model": "claude-sonnet-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 1,
+  "Edit": 1,
+  "Bash": 1
+ },
+ "test_runs": {
+  "count": 1,
+  "seconds": 4.9
+ },
+ "final_text": "I changed `add_field` in `django/db/backends/sqlite3/schema.py`. On SQLite, adding a nullable field that is unique, such as a nullable `OneToOneField`, now rebuilds the table. Before, it ran `ALTER TABLE ADD COLUMN ... UNIQUE`, which SQLite rejects with \"Cannot add a UNIQUE column\".\n\n`swebench-test` passes (166 tests, none failing that passed before). I didn't add a test for this case.\n\nDONE",
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": false
+ }
+}

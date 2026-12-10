@@ -1,0 +1,38 @@
+{
+  "id": "s10582977",
+  "status": "verified",
+  "winner": "w-2",
+  "branch": null,
+  "patch": "<HOME>\\sbw\\th\\runs\\s10582977\\result.patch",
+  "applied": true,
+  "verified": {
+    "profile": "test",
+    "ok": true,
+    "outcome": "hit",
+    "summary": "PASS test, 119 passed, 0 failed (1 unit(s): 1 cached, 0 ran; Hit) in 1 ms",
+    "wait_ms": 1,
+    "state_id": "4b10f52032096fff",
+    "units": [
+      {
+        "unit": "test",
+        "ok": true,
+        "exit_code": 0,
+        "passed": 119,
+        "failed": 0,
+        "cached": true,
+        "ran_for": "grade",
+        "ran_at_ms": 1796910660571,
+        "failing": [],
+        "flaky": [],
+        "output_tail": "\nRESULT: PASS. 119 tests pass; no test that passed before fails.\n\nfailures:\n\ntest result: ok. 119 passed; 0 failed; 0 ignored"
+      }
+    ]
+  },
+  "agents": 3,
+  "verified_agents": 1,
+  "wall_ms": 91289,
+  "tokens": 365742,
+  "cost_usd": 0.031235,
+  "summary": "winner w-2 (1 of 3 agents verified): I changed `BoundWidget.id_for_label` in `django/forms/boundfield.py` so it returns the id from `self.data['attrs']['id']`. That id already honors a custom `auto_id`. If a widget has no id, which happens with `auto_id=False`, it still falls back to the old `id_<name>_<index>` string. Two existing tests (`test_iterable_boundfield_select` and one other) rely on that fallback.\n\n`throng grade --repo .` now reports 119 of 119 tests passing. I didn't add a test for the custom `auto_id` case.\n\nDONE",
+  "run_dir": "<HOME>\\sbw\\th\\runs\\s10582977"
+}

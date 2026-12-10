@@ -1,0 +1,5 @@
+name: throng-solve
+system: "throng solve (v0.3.0): 2 reproduction agents, 4 patch agents, selection matrix through the engine; Claude Code workers as in B"
+dataset: SWE-bench/SWE-bench_Verified (fixed random subset, seed 20261210, bench/swebench/tasks.txt)
+harness: swebench 5.0.2 run_evaluation, local Docker, Epoch optimized images
+attempts: 1 (pass@1; B's three workers are one attempt)

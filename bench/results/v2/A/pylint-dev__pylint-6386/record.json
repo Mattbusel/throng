@@ -1,0 +1,51 @@
+{
+ "arm": "A",
+ "instance_id": "pylint-dev__pylint-6386",
+ "wall_s": 27.2,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "pylint/config/callback_actions.py",
+  "pylint/config/utils.py"
+ ],
+ "patch_bytes": 1531,
+ "turns": 12,
+ "tool_calls": 11,
+ "tokens": {
+  "input_tokens": 16,
+  "output_tokens": 2385,
+  "cache_read_input_tokens": 81655,
+  "cache_creation_input_tokens": 8040,
+  "cache_write_5m": 0,
+  "cache_write_1h": 8040
+ },
+ "tokens_total": 92096,
+ "cost_equiv_usd": 0.0642,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.0642075,
+ "model": "claude-sonnet-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 4,
+  "Read": 4,
+  "Edit": 2,
+  "Bash": 1
+ },
+ "test_runs": {
+  "count": 1,
+  "seconds": 3.8
+ },
+ "final_text": "`pylint mytest.py -v` should no longer fail with \"expected one argument\". `swebench-test` passes (7 tests). I didn't add a test for `-v` or run the command from the issue directly.\n\nThe long `--verbose` was removed during preprocessing, so argparse never saw it. `-v` got through to argparse, where its action expected one value. That is also why the help text showed `VERBOSE`.\n\n- **`pylint/config/callback_actions.py`:** `_DoNothingAction` now takes zero arguments. This also removes the `VERBOSE` placeholder from the help text, though I didn't check the rendered help. `--enable-all-extensions` uses the same action, so it is affected the same way.\n- **`pylint/config/utils.py`:** `_preprocess_options` now handles `-v` as it does `--verbose`, so `run.verbose` is set. I added this so the short flag also turns verbose mode on and not just stops erroring.\n\nDONE",
+ "started_at": 1796921330.2411246,
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": false
+ }
+}

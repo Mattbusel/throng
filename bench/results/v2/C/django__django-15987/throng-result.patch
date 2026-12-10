@@ -1,0 +1,8 @@
+--- a/django/core/management/commands/loaddata.py
++++ b/django/core/management/commands/loaddata.py
+@@ -363,4 +363,5 @@
+         dirs = []
+         fixture_dirs = settings.FIXTURE_DIRS
++        fixture_dirs = [os.fspath(d) for d in fixture_dirs]
+         if len(fixture_dirs) != len(set(fixture_dirs)):
+             raise ImproperlyConfigured("settings.FIXTURE_DIRS contains duplicates.")

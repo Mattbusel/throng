@@ -1,0 +1,26 @@
+--- a/django/db/models/aggregates.py
++++ b/django/db/models/aggregates.py
+@@ -100,4 +100,5 @@
+     function = 'AVG'
+     name = 'Avg'
++    allow_distinct = True
+ 
+ 
+@@ -122,4 +123,5 @@
+     function = 'MAX'
+     name = 'Max'
++    allow_distinct = True
+ 
+ 
+@@ -127,4 +129,5 @@
+     function = 'MIN'
+     name = 'Min'
++    allow_distinct = True
+ 
+ 
+@@ -143,4 +146,5 @@
+     function = 'SUM'
+     name = 'Sum'
++    allow_distinct = True
+ 
+ 

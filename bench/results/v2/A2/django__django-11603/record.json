@@ -1,0 +1,49 @@
+{
+ "arm": "A2",
+ "instance_id": "django__django-11603",
+ "wall_s": 30.5,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "django/db/models/aggregates.py",
+  "tests/aggregation/tests.py"
+ ],
+ "patch_bytes": 1758,
+ "turns": 13,
+ "tool_calls": 12,
+ "tokens": {
+  "input_tokens": 18,
+  "output_tokens": 1801,
+  "cache_read_input_tokens": 80788,
+  "cache_creation_input_tokens": 3903,
+  "cache_write_5m": 0,
+  "cache_write_1h": 3903
+ },
+ "tokens_total": 86510,
+ "cost_equiv_usd": 0.0417,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.0417368,
+ "model": "claude-sonnet-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 1,
+  "Bash": 6,
+  "Edit": 5
+ },
+ "test_runs": {
+  "count": 2,
+  "seconds": 11.4
+ },
+ "final_text": "`Avg`, `Sum`, `Min` and `Max` now accept `distinct=True` instead of raising an exception. I did this by setting `allow_distinct = True` on each class in `django/db/models/aggregates.py`.\n\nI added `test_distinct_on_aggregate` to `tests/aggregation/tests.py`. It checks all four aggregates with `distinct=True` on `Book.rating`. It fails without the change and passes with it. `swebench-test` ended with RESULT: PASS (60 tests pass, none that passed before now fail).\n\nDONE",
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": true
+ }
+}

@@ -1,0 +1,13 @@
+--- a/django/utils/functional.py
++++ b/django/utils/functional.py
+@@ -177,4 +177,10 @@
+             return self.__cast() % rhs
+ 
++        def __add__(self, other):
++            return self.__cast() + other
++
++        def __radd__(self, other):
++            return other + self.__cast()
++
+         def __deepcopy__(self, memo):
+             # Instances of this class are effectively immutable. It's just a

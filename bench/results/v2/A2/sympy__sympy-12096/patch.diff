@@ -1,0 +1,38 @@
+diff --git a/sympy/core/function.py b/sympy/core/function.py
+index 1b8005e..f65c7d9 100644
+--- a/sympy/core/function.py
++++ b/sympy/core/function.py
+@@ -507,7 +507,7 @@ class Function(Application, Expr):
+             func = getattr(mpmath, fname)
+         except (AttributeError, KeyError):
+             try:
+-                return Float(self._imp_(*self.args), prec)
++                return Float(self._imp_(*[a.evalf(prec) for a in self.args]), prec)
+             except (AttributeError, TypeError, ValueError):
+                 return
+ 
+diff --git a/sympy/core/tests/test_evalf.py b/sympy/core/tests/test_evalf.py
+index 1d63f9e..56bc5d4 100644
+--- a/sympy/core/tests/test_evalf.py
++++ b/sympy/core/tests/test_evalf.py
+@@ -506,4 +506,4 @@ def test_issue_10395():
+     assert nfloat(eq) == eq
+     eq = x*Max(y, -1.1)
+     assert nfloat(eq) == eq
+-    assert Max(y, 4).n() == Max(4.0, y)
++    assert Max(y, 4).n() == Max(4.0, y)
+\ No newline at end of file
+diff --git a/sympy/utilities/tests/test_lambdify.py b/sympy/utilities/tests/test_lambdify.py
+index d8a1a68..191d43d 100644
+--- a/sympy/utilities/tests/test_lambdify.py
++++ b/sympy/utilities/tests/test_lambdify.py
+@@ -771,3 +771,9 @@ def test_Indexed():
+     i, j = symbols('i j')
+     b = numpy.array([[1, 2], [3, 4]])
+     assert lambdify(a, Sum(a[x, y], (x, 0, 1), (y, 0, 1)))(b) == 10
++
++
++def test_implemented_function_evalf():
++    f = implemented_function("f", lambda x: x ** 2)
++    g = implemented_function("g", lambda x: 2 * x)
++    assert str(f(g(2)).evalf()) == "16.0000000000000"

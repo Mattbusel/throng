@@ -1,0 +1,99 @@
+{
+ "arm": "B2",
+ "instance_id": "django__django-15987",
+ "wall_s": 172.6,
+ "timed_out": false,
+ "exit_code": 0,
+ "throng_status": "verified",
+ "winner": "w-2",
+ "claimed_done": true,
+ "claim_source": "throng engine verdict (status verified)",
+ "patch_files": [
+  "django/core/management/commands/loaddata.py",
+  "tests/fixtures_regress/tests.py"
+ ],
+ "patch_bytes": 1558,
+ "workers": [
+  {
+   "agent": "w-0",
+   "state": "VERIFIED",
+   "claim_line": true,
+   "turns": 11,
+   "tool_calls": 10,
+   "tokens_total": 81556,
+   "tokens_exact": true,
+   "assistant_messages": 8,
+   "cost_equiv_usd": 0.0564,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Grep": 2,
+    "Read": 2,
+    "Edit": 3,
+    "Bash": 3
+   }
+  },
+  {
+   "agent": "w-1",
+   "state": "VERIFIED",
+   "claim_line": true,
+   "turns": 10,
+   "tool_calls": 9,
+   "tokens_total": 71070,
+   "tokens_exact": true,
+   "assistant_messages": 7,
+   "cost_equiv_usd": 0.0464,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Grep": 2,
+    "Read": 1,
+    "Edit": 3,
+    "Bash": 3
+   }
+  },
+  {
+   "agent": "w-2",
+   "state": "VERIFIED",
+   "claim_line": true,
+   "turns": 13,
+   "tool_calls": 12,
+   "tokens_total": 89061,
+   "tokens_exact": true,
+   "assistant_messages": 9,
+   "cost_equiv_usd": 0.0498,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Grep": 2,
+    "Read": 1,
+    "Edit": 4,
+    "Bash": 5
+   }
+  }
+ ],
+ "tokens": {
+  "input_tokens": 48,
+  "output_tokens": 7141,
+  "cache_read_input_tokens": 219738,
+  "cache_creation_input_tokens": 14760,
+  "cache_write_5m": 0,
+  "cache_write_1h": 14760
+ },
+ "tokens_total": 241687,
+ "cost_equiv_usd": 0.1526,
+ "claude_reported_cost_usd": 0.1525,
+ "model": "sonnet",
+ "test_runs": {
+  "count": 9,
+  "seconds": 139.1
+ },
+ "run_dir": "<HOME>\\sbw\\th\\runs\\s10216056",
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 3,
+  "proof_gate": true
+ }
+}

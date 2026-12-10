@@ -1,0 +1,21 @@
+--- a/sklearn/feature_extraction/tests/test_text.py
++++ b/sklearn/feature_extraction/tests/test_text.py
+@@ -1020,2 +1020,8 @@
+         assert_raise_message(
+             ValueError, message, vec.transform, ["good news everyone"])
++
++
++def test_get_feature_names_with_vocabulary_unfitted():
++    vocab = ['and', 'document', 'first']
++    v = CountVectorizer(vocabulary=vocab)
++    assert_equal(v.get_feature_names(), vocab)
+--- a/sklearn/feature_extraction/text.py
++++ b/sklearn/feature_extraction/text.py
+@@ -301,4 +301,7 @@
+     def _check_vocabulary(self):
+         """Check if vocabulary is empty or missing (not fit-ed)"""
++        if not hasattr(self, 'vocabulary_'):
++            self._validate_vocabulary()
++
+         msg = "%(name)s - Vocabulary wasn't fitted."
+         check_is_fitted(self, 'vocabulary_', msg=msg),

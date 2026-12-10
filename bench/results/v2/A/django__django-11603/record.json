@@ -1,0 +1,48 @@
+{
+ "arm": "A",
+ "instance_id": "django__django-11603",
+ "wall_s": 26.2,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "django/db/models/aggregates.py"
+ ],
+ "patch_bytes": 914,
+ "turns": 9,
+ "tool_calls": 8,
+ "tokens": {
+  "input_tokens": 10,
+  "output_tokens": 1351,
+  "cache_read_input_tokens": 40105,
+  "cache_creation_input_tokens": 3913,
+  "cache_write_5m": 0,
+  "cache_write_1h": 3913
+ },
+ "tokens_total": 45379,
+ "cost_equiv_usd": 0.0332,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.0331925,
+ "model": "claude-sonnet-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Bash": 3,
+  "Read": 1,
+  "Edit": 4
+ },
+ "test_runs": {
+  "count": 1,
+  "seconds": 11.8
+ },
+ "final_text": "I set `allow_distinct = True` on `Avg`, `Sum`, `Min` and `Max` in `django/db/models/aggregates.py`. Passing `distinct=True` to these aggregates no longer raises an exception. `Min` and `Max` are included because the issue mentions them, even though `distinct` has no effect on their results.\n\n`swebench-test` passed (59 tests, none failing). I didn't add a test that calls these aggregates with `distinct=True`.\n\nDONE",
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": false
+ }
+}

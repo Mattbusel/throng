@@ -1,0 +1,9 @@
+--- a/src/_pytest/python.py
++++ b/src/_pytest/python.py
+@@ -287,5 +287,5 @@
+         parts.reverse()
+         s = ".".join(parts)
+-        return s.replace(".[", "[")
++        return s
+ 
+     def reportinfo(self):

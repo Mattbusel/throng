@@ -1,0 +1,38 @@
+{
+  "id": "s12092410",
+  "status": "verified",
+  "winner": "w-2",
+  "branch": null,
+  "patch": "<HOME>\\sbw\\th\\runs\\s12092410\\result.patch",
+  "applied": true,
+  "verified": {
+    "profile": "test",
+    "ok": true,
+    "outcome": "hit",
+    "summary": "PASS test, 60 passed, 0 failed (1 unit(s): 1 cached, 0 ran; Hit) in 0 ms",
+    "wait_ms": 0,
+    "state_id": "c6da0c32ea3b79a4",
+    "units": [
+      {
+        "unit": "test",
+        "ok": true,
+        "exit_code": 0,
+        "passed": 60,
+        "failed": 0,
+        "cached": true,
+        "ran_for": "grade",
+        "ran_at_ms": 1796912151740,
+        "failing": [],
+        "flaky": [],
+        "output_tail": "RESULT: PASS. 60 tests pass; no test that passed before fails.\nProof: 1 test(s) fail without your change and pass with it: test_distinct_on_aggregate (aggregation.tests.AggregateTestCase)\n\nfailures:\n\ntest result: ok. 60 passed; 0 failed; 0 ignored"
+      }
+    ]
+  },
+  "agents": 3,
+  "verified_agents": 1,
+  "wall_ms": 66994,
+  "tokens": 437890,
+  "cost_usd": 0.042218,
+  "summary": "winner w-2 (1 of 3 agents verified): `Avg`, `Sum`, `Min` and `Max` now accept `distinct=True`. Before, they raised an exception. I did this by setting `allow_distinct = True` on each class in `django/db/models/aggregates.py`.\n\nI added `test_distinct_on_aggregate` in `tests/aggregation/tests.py`. It checks `distinct=True` for `Avg`, `Count` and `Sum` on `Book.rating`. `Min` and `Max` aren't covered by it. I didn't check that the test fails without the change.\n\n`throng grade --repo .` now reports 60 of 60 tests passing. The `tail -8` I used cut off the PROGRESS line, so I haven't seen it.\n\nDONE",
+  "run_dir": "<HOME>\\sbw\\th\\runs\\s12092410"
+}

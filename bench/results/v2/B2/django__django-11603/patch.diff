@@ -1,0 +1,55 @@
+diff --git a/django/db/models/aggregates.py b/django/db/models/aggregates.py
+index da4ff92..3effaa7 100644
+--- a/django/db/models/aggregates.py
++++ b/django/db/models/aggregates.py
+@@ -99,6 +99,7 @@ class Aggregate(Func):
+ class Avg(FixDurationInputMixin, NumericOutputFieldMixin, Aggregate):
+     function = 'AVG'
+     name = 'Avg'
++    allow_distinct = True
+ 
+ 
+ class Count(Aggregate):
+@@ -121,11 +122,13 @@ class Count(Aggregate):
+ class Max(Aggregate):
+     function = 'MAX'
+     name = 'Max'
++    allow_distinct = True
+ 
+ 
+ class Min(Aggregate):
+     function = 'MIN'
+     name = 'Min'
++    allow_distinct = True
+ 
+ 
+ class StdDev(NumericOutputFieldMixin, Aggregate):
+@@ -142,6 +145,7 @@ class StdDev(NumericOutputFieldMixin, Aggregate):
+ class Sum(FixDurationInputMixin, Aggregate):
+     function = 'SUM'
+     name = 'Sum'
++    allow_distinct = True
+ 
+ 
+ class Variance(NumericOutputFieldMixin, Aggregate):
+diff --git a/tests/aggregation/tests.py b/tests/aggregation/tests.py
+index bd6ecf6..fea6864 100644
+--- a/tests/aggregation/tests.py
++++ b/tests/aggregation/tests.py
+@@ -397,6 +397,16 @@ class AggregateTestCase(TestCase):
+         sql = ctx.captured_queries[0]['sql']
+         self.assertIn('SELECT COUNT(*) ', sql)
+ 
++    def test_distinct_on_aggregate(self):
++        for aggregate, expected in (
++            (Avg, 4.125),
++            (Count, 4),
++            (Sum, 16.5),
++        ):
++            with self.subTest(aggregate=aggregate.__name__):
++                books = Book.objects.aggregate(ratings=aggregate('rating', distinct=True))
++                self.assertEqual(books['ratings'], expected)
++
+     def test_count_distinct_expression(self):
+         aggs = Book.objects.aggregate(
+             distinct_ratings=Count(Case(When(pages__gt=300, then='rating')), distinct=True),

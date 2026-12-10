@@ -1,0 +1,99 @@
+{
+ "arm": "B2",
+ "instance_id": "sphinx-doc__sphinx-8638",
+ "wall_s": 72.2,
+ "timed_out": false,
+ "exit_code": 0,
+ "throng_status": "verified",
+ "winner": "w-0",
+ "claimed_done": true,
+ "claim_source": "throng engine verdict (status verified)",
+ "patch_files": [
+  "sphinx/domains/python.py",
+  "tests/test_domain_py.py"
+ ],
+ "patch_bytes": 1402,
+ "workers": [
+  {
+   "agent": "w-0",
+   "state": "VERIFIED",
+   "claim_line": true,
+   "turns": 10,
+   "tool_calls": 9,
+   "tokens_total": 92428,
+   "tokens_exact": true,
+   "assistant_messages": 8,
+   "cost_equiv_usd": 0.0474,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Grep": 4,
+    "Read": 2,
+    "Edit": 1,
+    "Bash": 2
+   }
+  },
+  {
+   "agent": "w-1",
+   "state": "stopped",
+   "claim_line": null,
+   "turns": null,
+   "tool_calls": 9,
+   "tokens_total": 83788,
+   "tokens_exact": false,
+   "assistant_messages": 7,
+   "cost_equiv_usd": 0.0336,
+   "has_result": false,
+   "result_subtype": null,
+   "tool_names": {
+    "Grep": 4,
+    "Read": 2,
+    "Edit": 1,
+    "Bash": 2
+   }
+  },
+  {
+   "agent": "w-2",
+   "state": "stopped",
+   "claim_line": null,
+   "turns": null,
+   "tool_calls": 11,
+   "tokens_total": 84088,
+   "tokens_exact": false,
+   "assistant_messages": 7,
+   "cost_equiv_usd": 0.0375,
+   "has_result": false,
+   "result_subtype": null,
+   "tool_names": {
+    "Grep": 6,
+    "Read": 2,
+    "Edit": 1,
+    "Bash": 2
+   }
+  }
+ ],
+ "tokens": {
+  "input_tokens": 44,
+  "output_tokens": 2119,
+  "cache_read_input_tokens": 239842,
+  "cache_creation_input_tokens": 18299,
+  "cache_write_5m": 0,
+  "cache_write_1h": 18299
+ },
+ "tokens_total": 260304,
+ "cost_equiv_usd": 0.1185,
+ "claude_reported_cost_usd": 0.0474,
+ "model": "sonnet",
+ "test_runs": {
+  "count": 6,
+  "seconds": 45.9
+ },
+ "run_dir": "<HOME>\\sbw\\th\\runs\\s12458977",
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 3,
+  "proof_gate": true
+ }
+}

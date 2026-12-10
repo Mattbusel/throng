@@ -1,0 +1,13 @@
+--- a/django/utils/functional.py
++++ b/django/utils/functional.py
+@@ -172,4 +172,10 @@
+             return hash(self.__cast())
+ 
++        def __add__(self, other):
++            return self.__cast() + other
++
++        def __radd__(self, other):
++            return other + self.__cast()
++
+         def __mod__(self, rhs):
+             if self._delegate_text:

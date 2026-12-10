@@ -1,0 +1,28 @@
+diff --git a/django/urls/resolvers.py b/django/urls/resolvers.py
+index 9b00e24..871c196 100644
+--- a/django/urls/resolvers.py
++++ b/django/urls/resolvers.py
+@@ -45,6 +45,8 @@ class ResolverMatch:
+         self.namespaces = [x for x in namespaces if x] if namespaces else []
+         self.namespace = ':'.join(self.namespaces)
+ 
++        if isinstance(func, functools.partial):
++            func = func.func
+         if not hasattr(func, '__name__'):
+             # A class-based view
+             self._func_path = func.__class__.__module__ + '.' + func.__class__.__name__
+diff --git a/tests/urlpatterns_reverse/tests.py b/tests/urlpatterns_reverse/tests.py
+index 09028be..d3e1051 100644
+--- a/tests/urlpatterns_reverse/tests.py
++++ b/tests/urlpatterns_reverse/tests.py
+@@ -1310,3 +1310,10 @@ class LookaheadTests(SimpleTestCase):
+             with self.subTest(name=name, kwargs=kwargs):
+                 with self.assertRaises(NoReverseMatch):
+                     reverse(name, kwargs=kwargs)
++
++
++class ResolverMatchPartialTests(SimpleTestCase):
++    def test_repr_partial(self):
++        import functools
++        match = ResolverMatch(functools.partial(empty_view, 1), (), {})
++        self.assertIn('func=urlpatterns_reverse.views.empty_view', repr(match))

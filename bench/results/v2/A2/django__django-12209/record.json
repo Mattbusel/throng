@@ -1,0 +1,50 @@
+{
+ "arm": "A2",
+ "instance_id": "django__django-12209",
+ "wall_s": 52.9,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "django/db/models/base.py",
+  "tests/basic/tests.py"
+ ],
+ "patch_bytes": 1108,
+ "turns": 11,
+ "tool_calls": 10,
+ "tokens": {
+  "input_tokens": 18,
+  "output_tokens": 2312,
+  "cache_read_input_tokens": 91742,
+  "cache_creation_input_tokens": 4902,
+  "cache_write_5m": 0,
+  "cache_write_1h": 4902
+ },
+ "tokens_total": 98974,
+ "cost_equiv_usd": 0.0519,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.0519382,
+ "model": "claude-sonnet-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 1,
+  "Read": 1,
+  "Edit": 2,
+  "Bash": 6
+ },
+ "test_runs": {
+  "count": 3,
+  "seconds": 25.8
+ },
+ "final_text": "I changed `Model._save_table` in `django/db/models/base.py`, and `swebench-test` now ends with RESULT: PASS (59 tests).\n\nThe forced INSERT, added for pk fields with a default, now only applies when `raw` is false. Raw saves, which is what `loaddata` uses, go back to trying an UPDATE first. Loading a fixture with explicit pks twice updates the existing rows again instead of failing on a duplicate INSERT.\n\nI added `test_save_raw_with_pk_default_updates` in `tests/basic/tests.py`. It saves a raw instance whose pk already exists and checks that no second row is created.\n\nThe issue's other example, `Sample(pk=s0.pk, name='Test 1').save()`, is not fixed. A plain `save()` still forces an INSERT when the pk field has a default. I couldn't find a way to tell an explicitly passed pk from a default-generated one, so I limited the fix to `loaddata`. I haven't confirmed this matches upstream Django's fix.\n\nDONE",
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": true
+ }
+}

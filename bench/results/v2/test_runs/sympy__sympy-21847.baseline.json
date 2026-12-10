@@ -1,0 +1,15 @@
+{
+"statuses": {
+"test_monomials": "PASSED",
+"test_monomial_count": "PASSED",
+"test_monomial_mul": "PASSED",
+"test_monomial_div": "PASSED",
+"test_monomial_gcd": "PASSED",
+"test_monomial_lcm": "PASSED",
+"test_monomial_max": "PASSED",
+"test_monomial_pow": "PASSED",
+"test_monomial_min": "PASSED",
+"test_monomial_divides": "PASSED"
+},
+"seconds": 3.091270923614502
+}

@@ -1,0 +1,9 @@
+--- a/sphinx/domains/python.py
++++ b/sphinx/domains/python.py
+@@ -355,5 +355,5 @@
+                      typerolename='class', typenames=('paramtype', 'type'),
+                      can_collapse=True),
+-        PyTypedField('variable', label=_('Variables'), rolename='obj',
++        PyTypedField('variable', label=_('Variables'),
+                      names=('var', 'ivar', 'cvar'),
+                      typerolename='class', typenames=('vartype',),

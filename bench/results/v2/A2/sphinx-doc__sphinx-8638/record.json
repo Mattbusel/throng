@@ -1,0 +1,50 @@
+{
+ "arm": "A2",
+ "instance_id": "sphinx-doc__sphinx-8638",
+ "wall_s": 42.7,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "sphinx/domains/python.py",
+  "tests/test_domain_py.py"
+ ],
+ "patch_bytes": 1719,
+ "turns": 6,
+ "tool_calls": 5,
+ "tokens": {
+  "input_tokens": 10,
+  "output_tokens": 1676,
+  "cache_read_input_tokens": 50821,
+  "cache_creation_input_tokens": 7362,
+  "cache_write_5m": 0,
+  "cache_write_1h": 7362
+ },
+ "tokens_total": 59869,
+ "cost_equiv_usd": 0.0513,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.051310100000000004,
+ "model": "claude-sonnet-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 1,
+  "Read": 1,
+  "Edit": 1,
+  "Bash": 2
+ },
+ "test_runs": {
+  "count": 2,
+  "seconds": 22.9
+ },
+ "final_text": "Fuzzy cross-reference matching in the Python domain no longer links a bare name to same-named attributes on unrelated classes. `swebench-test` now passes, with 35 tests passing and nothing that passed before failing.\n\nThe change is in `PythonDomain.find_obj` in `sphinx/domains/python.py`. When Sphinx falls back to fuzzy search (a plain name matches any object ending in `.name`), it now skips objects of type `attribute`. The one exception is an `:attr:` role, which can still fuzzy-match attributes.\n\nBecause of this, a `:obj:`, `:data:` or `:const:` reference to `limit` no longer resolves to `SomeClass.limit`. If you want to link to a class attribute, use `:attr:` or give the full dotted name. I did not check whether any existing docs rely on the old fuzzy behaviour with other roles.\n\nI could not run your reproduction repo, since I have no internet access. Instead I added `test_fuzzy_search_skips_attributes` to `tests/test_domain_py.py`. It has two classes that each document a `limit` attribute. It checks that an `obj` lookup finds neither and that an `attr` lookup finds both. It fails without the change and passes with it.\n\nDONE",
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": true
+ }
+}

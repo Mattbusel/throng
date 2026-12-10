@@ -1,0 +1,28 @@
+diff --git a/sphinx/domains/python.py b/sphinx/domains/python.py
+index 000e2e8..5afe299 100644
+--- a/sphinx/domains/python.py
++++ b/sphinx/domains/python.py
+@@ -354,7 +354,7 @@ class PyObject(ObjectDescription):
+                             'keyword', 'kwarg', 'kwparam'),
+                      typerolename='class', typenames=('paramtype', 'type'),
+                      can_collapse=True),
+-        PyTypedField('variable', label=_('Variables'), rolename='obj',
++        PyTypedField('variable', label=_('Variables'),
+                      names=('var', 'ivar', 'cvar'),
+                      typerolename='class', typenames=('vartype',),
+                      can_collapse=True),
+diff --git a/tests/test_domain_py.py b/tests/test_domain_py.py
+index e0c6905..a07f35e 100644
+--- a/tests/test_domain_py.py
++++ b/tests/test_domain_py.py
+@@ -929,3 +929,10 @@ def test_warn_missing_reference(app, status, warning):
+     assert 'index.rst:6: WARNING: undefined label: no-label' in warning.getvalue()
+     assert ('index.rst:6: WARNING: Failed to create a cross reference. A title or caption not found: existing-label'
+             in warning.getvalue())
++
++
++def test_pyfield_variable_not_xref():
++    from sphinx.domains.python import PythonDomain
++    fields = [f for f in PythonDomain.directives['function'].doc_field_types
++              if f.name == 'variable']
++    assert fields[0].rolename is None

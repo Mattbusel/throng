@@ -1,0 +1,52 @@
+diff --git a/pylint/config/callback_actions.py b/pylint/config/callback_actions.py
+index 7619953..7479d78 100644
+--- a/pylint/config/callback_actions.py
++++ b/pylint/config/callback_actions.py
+@@ -45,6 +45,32 @@ class _DoNothingAction(_CallbackAction):
+     without erroring when they are then processed again by argparse.
+     """
+ 
++    def __init__(
++        self,
++        option_strings: Sequence[str],
++        dest: str,
++        nargs: None = None,
++        const: None = None,
++        default: None = None,
++        type: None = None,
++        choices: None = None,
++        required: bool = False,
++        help: str = "",
++        metavar: str = "",
++    ) -> None:
++        super().__init__(
++            option_strings,
++            dest,
++            0,
++            const,
++            default,
++            type,
++            choices,
++            required,
++            help,
++            metavar,
++        )
++
+     def __call__(
+         self,
+         parser: argparse.ArgumentParser,
+diff --git a/pylint/config/utils.py b/pylint/config/utils.py
+index 8c79041..6a47e12 100644
+--- a/pylint/config/utils.py
++++ b/pylint/config/utils.py
+@@ -218,6 +218,10 @@ def _preprocess_options(run: Run, args: Sequence[str]) -> list[str]:
+     i = 0
+     while i < len(args):
+         argument = args[i]
++        if argument == "-v":
++            _set_verbose_mode(run, None)
++            i += 1
++            continue
+         if not argument.startswith("--"):
+             processed_args.append(argument)
+             i += 1

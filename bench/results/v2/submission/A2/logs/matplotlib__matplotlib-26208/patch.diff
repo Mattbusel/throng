@@ -1,0 +1,67 @@
+diff --git a/lib/matplotlib/axes/_base.py b/lib/matplotlib/axes/_base.py
+index 5203e32..89c8dfe 100644
+--- a/lib/matplotlib/axes/_base.py
++++ b/lib/matplotlib/axes/_base.py
+@@ -2251,20 +2251,23 @@ class _AxesBase(martist.Artist):
+             # Make sure viewLim is not stale (mostly to match
+             # pre-lazy-autoscale behavior, which is not really better).
+             self._unstale_viewLim()
+-            datalim = collection.get_datalim(self.transData)
+-            points = datalim.get_points()
+-            if not np.isinf(datalim.minpos).all():
+-                # By definition, if minpos (minimum positive value) is set
+-                # (i.e., non-inf), then min(points) <= minpos <= max(points),
+-                # and minpos would be superfluous. However, we add minpos to
+-                # the call so that self.dataLim will update its own minpos.
+-                # This ensures that log scales see the correct minimum.
+-                points = np.concatenate([points, [datalim.minpos]])
+-            self.update_datalim(points)
++            self._update_collection_limits(collection)
+ 
+         self.stale = True
+         return collection
+ 
++    def _update_collection_limits(self, collection):
++        datalim = collection.get_datalim(self.transData)
++        points = datalim.get_points()
++        if not np.isinf(datalim.minpos).all():
++            # By definition, if minpos (minimum positive value) is set
++            # (i.e., non-inf), then min(points) <= minpos <= max(points),
++            # and minpos would be superfluous. However, we add minpos to
++            # the call so that self.dataLim will update its own minpos.
++            # This ensures that log scales see the correct minimum.
++            points = np.concatenate([points, [datalim.minpos]])
++        self.update_datalim(points)
++
+     def add_image(self, image):
+         """
+         Add an `.AxesImage` to the Axes; return the image.
+@@ -2472,6 +2475,8 @@ class _AxesBase(martist.Artist):
+                     self._update_patch_limits(artist)
+                 elif isinstance(artist, mimage.AxesImage):
+                     self._update_image_limits(artist)
++                elif isinstance(artist, mcoll.Collection):
++                    self._update_collection_limits(artist)
+ 
+     def update_datalim(self, xys, updatex=True, updatey=True):
+         """
+diff --git a/lib/matplotlib/tests/test_axes.py b/lib/matplotlib/tests/test_axes.py
+index 4f01752..4aeb1cc 100644
+--- a/lib/matplotlib/tests/test_axes.py
++++ b/lib/matplotlib/tests/test_axes.py
+@@ -8744,3 +8744,15 @@ def test_tick_param_labelfont():
+     plt.title('Title in sans-serif')
+     for text in ax.get_xticklabels():
+         assert text.get_fontfamily()[0] == 'monospace'
++
++
++def test_twinx_stackplot_datalim_preserved():
++    # Plotting categorical data on a twin must not reset the other Axes'
++    # dataLim (relim must account for collections).
++    fig, ax1 = plt.subplots()
++    ax1.stackplot(['a', 'b'], [-22.7, 26.6])
++    expected = ax1.dataLim.intervaly.copy()
++    ax2 = ax1.twinx()
++    ax2.plot(['a', 'b'], [-0.08, -2.98])
++    assert np.all(np.isfinite(ax1.dataLim.intervaly))
++    np.testing.assert_allclose(ax1.dataLim.intervaly, expected)

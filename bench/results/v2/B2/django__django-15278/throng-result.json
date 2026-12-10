@@ -1,0 +1,38 @@
+{
+  "id": "s13240267",
+  "status": "verified",
+  "winner": "w-1",
+  "branch": null,
+  "patch": "<HOME>\\sbw\\th\\runs\\s13240267\\result.patch",
+  "applied": true,
+  "verified": {
+    "profile": "test",
+    "ok": true,
+    "outcome": "hit",
+    "summary": "PASS test, 167 passed, 0 failed (1 unit(s): 1 cached, 0 ran; Hit) in 1 ms",
+    "wait_ms": 1,
+    "state_id": "4bbd7f0054fccbf5",
+    "units": [
+      {
+        "unit": "test",
+        "ok": true,
+        "exit_code": 0,
+        "passed": 167,
+        "failed": 0,
+        "cached": true,
+        "ran_for": "grade",
+        "ran_at_ms": 1796913304783,
+        "failing": [],
+        "flaky": [],
+        "output_tail": "RESULT: PASS. 167 tests pass; no test that passed before fails.\nProof: 1 test(s) fail without your change and pass with it: test_add_field_o2o_nullable (schema.tests.SchemaTests)\n\nfailures:\n\ntest result: ok. 167 passed; 0 failed; 0 ignored"
+      }
+    ]
+  },
+  "agents": 3,
+  "verified_agents": 1,
+  "wall_ms": 72539,
+  "tokens": 212248,
+  "cost_usd": 0.028912,
+  "summary": "winner w-1 (1 of 3 agents verified): I fixed the crash. On SQLite, `add_field` in `django/db/backends/sqlite3/schema.py` now rebuilds the table for any unique field. Before, a nullable `OneToOneField` was added with `ALTER TABLE ADD COLUMN ... UNIQUE`, which SQLite rejects with \"Cannot add a UNIQUE column\".\n\nI added `test_add_field_o2o_nullable` to `tests/schema/tests.py`. It adds a nullable `OneToOneField` to an existing model and checks the column exists. `throng grade --repo .` now gives 167 of 167 passing. The first run, before I added the test, was rejected because no test proved the fix. I didn't run the new test against the unfixed code myself.\n\nDONE",
+  "run_dir": "<HOME>\\sbw\\th\\runs\\s13240267"
+}

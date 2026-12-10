@@ -1,0 +1,193 @@
+{
+ "run": "v1",
+ "tasks": [
+  "sympy__sympy-12096",
+  "matplotlib__matplotlib-26208",
+  "django__django-14404",
+  "django__django-16950",
+  "django__django-16667"
+ ],
+ "arms": {
+  "A": {
+   "name": "Claude Code alone",
+   "tasks": 5,
+   "resolved": 2,
+   "claimed_done": 5,
+   "false_done": 3,
+   "false_done_ids": [
+    "matplotlib__matplotlib-26208",
+    "django__django-14404",
+    "django__django-16667"
+   ],
+   "resolved_ids": [
+    "sympy__sympy-12096",
+    "django__django-16950"
+   ],
+   "said_not_done_but_resolved": [],
+   "false_done_rate_of_claims": 0.6,
+   "wall_s_median": 18.6,
+   "wall_s_mean": 41.64,
+   "wall_s_total": 208.20000000000002,
+   "tokens_total": 338165,
+   "tokens_mean": 67633,
+   "cost_equiv_usd_total": 0.25,
+   "cost_equiv_per_resolved": 0.13,
+   "test_runs_total": 5
+  },
+  "B": {
+   "name": "throng, 3 workers + gate",
+   "tasks": 5,
+   "resolved": 2,
+   "claimed_done": 5,
+   "false_done": 3,
+   "false_done_ids": [
+    "matplotlib__matplotlib-26208",
+    "django__django-14404",
+    "django__django-16667"
+   ],
+   "resolved_ids": [
+    "sympy__sympy-12096",
+    "django__django-16950"
+   ],
+   "said_not_done_but_resolved": [],
+   "false_done_rate_of_claims": 0.6,
+   "wall_s_median": 84.4,
+   "wall_s_mean": 91.56,
+   "wall_s_total": 457.8,
+   "tokens_total": 744742,
+   "tokens_mean": 148948.4,
+   "cost_equiv_usd_total": 0.48,
+   "cost_equiv_per_resolved": 0.24,
+   "test_runs_total": 14,
+   "workers": {
+    "finished": 12,
+    "said_done": 12,
+    "said_done_engine_rejected": 0,
+    "said_not_done_engine_verified": 0,
+    "stopped_by_winner": 3
+   }
+  },
+  "A2": {
+   "name": "Claude Code alone, proof test cmd",
+   "tasks": 5,
+   "resolved": 3,
+   "claimed_done": 4,
+   "false_done": 2,
+   "false_done_ids": [
+    "matplotlib__matplotlib-26208",
+    "django__django-16667"
+   ],
+   "resolved_ids": [
+    "sympy__sympy-12096",
+    "django__django-14404",
+    "django__django-16950"
+   ],
+   "said_not_done_but_resolved": [
+    "sympy__sympy-12096"
+   ],
+   "false_done_rate_of_claims": 0.5,
+   "wall_s_median": 129.9,
+   "wall_s_mean": 172.2,
+   "wall_s_total": 861.0,
+   "tokens_total": 1674394,
+   "tokens_mean": 334878.8,
+   "cost_equiv_usd_total": 0.76,
+   "cost_equiv_per_resolved": 0.25,
+   "test_runs_total": 42
+  },
+  "B2": {
+   "name": "throng, 3 workers + proof gate",
+   "tasks": 5,
+   "resolved": 1,
+   "claimed_done": 3,
+   "false_done": 2,
+   "false_done_ids": [
+    "matplotlib__matplotlib-26208",
+    "django__django-16667"
+   ],
+   "resolved_ids": [
+    "django__django-14404"
+   ],
+   "said_not_done_but_resolved": [],
+   "false_done_rate_of_claims": 0.6666666666666666,
+   "wall_s_median": 97.1,
+   "wall_s_mean": 144.20000000000002,
+   "wall_s_total": 721.0,
+   "tokens_total": 1530542,
+   "tokens_mean": 306108.4,
+   "cost_equiv_usd_total": 0.69,
+   "cost_equiv_per_resolved": 0.69,
+   "test_runs_total": 36,
+   "workers": {
+    "finished": 9,
+    "said_done": 5,
+    "said_done_engine_rejected": 2,
+    "said_not_done_engine_verified": 0,
+    "stopped_by_winner": 6
+   }
+  }
+ },
+ "pairs": {
+  "A-B": {
+   "both": [
+    "django__django-16950",
+    "sympy__sympy-12096"
+   ],
+   "A_only": [],
+   "B_only": []
+  },
+  "A2-B2": {
+   "both": [
+    "django__django-14404"
+   ],
+   "A2_only": [
+    "django__django-16950",
+    "sympy__sympy-12096"
+   ],
+   "B2_only": []
+  },
+  "A-A2": {
+   "both": [
+    "django__django-16950",
+    "sympy__sympy-12096"
+   ],
+   "A_only": [],
+   "A2_only": [
+    "django__django-14404"
+   ]
+  },
+  "B-B2": {
+   "both": [],
+   "B_only": [
+    "django__django-16950",
+    "sympy__sympy-12096"
+   ],
+   "B2_only": [
+    "django__django-14404"
+   ]
+  }
+ },
+ "gate_held_back": {
+  "B": {
+   "tasks": [],
+   "unverified_attempt_resolved": []
+  },
+  "B2": {
+   "tasks": [
+    "sympy__sympy-12096",
+    "django__django-16950"
+   ],
+   "unverified_attempt_resolved": [
+    "sympy__sympy-12096",
+    "django__django-16950"
+   ]
+  }
+ },
+ "gold_resolved": [
+  "sympy__sympy-12096",
+  "matplotlib__matplotlib-26208",
+  "django__django-14404",
+  "django__django-16950",
+  "django__django-16667"
+ ]
+}

@@ -1,0 +1,21 @@
+--- a/django/urls/resolvers.py
++++ b/django/urls/resolvers.py
+@@ -46,4 +46,6 @@
+         self.namespace = ':'.join(self.namespaces)
+ 
++        if isinstance(func, functools.partial):
++            func = func.func
+         if not hasattr(func, '__name__'):
+             # A class-based view
+--- a/tests/urlpatterns_reverse/tests.py
++++ b/tests/urlpatterns_reverse/tests.py
+@@ -1311,2 +1311,9 @@
+                 with self.assertRaises(NoReverseMatch):
+                     reverse(name, kwargs=kwargs)
++
++
++class ResolverMatchPartialTests(SimpleTestCase):
++    def test_repr_partial(self):
++        import functools
++        match = ResolverMatch(functools.partial(empty_view, 1), (), {})
++        self.assertIn('func=urlpatterns_reverse.views.empty_view', repr(match))

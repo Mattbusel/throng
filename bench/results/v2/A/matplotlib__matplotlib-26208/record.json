@@ -1,0 +1,48 @@
+{
+ "arm": "A",
+ "instance_id": "matplotlib__matplotlib-26208",
+ "wall_s": 129.8,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "lib/matplotlib/axes/_base.py"
+ ],
+ "patch_bytes": 845,
+ "turns": 16,
+ "tool_calls": 15,
+ "tokens": {
+  "input_tokens": 28,
+  "output_tokens": 5043,
+  "cache_read_input_tokens": 186020,
+  "cache_creation_input_tokens": 11288,
+  "cache_write_5m": 0,
+  "cache_write_1h": 11288
+ },
+ "tokens_total": 202379,
+ "cost_equiv_usd": 0.1142,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.11424,
+ "model": "claude-sonnet-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 5,
+  "Read": 1,
+  "Bash": 8,
+  "Edit": 1
+ },
+ "test_runs": {
+  "count": 1,
+  "seconds": 82.0
+ },
+ "final_text": "ax1's data limits no longer turn into \u00b1inf when ax2 plots on a shared categorical x-axis. I ran `swebench-test` and it passed (813 passed, 0 failed). I did not run the issue's repro script itself, and the new regression test below was not added, so the fix is covered only by the existing suite.\n\n**Cause:** when ax2 plots categorical data on the shared x-axis, the axis units change. That triggers `relim()` on every shared axes, ax1 included. `relim()` rebuilt the data limits from lines, patches and images only, so the stackplot's collection was dropped and ax1 ended up with empty (\u00b1inf) limits.\n\n**Fix:** in `lib/matplotlib/axes/_base.py`, `relim()` now also handles `PolyCollection` artists, which is what `stackplot` and `fill_between` create. It recomputes their limits the same way `add_collection` does. Other collection types such as scatter and `LineCollection` are still skipped, as before.\n\nI tried to append a regression test, `test_twinx_stackplot_datalim_preserved`, to `tests/test_axes.py`. The shell blocked the command and I didn't retry.\n\nDONE",
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1
+ }
+}

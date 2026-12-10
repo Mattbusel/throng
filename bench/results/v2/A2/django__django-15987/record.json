@@ -1,0 +1,50 @@
+{
+ "arm": "A2",
+ "instance_id": "django__django-15987",
+ "wall_s": 34.8,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "django/core/management/commands/loaddata.py",
+  "tests/fixtures_regress/tests.py"
+ ],
+ "patch_bytes": 1568,
+ "turns": 11,
+ "tool_calls": 10,
+ "tokens": {
+  "input_tokens": 16,
+  "output_tokens": 2082,
+  "cache_read_input_tokens": 81462,
+  "cache_creation_input_tokens": 7887,
+  "cache_write_5m": 0,
+  "cache_write_1h": 7887
+ },
+ "tokens_total": 91447,
+ "cost_equiv_usd": 0.0605,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.0605462,
+ "model": "claude-sonnet-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 2,
+  "Bash": 4,
+  "Edit": 3,
+  "Read": 1
+ },
+ "test_runs": {
+  "count": 2,
+  "seconds": 13.7
+ },
+ "final_text": "I fixed `loaddata` so it catches duplicate fixture dirs when `FIXTURE_DIRS` contains `Path` instances. `swebench-test` ends with RESULT: PASS (55 tests pass).\n\n**Fix:** In `django/core/management/commands/loaddata.py`, `fixture_dirs` now converts each entry with `os.fspath()` before the checks. That makes the duplicate check and the \"default fixture directory\" check compare plain strings.\n\n**Test:** I added `test_fixture_dirs_with_duplicates_path_instances` in `tests/fixtures_regress/tests.py`. It lists the same directory once as a `Path` and once as a string. It fails without the fix and passes with it.\n\nTwo `Path` objects for the same directory already compared equal, so the original bug only showed up when a `Path` and a string pointed at the same place. The same applies to the default-fixture-directory check. I didn't add a test for that check.\n\nDONE",
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": true
+ }
+}

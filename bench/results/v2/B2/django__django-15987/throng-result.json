@@ -1,0 +1,38 @@
+{
+  "id": "s10216056",
+  "status": "verified",
+  "winner": "w-2",
+  "branch": null,
+  "patch": "<HOME>\\sbw\\th\\runs\\s10216056\\result.patch",
+  "applied": true,
+  "verified": {
+    "profile": "test",
+    "ok": true,
+    "outcome": "hit",
+    "summary": "PASS test, 55 passed, 0 failed (1 unit(s): 1 cached, 0 ran; Hit) in 1 ms",
+    "wait_ms": 1,
+    "state_id": "ec5acb033eccbc1e",
+    "units": [
+      {
+        "unit": "test",
+        "ok": true,
+        "exit_code": 0,
+        "passed": 55,
+        "failed": 0,
+        "cached": true,
+        "ran_for": "grade",
+        "ran_at_ms": 1796910336263,
+        "failing": [],
+        "flaky": [],
+        "output_tail": "RESULT: PASS. 55 tests pass; no test that passed before fails.\nProof: 1 test(s) fail without your change and pass with it: test_fixture_dirs_with_duplicates_path (fixtures_regress.tests.TestFixtures)\n\nfailures:\n\ntest result: ok. 55 passed; 0 failed; 0 ignored"
+      }
+    ]
+  },
+  "agents": 3,
+  "verified_agents": 3,
+  "wall_ms": 172426,
+  "tokens": 437473,
+  "cost_usd": 0.15252,
+  "summary": "winner w-2 (3 of 3 agents verified): `loaddata` now detects duplicate `FIXTURE_DIRS` entries when some of them are `Path` instances. `throng grade --repo .` reports 55 of 55 tests passing.\n\n- **Fix:** in `django/core/management/commands/loaddata.py`, `fixture_dirs` now converts every entry with `os.fspath()` before the duplicate check. A `Path` and a `str` for the same directory now compare equal.\n- **Test:** I added `test_fixture_dirs_with_duplicates_path` to `tests/fixtures_regress/tests.py`. It lists the same directory once as a `str` and once as a `Path`, and expects the \"contains duplicates\" error.\n- **Test history:** my first version of the test used two `Path` objects. It passed without the fix, because identical `Path` objects already compare equal. Mixing a `str` and a `Path` is the case that was broken.\n\nDONE",
+  "run_dir": "<HOME>\\sbw\\th\\runs\\s10216056"
+}

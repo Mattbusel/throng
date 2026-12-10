@@ -1,0 +1,9 @@
+--- a/django/urls/resolvers.py
++++ b/django/urls/resolvers.py
+@@ -46,4 +46,6 @@
+         self.namespace = ':'.join(self.namespaces)
+ 
++        if isinstance(func, functools.partial):
++            func = func.func
+         if not hasattr(func, '__name__'):
+             # A class-based view

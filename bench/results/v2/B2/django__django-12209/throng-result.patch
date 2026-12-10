@@ -1,0 +1,36 @@
+--- a/django/db/models/base.py
++++ b/django/db/models/base.py
+@@ -446,4 +446,5 @@
+         # keywords, or default.
+ 
++        explicit_pk = {f.attname for f in opts.concrete_fields if f.primary_key and f.attname in kwargs}
+         for field in fields_iter:
+             is_related_object = False
+@@ -485,4 +486,6 @@
+                 if val is not _DEFERRED:
+                     _setattr(self, field.attname, val)
++                    if field.primary_key and field.attname not in explicit_pk:
++                        self._state.default_pk = val
+ 
+         if kwargs:
+@@ -852,4 +855,5 @@
+             not force_insert and
+             self._state.adding and
++            pk_val == getattr(self._state, 'default_pk', object()) and
+             self._meta.pk.default and
+             self._meta.pk.default is not NOT_PROVIDED
+--- a/tests/basic/tests.py
++++ b/tests/basic/tests.py
+@@ -140,4 +140,12 @@
+             PrimaryKeyWithDefault().save()
+ 
++    def test_save_explicit_pk_with_default_updates(self):
++        obj = PrimaryKeyWithDefault.objects.create()
++        with self.assertNumQueries(1):
++            PrimaryKeyWithDefault(uuid=obj.pk).save()
++        with self.assertNumQueries(1):
++            PrimaryKeyWithDefault(pk=obj.pk).save()
++        self.assertEqual(PrimaryKeyWithDefault.objects.count(), 1)
++
+ 
+ class ModelTest(TestCase):
