@@ -1,8 +1,8 @@
 {
   "name": "throng",
-  "displayName": "throng: verified agent swarms",
-  "description": "Run a swarm of coding agents on your repo. Every change goes through your real build and tests before you see it. Your keys or local models, no token markup.",
-  "version": "0.2.0",
+  "displayName": "throng: AI Coding Agent Swarm",
+  "description": "Runs many AI coding agents in parallel. Hands back only changes that pass your real build and tests. Your keys or local models, at cost.",
+  "version": "0.3.0",
   "publisher": "tensorust",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -25,20 +25,39 @@
   "categories": [
     "AI",
     "Chat",
-    "Programming Languages",
     "Testing"
   ],
   "keywords": [
-    "ai",
-    "agents",
-    "swarm",
+    "ai coding agent",
     "coding agent",
+    "ai agent",
+    "multi-agent",
+    "parallel agents",
+    "agent swarm",
+    "swarm",
+    "agentic",
     "verified",
-    "tests",
+    "verification",
+    "run tests",
+    "build checks",
+    "test runner",
+    "ai code review",
+    "pull request",
+    "issue to pr",
+    "ci fix",
+    "bring your own key",
+    "byok",
+    "local llm",
     "ollama",
-    "anthropic",
-    "openai",
-    "rust"
+    "openai compatible",
+    "claude code",
+    "codex",
+    "mcp",
+    "rust",
+    "open source",
+    "refactor",
+    "code generation",
+    "pair programming"
   ],
   "main": "./dist/extension.js",
   "activationEvents": [
@@ -59,7 +78,7 @@
         {
           "type": "webview",
           "id": "throng.sidebar",
-          "name": "Swarm",
+          "name": "Chat",
           "icon": "media/activity.svg",
           "contextualTitle": "throng"
         }
@@ -68,7 +87,7 @@
     "commands": [
       {
         "command": "throng.start",
-        "title": "Start swarm",
+        "title": "Start a swarm",
         "category": "throng",
         "icon": "$(play)"
       },
@@ -86,19 +105,19 @@
       },
       {
         "command": "throng.apply",
-        "title": "Apply verified change",
+        "title": "Apply changes",
         "category": "throng",
         "icon": "$(check)"
       },
       {
         "command": "throng.discard",
-        "title": "Discard proposed change",
+        "title": "Discard changes",
         "category": "throng",
         "icon": "$(discard)"
       },
       {
         "command": "throng.openPanel",
-        "title": "Open swarm panel",
+        "title": "Open swarm views",
         "category": "throng",
         "icon": "$(screen-full)"
       },
@@ -140,14 +159,65 @@
         "command": "throng.showLog",
         "title": "Show log",
         "category": "throng"
+      },
+      {
+        "command": "throng.newChat",
+        "title": "New chat",
+        "category": "throng",
+        "icon": "$(add)"
+      },
+      {
+        "command": "throng.resume",
+        "title": "Resume a chat",
+        "category": "throng",
+        "icon": "$(history)"
+      },
+      {
+        "command": "throng.focusChat",
+        "title": "Open the chat",
+        "category": "throng",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "throng.mode",
+        "title": "Switch apply mode (ask, verified, plan)",
+        "category": "throng",
+        "icon": "$(settings-sync-view)"
+      },
+      {
+        "command": "throng.interrupt",
+        "title": "Interrupt the lead",
+        "category": "throng",
+        "icon": "$(debug-pause)"
+      },
+      {
+        "command": "throng.demoChat",
+        "title": "Watch a demo chat",
+        "category": "throng",
+        "icon": "$(comment-discussion)"
       }
     ],
     "menus": {
       "view/title": [
         {
-          "command": "throng.openPanel",
+          "command": "throng.newChat",
           "when": "view == throng.sidebar",
           "group": "navigation@1"
+        },
+        {
+          "command": "throng.resume",
+          "when": "view == throng.sidebar",
+          "group": "navigation@2"
+        },
+        {
+          "command": "throng.openPanel",
+          "when": "view == throng.sidebar",
+          "group": "navigation@3"
+        },
+        {
+          "command": "throng.interrupt",
+          "when": "view == throng.sidebar && throng.chatRunning",
+          "group": "navigation@0"
         },
         {
           "command": "throng.stop",
@@ -155,24 +225,44 @@
           "group": "navigation@0"
         },
         {
-          "command": "throng.verify",
+          "command": "throng.mode",
           "when": "view == throng.sidebar",
-          "group": "1_actions@1"
+          "group": "1_chat@1"
+        },
+        {
+          "command": "throng.showDiff",
+          "when": "view == throng.sidebar",
+          "group": "1_chat@2"
+        },
+        {
+          "command": "throng.start",
+          "when": "view == throng.sidebar",
+          "group": "2_swarm@1"
         },
         {
           "command": "throng.improve",
           "when": "view == throng.sidebar",
-          "group": "1_actions@2"
+          "group": "2_swarm@2"
+        },
+        {
+          "command": "throng.verify",
+          "when": "view == throng.sidebar",
+          "group": "2_swarm@3"
         },
         {
           "command": "throng.setApiKey",
           "when": "view == throng.sidebar",
-          "group": "2_setup@1"
+          "group": "3_setup@1"
+        },
+        {
+          "command": "throng.demoChat",
+          "when": "view == throng.sidebar",
+          "group": "3_setup@2"
         },
         {
           "command": "throng.demo",
           "when": "view == throng.sidebar",
-          "group": "2_setup@2"
+          "group": "3_setup@3"
         }
       ],
       "editor/title": [
@@ -190,15 +280,19 @@
       "commandPalette": [
         {
           "command": "throng.apply",
-          "when": "throng.canApply"
+          "when": "throng.canApply || throng.chat"
         },
         {
           "command": "throng.discard",
-          "when": "throng.hasProposal"
+          "when": "throng.hasProposal || throng.chat"
         },
         {
           "command": "throng.stop",
           "when": "throng.running"
+        },
+        {
+          "command": "throng.interrupt",
+          "when": "throng.chatRunning"
         }
       ]
     },
@@ -212,6 +306,11 @@
         "command": "throng.start",
         "key": "ctrl+alt+g",
         "mac": "cmd+alt+g"
+      },
+      {
+        "command": "throng.focusChat",
+        "key": "ctrl+alt+c",
+        "mac": "cmd+alt+c"
       }
     ],
     "configuration": {
@@ -295,14 +394,15 @@
     "lint": "eslint src test",
     "test": "node test/server.test.mjs",
     "package": "npm run build && vsce package --no-dependencies",
-    "vscode:prepublish": "node esbuild.mjs --production"
+    "vscode:prepublish": "node esbuild.mjs --production",
+    "test:electron": "node test/electron/run.mjs"
   },
-  "dependencies": {},
   "devDependencies": {
     "@eslint/js": "^9.39.5",
     "@types/node": "^20.11.0",
     "@types/vscode": "1.90.0",
     "@types/ws": "^8.18.2",
+    "@vscode/test-electron": "^3.1.0",
     "@vscode/vsce": "^3.7.0",
     "esbuild": "^0.25.0",
     "eslint": "^9.39.5",

@@ -93,6 +93,88 @@ struct Stats {
     agents: u64,
     verified: u64,
     cycles: u64,
+    /// task kind -> model label -> counters, for cost ladder routing.
+    #[serde(default)]
+    ladder: BTreeMap<String, BTreeMap<String, ModelKindStats>>,
+}
+
+/// What one model achieved on one kind of task in this repo.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct ModelKindStats {
+    pub attempts: u64,
+    pub verified: u64,
+    pub tokens: u64,
+    pub cost_usd: f64,
+}
+
+/// One verified change in cost_curve.jsonl.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct CostPoint {
+    pub ts_ms: u64,
+    pub model: String,
+    pub kind: String,
+    pub tokens: u64,
+    pub cost_usd: f64,
+}
+
+/// Trend of the cost of verified changes: first 10 against last 10.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct CostCurve {
+    pub verified: usize,
+    pub first_median_usd: f64,
+    pub last_median_usd: f64,
+    /// last / first; below 1.0 means changes are getting cheaper.
+    pub ratio: Option<f64>,
+    pub total_usd: f64,
+    pub total_tokens: u64,
+}
+
+pub fn median(v: &mut [f64]) -> f64 {
+    if v.is_empty() {
+        return 0.0;
+    }
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let n = v.len();
+    if n % 2 == 1 {
+        v[n / 2]
+    } else {
+        (v[n / 2 - 1] + v[n / 2]) / 2.0
+    }
+}
+
+pub fn summarize_curve(points: &[CostPoint]) -> CostCurve {
+    let n = points.len();
+    let k = n.min(10);
+    let mut first: Vec<f64> = points.iter().take(k).map(|p| p.cost_usd).collect();
+    let mut last: Vec<f64> = points.iter().skip(n - k).map(|p| p.cost_usd).collect();
+    let (f, l) = (median(&mut first), median(&mut last));
+    CostCurve {
+        verified: n,
+        first_median_usd: f,
+        last_median_usd: l,
+        ratio: if f > 0.0 { Some(l / f) } else { None },
+        total_usd: points.iter().map(|p| p.cost_usd).sum(),
+        total_tokens: points.iter().map(|p| p.tokens).sum(),
+    }
+}
+
+/// Coarse label for a goal, from keywords only (no model call).
+pub fn task_kind(goal: &str) -> &'static str {
+    let g = goal.to_lowercase();
+    let has = |ws: &[&str]| ws.iter().any(|w| g.contains(w));
+    if has(&["failing test", "fix test", "fix the test", "test fail", "tests fail", "test-fix", "make the tests pass", "broken test", "flaky test"]) {
+        "test-fix"
+    } else if has(&["lint", "clippy", "warning", "rustfmt", "formatting", "eslint", "format the"]) {
+        "lint"
+    } else if has(&["readme", "docs", "documentation", "docstring", "comment", "changelog"]) {
+        "docs"
+    } else if has(&["refactor", "rename", "extract", "cleanup", "clean up", "simplify", "restructure", "deduplicate"]) {
+        "refactor"
+    } else if has(&["bug", "fix", "crash", "panic", "error", "regression", "wrong", "incorrect", "broken"]) {
+        "bug"
+    } else {
+        "feature"
+    }
 }
 
 #[derive(Default)]
@@ -122,12 +204,11 @@ fn now_ms() -> u64 {
 }
 
 fn words(s: &str) -> BTreeSet<String> {
-    const STOP: &[&str] = &["the", "and", "for", "that", "this", "with", "from", "are", "was", "not", "but", "you", "all", "any", "can", "has", "have", "into", "its", "use", "when", "then", "than", "them", "they", "will", "should", "must", "make", "sure", "file", "files", "code"];
-    s.to_lowercase()
-        .split(|c: char| !c.is_alphanumeric() && c != '_')
-        .filter(|w| w.len() > 2 && !STOP.contains(w))
-        .map(String::from)
-        .collect()
+    const STOP: &[&str] = &[
+        "the", "and", "for", "that", "this", "with", "from", "are", "was", "not", "but", "you", "all", "any", "can", "has", "have", "into", "its", "use", "when", "then", "than", "them", "they",
+        "will", "should", "must", "make", "sure", "file", "files", "code",
+    ];
+    s.to_lowercase().split(|c: char| !c.is_alphanumeric() && c != '_').filter(|w| w.len() > 2 && !STOP.contains(w)).map(String::from).collect()
 }
 
 fn similarity(a: &BTreeSet<String>, b: &BTreeSet<String>) -> f64 {
@@ -222,7 +303,8 @@ impl Knowledge {
                 l.echoes += 1;
                 continue;
             }
-            let mentioned: Vec<String> = files.iter().filter(|f| text.contains(f.as_str()) || text.contains(Path::new(f.as_str()).file_name().and_then(|n| n.to_str()).unwrap_or("\u{0}"))).cloned().collect();
+            let mentioned: Vec<String> =
+                files.iter().filter(|f| text.contains(f.as_str()) || text.contains(Path::new(f.as_str()).file_name().and_then(|n| n.to_str()).unwrap_or("\u{0}"))).cloned().collect();
             let id = format!("L{}", st.lessons.len() + 1);
             st.lessons.push(Lesson { id, text, files: mentioned, source: source.to_string(), created_ms: now_ms(), ..Default::default() });
             added += 1;
@@ -359,6 +441,52 @@ impl Knowledge {
             st.attempts.drain(..cut);
         }
         self.save(&st);
+    }
+
+    /// Count one finished agent for (task kind, model). A verified change also
+    /// appends to cost_curve.jsonl.
+    pub fn note_model(&self, kind: &str, model: &str, verified: bool, tokens: u64, cost_usd: f64) {
+        let mut st = self.st.lock();
+        let e = st.stats.ladder.entry(kind.to_string()).or_default().entry(model.to_string()).or_default();
+        e.attempts += 1;
+        e.tokens += tokens;
+        e.cost_usd += cost_usd;
+        if verified {
+            e.verified += 1;
+            let pt = CostPoint { ts_ms: now_ms(), model: model.to_string(), kind: kind.to_string(), tokens, cost_usd };
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(self.dir.join("cost_curve.jsonl")) {
+                let _ = writeln!(f, "{}", serde_json::to_string(&pt).unwrap_or_default());
+            }
+        }
+        self.save(&st);
+    }
+
+    pub fn model_stats(&self, kind: &str, model: &str) -> ModelKindStats {
+        self.st.lock().stats.ladder.get(kind).and_then(|m| m.get(model)).cloned().unwrap_or_default()
+    }
+
+    /// Has this model a recorded verified success on this kind of task here?
+    pub fn has_verified(&self, kind: &str, model: &str) -> bool {
+        self.model_stats(kind, model).verified > 0
+    }
+
+    pub fn cost_points(&self) -> Vec<CostPoint> {
+        std::fs::read_to_string(self.dir.join("cost_curve.jsonl")).map(|t| t.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()).unwrap_or_default()
+    }
+
+    pub fn cost_curve(&self) -> CostCurve {
+        summarize_curve(&self.cost_points())
+    }
+
+    /// For the UI bridge (`knowledge.cost_curve`).
+    pub fn cost_curve_view(&self) -> serde_json::Value {
+        let pts = self.cost_points();
+        let st = self.st.lock();
+        serde_json::json!({
+            "curve": summarize_curve(&pts),
+            "points": pts.iter().rev().take(200).rev().collect::<Vec<_>>(),
+            "models": st.stats.ladder,
+        })
     }
 
     /// Did an agent of this swarm already get this exact task verified?
@@ -513,7 +641,19 @@ mod tests {
     use super::*;
 
     fn attempt(ok: bool) -> Attempt {
-        Attempt { ts_ms: 0, swarm: "s".into(), cycle: 0, agent: "w-0".into(), task: "fix the parser in src/parse.rs".into(), outcome: if ok { "verified" } else { "failed" }.into(), files: vec!["src/parse.rs".into()], failing: if ok { vec![] } else { vec!["parses_empty".into()] }, reason: "parses_empty failed".into(), steps: 3, tokens: 10 }
+        Attempt {
+            ts_ms: 0,
+            swarm: "s".into(),
+            cycle: 0,
+            agent: "w-0".into(),
+            task: "fix the parser in src/parse.rs".into(),
+            outcome: if ok { "verified" } else { "failed" }.into(),
+            files: vec!["src/parse.rs".into()],
+            failing: if ok { vec![] } else { vec!["parses_empty".into()] },
+            reason: "parses_empty failed".into(),
+            steps: 3,
+            tokens: 10,
+        }
     }
 
     #[test]

@@ -10,6 +10,7 @@
 
 import type { CheckBrief, Push, StartRequest } from "./types";
 import { DemoTransport } from "./demo";
+import { SessionDemoTransport } from "./demo-session";
 import { startArgs } from "./modes";
 
 type Listener = (p: Push) => void;
@@ -29,6 +30,10 @@ export interface HostDefaults {
   agents?: number;
   budget_usd?: number;
   workspaceName?: string;
+  /** The chat session the host considers active (VS Code: shared by the sidebar and the panel). */
+  session?: string;
+  /** `provider/model` for session.open, when the host knows better than provider + model. */
+  sessionModel?: string;
 }
 
 export type HostMessage =
@@ -36,7 +41,11 @@ export type HostMessage =
   | { action: "select"; agent: string }
   | { action: "compose"; mode?: string; goal?: string; submit?: boolean }
   | { action: "defaults"; defaults: HostDefaults }
-  | { action: "toast"; text: string; bad?: boolean };
+  | { action: "toast"; text: string; bad?: boolean }
+  | { action: "chat"; op: "new" | "resume" | "focus" | "send" | "sessions" | "mode" | "interrupt"; text?: string; id?: string; mode?: string };
+
+/** Swarms started by a chat session: swarm id -> session id. Their apply and diff go through the session. */
+export const sessionSwarms = new Map<string, string>();
 
 export interface Host {
   readonly kind: Transport["kind"];
@@ -54,6 +63,10 @@ export interface Host {
   pickFolder(): Promise<string | null>;
   onMessage(fn: (m: HostMessage) => void): void;
   copy(text: string): void;
+  /** Tell the shell which chat session is active (status bar, commands, the other view). */
+  setSession(id: string | null, repo: string): void;
+  /** Open a chat session's unapplied edits in the native diff editor. False when the shell has none. */
+  openSessionDiff(id: string, verified?: boolean | null): boolean;
 }
 
 interface Boot {
@@ -61,6 +74,9 @@ interface Boot {
   mode?: "full" | "compact";
   demo?: boolean;
   demoUrl?: string;
+  /** Replay the recorded chat instead of the recorded swarm. */
+  demoSession?: boolean;
+  demoSessionUrl?: string;
   defaults?: HostDefaults;
 }
 
@@ -136,8 +152,17 @@ interface VsApi {
 let vsApi: VsApi | null = null;
 const hostFns: ((m: HostMessage) => void)[] = [];
 
+/** Tell the extension what happened in the page: boot, CSP violations, errors, finished turns.
+ *  It logs them (Output > throng) and its CI test reads them. No-op outside VS Code. */
+export function diag(kind: string, text: string) {
+  vsApi?.postMessage({ type: "diag", kind, text: text.slice(0, 2000) });
+}
+
 function vscodeTransport(): Transport {
   vsApi = (window as unknown as { acquireVsCodeApi: () => VsApi }).acquireVsCodeApi();
+  document.addEventListener("securitypolicyviolation", (e) => diag("csp", `${e.violatedDirective} blocked ${e.blockedURI || "inline"}`));
+  window.addEventListener("error", (e) => diag("error", String(e.message || e.error)));
+  window.addEventListener("unhandledrejection", (e) => diag("rejection", String((e.reason as Error)?.message ?? e.reason)));
   const listeners: Listener[] = [];
   const waiting = new Map<number, { ok: (v: unknown) => void; err: (e: Error) => void }>();
   let next = 1;
@@ -173,7 +198,13 @@ function vscodeTransport(): Transport {
   };
 }
 
-export const transport: Transport = isDemo ? new DemoTransport(boot.demoUrl ?? params.get("demo-url") ?? "./demo/recording.json.gz", Number(params.get("speed") ?? 0) || undefined, params.has("loop")) : isVscode ? vscodeTransport() : isTauri ? tauriTransport() : bridgeTransport();
+/** The chat demo: `?demo=session`, or the demo in the compact (sidebar) layout. */
+export const sessionDemo = isDemo && (params.get("demo") === "session" || boot.demoSession === true || ((boot.mode === "compact" || params.get("mode") === "compact") && params.get("layout") !== "swarm"));
+
+export const transport: Transport = sessionDemo
+  ? new SessionDemoTransport(boot.demoSessionUrl ?? params.get("demo-url") ?? "./demo/session.json.gz", Number(params.get("speed") ?? 0) || 1)
+  : isDemo
+    ? new DemoTransport(boot.demoUrl ?? params.get("demo-url") ?? "./demo/recording.json.gz", Number(params.get("speed") ?? 0) || undefined, params.has("loop")) : isVscode ? vscodeTransport() : isTauri ? tauriTransport() : bridgeTransport();
 
 /** Ask the VS Code extension to do something and wait for its answer. */
 function ask<T>(action: string, payload: Record<string, unknown> = {}): Promise<T> {
@@ -211,6 +242,8 @@ export const host: Host = {
     return transport.call<{ id: string }>("start", args);
   },
   async apply(id) {
+    const sess = id ? sessionSwarms.get(id) : undefined;
+    if (sess) return (await transport.call<{ files: string[] }>("session.apply", { id: sess })).files;
     if (transport.kind === "vscode") return ask<string[]>("apply", { id });
     const r = await transport.call<{ applied: string[] }>("apply", { id });
     return r.applied;
@@ -223,8 +256,19 @@ export const host: Host = {
   },
   openDiff(id) {
     if (transport.kind !== "vscode") return false;
+    const sess = id ? sessionSwarms.get(id) : undefined;
+    if (sess) return host.openSessionDiff(sess, null);
     void ask("diff", { id });
     return true;
+  },
+  openSessionDiff(id, verified) {
+    if (transport.kind !== "vscode") return false;
+    void ask("sessionDiff", { id, verified: verified ?? null });
+    return true;
+  },
+  setSession(id, repo) {
+    defaults = { ...defaults, session: id ?? undefined };
+    if (transport.kind === "vscode") void ask("session", { id, repo }).catch(() => {});
   },
   openPanel(view) {
     if (transport.kind !== "vscode") return false;

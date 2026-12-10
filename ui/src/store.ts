@@ -3,7 +3,8 @@
 // keeps swarm state. Views ask for a redraw through `on()` and read `v.*`
 // counters to skip work when their slice has not changed.
 
-import { transport } from "./transport";
+import { sessionSwarms, transport } from "./transport";
+import { STATE_BY_CODE } from "./types";
 import type { AgentRow, AgentState, Batch, CheckBrief, EngineEvent, EnvInfo, FieldFrame, HistoryItem, KnowledgeView, Metrics, SnapshotReply, SwarmEvent, SwarmResult, ToolRequest } from "./types";
 
 export type EntryKind = "text" | "tool" | "check" | "state" | "sys" | "guard" | "bus" | "learn" | "merge" | "done" | "spawn" | "request";
@@ -73,6 +74,8 @@ export interface RunModel {
   status: string;
   budgetUsd: number | null;
   budgetTokens: number | null;
+  /** The chat session whose lead started this swarm. */
+  session?: string;
 }
 
 export interface MetricPoint {
@@ -174,6 +177,8 @@ class Store {
   rounds: { n: number; t: number }[] = [];
   merges: { t: number; ok: boolean; agents: string[]; detail: string }[] = [];
   selected: string | null = null;
+  /** The chat session shown on this page, if any. */
+  sessionId: string | null = null;
   engineLog: EngineEvent[] = [];
   lanesBusy = 0;
   v: Record<Topic, number> = { run: 0, agents: 0, stream: 0, metrics: 0, result: 0, knowledge: 0, tools: 0, engine: 0, select: 0 };
@@ -196,6 +201,45 @@ class Store {
       if (this.run && (this.running || waiting)) void this.refreshSnapshot();
     }, 2500);
     window.setInterval(() => void this.loadTools(), 15000);
+    // Swarms started from a chat have no field stream of their own: draw it from the model.
+    let calls = new Map<string, number>();
+    window.setInterval(() => {
+      if (!this.run?.session || !this.running || !this.agents.size) return;
+      const list = this.list();
+      const next = new Map<string, number>();
+      const activity = list
+        .map((a) => {
+          next.set(a.id, a.calls.length);
+          return String.fromCharCode(48 + Math.min(9, (a.calls.length - (calls.get(a.id) ?? a.calls.length)) * 4 + (a.state === "thinking" ? 2 : 0)));
+        })
+        .join("");
+      calls = next;
+      const states = list.map((a) => String.fromCharCode(48 + Math.max(0, STATE_BY_CODE.indexOf(a.state)))).join("");
+      const f: FieldFrame = { t: "field", swarm: this.run.id, ids: list.map((a) => a.id), states, activity };
+      for (const fn of this.fieldFns) fn(f);
+    }, 150);
+  }
+
+  /** A swarm event from a chat session (`session.swarm`): the same model as any swarm. */
+  sessionSwarm(session: string, e: SwarmEvent) {
+    if (e.type === "swarm_started") sessionSwarms.set(e.swarm, session);
+    this.onBatch({ t: "batch", events: [e], tokens: [], engine: [] });
+    if (e.type === "swarm_started" && this.run?.id === e.swarm) {
+      this.run.session = session;
+      this.patchText = null;
+    }
+    if (e.type === "swarm_done" && this.run?.id === e.swarm) {
+      const c = this.counts();
+      this.result = { id: e.swarm, status: e.status, winner: e.winner, branch: e.branch, patch: null, applied: false, verified: e.verified, agents: this.agents.size, verified_agents: c.verified, wall_ms: e.wall_ms, tokens: 0, cost_usd: 0, summary: e.summary, run_dir: "" };
+      this.bump("result");
+    }
+  }
+
+  /** The verified change a chat swarm merged into the session (arrives as session.diff). */
+  sessionSwarmDiff(swarm: string, diff: string) {
+    if (this.run?.id !== swarm) return;
+    this.patchText = `${this.patchText ?? ""}${diff.endsWith("\n") ? diff : `${diff}\n`}`;
+    this.bump("result");
   }
 
   // ---------- subscriptions ----------

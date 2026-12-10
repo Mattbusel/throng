@@ -77,6 +77,55 @@ pub fn cheapness(m: &ModelSpec) -> f64 {
     crate::llm::pricing::price_for(&m.provider, &m.model).map(|p| p.input + p.output).unwrap_or(1.0)
 }
 
+/// Input price in $/Mtok used to order the cost ladder. Local models are $0
+/// and sit at the bottom; models without a price sit above every priced one
+/// they could undercut only by name, so they are placed at 1.0.
+pub fn input_price(m: &ModelSpec) -> f64 {
+    if m.is_local() {
+        return 0.0;
+    }
+    crate::llm::pricing::price_for(&m.provider, &m.model).map(|p| p.input).unwrap_or(1.0)
+}
+
+/// Same for a provider config: an explicit user price wins, then local = $0.
+pub fn input_price_pc(pc: &crate::llm::ProviderConfig) -> f64 {
+    if let Some(p) = pc.price_in {
+        return p;
+    }
+    if matches!(pc.kind.as_str(), "ollama" | "lmstudio" | "vllm") {
+        return 0.0;
+    }
+    crate::llm::pricing::price_for(&pc.kind, &pc.model).map(|p| p.input).unwrap_or(1.0)
+}
+
+pub fn label_pc(pc: &crate::llm::ProviderConfig) -> String {
+    format!("{}/{}", pc.kind, pc.model)
+}
+
+/// Cheapest to strongest by input price (stable, so ties keep config order).
+pub fn ladder_pc(pool: &[crate::llm::ProviderConfig]) -> Vec<crate::llm::ProviderConfig> {
+    let mut v = pool.to_vec();
+    v.sort_by(|a, b| input_price_pc(a).partial_cmp(&input_price_pc(b)).unwrap_or(std::cmp::Ordering::Equal));
+    v
+}
+
+/// Which rung a worker on a `kind` task starts on: the cheapest rung with a
+/// recorded verified success for this repo and kind, else the bottom rung;
+/// then one rung up per failed verification, capped at the top.
+pub fn pick_rung(labels: &[String], kind: &str, k: &crate::knowledge::Knowledge, failures: usize) -> usize {
+    if labels.is_empty() {
+        return 0;
+    }
+    let start = labels.iter().position(|l| k.has_verified(kind, l)).unwrap_or(0);
+    (start + failures).min(labels.len() - 1)
+}
+
+/// The worker model for a task by the cost ladder (route = "auto").
+pub fn pick_pc(ladder: &[crate::llm::ProviderConfig], kind: &str, k: &crate::knowledge::Knowledge, failures: usize) -> Option<crate::llm::ProviderConfig> {
+    let labels: Vec<String> = ladder.iter().map(label_pc).collect();
+    ladder.get(pick_rung(&labels, kind, k, failures)).cloned()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Router {
     pub roles: BTreeMap<String, ModelSpec>,
@@ -152,6 +201,26 @@ impl Router {
             }
         }
         self.roles.get("worker").cloned().unwrap_or_else(|| self.lead())
+    }
+
+    /// route = "auto" unless the user pinned a worker model or set route = "fixed".
+    pub fn route_auto(cfg: &Config) -> bool {
+        match cfg.models.route.as_deref() {
+            Some("fixed") => false,
+            Some(_) => true,
+            None => cfg.models.worker.is_none(),
+        }
+    }
+
+    /// Worker model for one task on the cost ladder built from the pool.
+    pub fn worker_for_task(&self, kind: &str, k: &crate::knowledge::Knowledge, failures: usize) -> ModelSpec {
+        let mut pool = self.pool.clone();
+        pool.sort_by(|a, b| input_price(a).partial_cmp(&input_price(b)).unwrap_or(std::cmp::Ordering::Equal));
+        let labels: Vec<String> = pool.iter().map(|m| m.label()).collect();
+        match pool.get(pick_rung(&labels, kind, k, failures)) {
+            Some(m) => m.clone(),
+            None => self.lead(),
+        }
     }
 
     pub fn role(&self, role: &str, stats: &RouteStats) -> ModelSpec {

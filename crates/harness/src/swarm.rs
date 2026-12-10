@@ -6,14 +6,16 @@ use crate::events::{AgentState, CheckBrief, SwarmEvent};
 use crate::guard::{Guard, GuardPolicy};
 use crate::knowledge::{Attempt, Briefing, Knowledge};
 use crate::llm::sched::{Budget, BudgetState, LlmScheduler};
-use crate::llm::{build_provider, ProviderConfig};
+use crate::llm::ProviderConfig;
 use crate::repo;
 use anyhow::{anyhow, Result};
 use parking_lot::Mutex;
-use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::collections::{BTreeMap, HashSet};
 
+#[path = "solve.rs"]
+pub mod solve;
 #[path = "target.rs"]
 pub mod target;
 use std::path::PathBuf;
@@ -36,6 +38,9 @@ pub enum Pattern {
     Improve,
     /// Drive a failing test suite to passing, round after round.
     Target,
+    /// Issue resolution: reproduce, patch with several candidates, select by
+    /// running the candidate x test matrix through the engine.
+    Solve,
 }
 
 impl std::str::FromStr for Pattern {
@@ -48,7 +53,8 @@ impl std::str::FromStr for Pattern {
             "continuous" | "auto" | "autonomous" => Pattern::Continuous,
             "improve" | "better" | "make_better" => Pattern::Improve,
             "target" | "tests" | "make_pass" => Pattern::Target,
-            o => return Err(anyhow!("unknown pattern '{o}' (fanout, map, pipeline, continuous, improve, target)")),
+            "solve" | "resolve" | "issue" => Pattern::Solve,
+            o => return Err(anyhow!("unknown pattern '{o}' (fanout, map, pipeline, continuous, improve, target, solve)")),
         })
     }
 }
@@ -123,6 +129,29 @@ pub struct SwarmSpec {
     /// named in an item become its edit scope. Takes precedence over `items`.
     #[serde(default)]
     pub item_list: Vec<String>,
+    /// Per-role model overrides; a role without one runs on `provider`.
+    #[serde(default)]
+    pub planner: Option<ProviderConfig>,
+    #[serde(default)]
+    pub worker: Option<ProviderConfig>,
+    #[serde(default)]
+    pub reviewer: Option<ProviderConfig>,
+    #[serde(default)]
+    pub reflector: Option<ProviderConfig>,
+    /// Cost ladder (route = "auto"): candidate worker models. Workers start
+    /// on the cheapest rung with a verified success for this repo and task
+    /// kind, else the cheapest, and move up a rung per failed verification.
+    /// Empty = off (the worker/provider model is used as is).
+    #[serde(default)]
+    pub ladder: Vec<ProviderConfig>,
+    /// Send requests through the provider's batch API (50% price) where it has one.
+    #[serde(default)]
+    pub batch: bool,
+    /// Solve: reproduction agents (default 2) and patch candidates (default 4).
+    #[serde(default)]
+    pub solve_repro: Option<usize>,
+    #[serde(default)]
+    pub solve_patch: Option<usize>,
 }
 
 fn yes() -> bool {
@@ -155,8 +184,55 @@ impl SwarmSpec {
             round_secs: None,
             learn: true,
             item_list: vec![],
+            planner: None,
+            worker: None,
+            reviewer: None,
+            reflector: None,
+            ladder: vec![],
+            batch: false,
+            solve_repro: None,
+            solve_patch: None,
         }
     }
+
+    /// The provider/model a role runs on.
+    pub fn provider_for(&self, role: &Role) -> &ProviderConfig {
+        match role {
+            Role::Planner => self.planner.as_ref(),
+            Role::Worker => self.worker.as_ref(),
+            Role::Reviewer => self.reviewer.as_ref(),
+            Role::Reflector => self.reflector.as_ref(),
+        }
+        .unwrap_or(&self.provider)
+    }
+}
+
+/// Scheduler lane id: one per provider endpoint and model, so concurrency and
+/// rate limits are per model.
+pub fn lane_id(p: &ProviderConfig) -> String {
+    format!("{}:{}:{}", p.kind, p.base_url.clone().unwrap_or_default(), p.model)
+}
+
+fn ensure_lane(sched: &LlmScheduler, p: &ProviderConfig, batch: bool) -> Result<String> {
+    let lane = lane_id(p);
+    let batch = batch && crate::llm::batch::supports_batch(&p.kind);
+    let default_conc = match p.kind.as_str() {
+        "ollama" => 8,
+        "anthropic" => 8,
+        _ => 16,
+    };
+    let mut conc = p.concurrency.unwrap_or(default_conc);
+    if batch {
+        // Requests wait in a batch, not on the wire: allow many in flight.
+        conc = conc.max(64);
+    }
+    match sched.lane(&lane) {
+        Some(l) if l.concurrency == conc => {}
+        _ => {
+            sched.add_lane(&lane, crate::llm::batch::build_provider_batch(p, batch)?, conc, p.rpm);
+        }
+    }
+    Ok(lane)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -203,6 +279,15 @@ pub struct SwarmResult {
     pub wall_ms: u64,
     pub tokens: u64,
     pub cost_usd: f64,
+    /// Uncached prompt tokens, summed over agents.
+    #[serde(default)]
+    pub input_tokens: u64,
+    /// Prompt tokens served from the provider's cache, summed over agents.
+    #[serde(default)]
+    pub cache_read_tokens: u64,
+    /// cache_read_tokens / (input_tokens + cache_read_tokens).
+    #[serde(default)]
+    pub prefix_cache_hit_ratio: f64,
     pub summary: String,
     pub run_dir: String,
 }
@@ -226,6 +311,10 @@ pub struct Swarm {
     /// Tools agents asked the user to install (shared by all swarms).
     pub requests: Arc<crate::requests::ToolRequests>,
     briefs: Mutex<HashMap<String, Briefing>>,
+    /// Failed verifications per task, and the model each agent ran on (cost ladder).
+    rung_fails: Mutex<HashMap<String, usize>>,
+    used: Mutex<HashMap<String, ProviderConfig>>,
+    repo_maps: Mutex<HashMap<String, Arc<str>>>,
     cycle: std::sync::atomic::AtomicUsize,
     lane: String,
     /// Start from this project and workspace state instead of snapshotting
@@ -343,24 +432,15 @@ pub fn changed_between(a: &WorkspaceState, b: &WorkspaceState) -> Vec<String> {
 }
 
 impl Swarm {
-    pub async fn prepare(spec: SwarmSpec, engine: Engine, sched: Arc<LlmScheduler>) -> Result<Arc<Swarm>> {
+    pub async fn prepare(mut spec: SwarmSpec, engine: Engine, sched: Arc<LlmScheduler>) -> Result<Arc<Swarm>> {
         if !spec.repo.is_dir() {
             return Err(anyhow!("repo folder not found: {}", spec.repo.display()));
         }
         let id = format!("s{}", now_ms() % 100_000_000);
-        let provider = build_provider(&spec.provider)?;
-        let lane = format!("{}:{}", spec.provider.kind, spec.provider.base_url.clone().unwrap_or_default());
-        let default_conc = match spec.provider.kind.as_str() {
-            "ollama" => 8,
-            "anthropic" => 8,
-            _ => 16,
-        };
-        let conc = spec.provider.concurrency.unwrap_or(default_conc);
-        match sched.lane(&lane) {
-            Some(l) if l.concurrency == conc => {}
-            _ => {
-                sched.add_lane(&lane, provider, conc, spec.provider.rpm);
-            }
+        spec.ladder = crate::session::routing::ladder_pc(&spec.ladder);
+        let lane = ensure_lane(&sched, &spec.provider, spec.batch)?;
+        for p in [&spec.planner, &spec.worker, &spec.reviewer, &spec.reflector].into_iter().flatten().chain(spec.ladder.iter()) {
+            ensure_lane(&sched, p, spec.batch)?;
         }
         let run_dir = engine.config().data_dir.join("runs").join(&id);
         let engine_data_dir = engine.config().data_dir.clone();
@@ -368,14 +448,8 @@ impl Swarm {
         std::fs::create_dir_all(&run_dir)?;
         let (tx, _) = broadcast::channel(1 << 16);
         let guard = Arc::new(Guard::new(spec.guard.clone()));
-        let snapshot = Arc::new(Mutex::new(SwarmSnapshot {
-            id: id.clone(),
-            goal: spec.goal.clone(),
-            pattern: format!("{:?}", spec.pattern),
-            status: "starting".into(),
-            agents: vec![],
-            started_ms: now_ms(),
-        }));
+        let snapshot =
+            Arc::new(Mutex::new(SwarmSnapshot { id: id.clone(), goal: spec.goal.clone(), pattern: format!("{:?}", spec.pattern), status: "starting".into(), agents: vec![], started_ms: now_ms() }));
         let s = Arc::new(Swarm {
             id,
             budget: Arc::new(BudgetState::new(spec.budget.clone())),
@@ -392,6 +466,9 @@ impl Swarm {
             knowledge: Knowledge::open(&engine_data_dir, &repo_for_knowledge),
             requests: crate::requests::ToolRequests::open(&engine_data_dir),
             briefs: Mutex::new(HashMap::new()),
+            rung_fails: Mutex::new(HashMap::new()),
+            used: Mutex::new(HashMap::new()),
+            repo_maps: Mutex::new(HashMap::new()),
             cycle: std::sync::atomic::AtomicUsize::new(0),
             lane,
             start_from: Mutex::new(None),
@@ -406,7 +483,8 @@ impl Swarm {
         *self.start_from.lock() = Some((project, state));
     }
 
-    pub fn emit(&self, e: SwarmEvent) {
+    pub fn emit(&self, mut e: SwarmEvent) {
+        crate::redact::redact_event(&mut e);
         apply_to_snapshot(&mut self.snapshot.lock(), &e);
         let _ = self.tx.send(e);
     }
@@ -424,17 +502,37 @@ impl Swarm {
         self.emit(SwarmEvent::Log { level: "info".into(), text: text.into() });
     }
 
-    fn runtime(self: &Arc<Self>, project: Arc<throng_engine::Project>, cancel: Token) -> Runtime {
+    /// The model an agent runs on: the cost ladder for workers when it is on.
+    fn pc_for(&self, role: &Role, task: &str) -> ProviderConfig {
+        if *role == Role::Worker && !self.spec.ladder.is_empty() {
+            let kind = crate::knowledge::task_kind(&self.spec.goal);
+            let fails = self.rung_fails.lock().get(task).copied().unwrap_or(0);
+            if let Some(pc) = crate::session::routing::pick_pc(&self.spec.ladder, kind, &self.knowledge, fails) {
+                return pc;
+            }
+        }
+        self.spec.provider_for(role).clone()
+    }
+
+    fn runtime(self: &Arc<Self>, project: Arc<throng_engine::Project>, cancel: Token, _role: &Role, pc: &ProviderConfig) -> Runtime {
         let me = self.clone();
-        let native = self.spec.native_tools.unwrap_or(self.spec.provider.kind != "ollama");
+        let native = self.spec.native_tools.unwrap_or(pc.kind != "ollama");
         Runtime {
             sched: self.sched.clone(),
-            lane: self.lane.clone(),
-            model: self.spec.provider.model.clone(),
+            lane: lane_id(pc),
+            model: pc.model.clone(),
             native_tools: native,
-            num_ctx: self.spec.num_ctx.or(if self.spec.provider.kind == "ollama" { Some(16384) } else { None }),
+            num_ctx: self.spec.num_ctx.or(if pc.kind == "ollama" { Some(16384) } else { None }),
             // Target work writes whole modules; give local models room to.
-            max_tokens: if self.spec.provider.kind == "ollama" { if self.spec.pattern == Pattern::Target { 4096 } else { 2048 } } else { 16000 },
+            max_tokens: if pc.kind == "ollama" {
+                if self.spec.pattern == Pattern::Target {
+                    4096
+                } else {
+                    2048
+                }
+            } else {
+                16000
+            },
             budget: self.budget.clone(),
             engine: self.engine.clone(),
             project,
@@ -448,10 +546,17 @@ impl Swarm {
         }
     }
 
+    /// The repository map for workers, rendered once per (state, goal) and
+    /// reused by every agent of the swarm so their system prompts match.
+    fn shared_repo_map(&self, state: &WorkspaceState, goal: &str) -> Arc<str> {
+        let key = format!("{}\n{}", throng_engine::tree::hex(&state.id()), goal);
+        self.repo_maps.lock().entry(key).or_insert_with(|| Arc::from(crate::agent::repo_map_section(state, goal, crate::repomap::DEFAULT_PROMPT_TOKENS))).clone()
+    }
+
     fn spec_for(&self, idx: usize, role: Role, task: String, start: WorkspaceState, scope: Vec<String>, context: String) -> AgentSpec {
         let worker = role == Role::Worker;
         let n = self.spec.agents.max(1);
-        let temperature = if self.spec.provider.kind == "anthropic" {
+        let temperature = if self.spec.provider_for(&role).kind == "anthropic" {
             None
         } else if self.spec.pattern == Pattern::FanOut && n > 1 {
             Some(0.2 + 0.7 * (idx as f32) / ((n - 1) as f32))
@@ -474,19 +579,24 @@ impl Swarm {
             require_change: self.spec.pattern == Pattern::Improve && worker,
             target: None,
             writable: self.spec.writable.clone(),
+            notes: String::new(),
+            repo_map: None,
         }
         .briefed(self)
     }
 
     async fn run_one(self: &Arc<Self>, spec: AgentSpec, project: Arc<throng_engine::Project>, cancel: Token) -> AgentResult {
         self.emit(SwarmEvent::AgentSpawned { agent: spec.id.clone(), idx: spec.idx, role: spec.role.as_str().into(), task: spec.task.clone() });
-        let rt = self.runtime(project, cancel);
+        let pc = self.pc_for(&spec.role, &spec.task);
+        if spec.role == Role::Worker {
+            if !self.spec.ladder.is_empty() {
+                self.log(format!("{} runs on {}", spec.id, crate::session::routing::label_pc(&pc)));
+            }
+            self.used.lock().insert(spec.id.clone(), pc.clone());
+        }
+        let rt = self.runtime(project, cancel, &spec.role, &pc);
         let (start, task, role) = (spec.start.clone(), spec.task.clone(), spec.role.clone());
-        let r = if self.spec.provider.kind == "claude-code" {
-            crate::claude_code::run(spec, rt, &self.run_dir.join("work")).await
-        } else {
-            run_agent(spec, rt).await
-        };
+        let r = if pc.kind == "claude-code" { crate::claude_code::run(spec, rt, &self.run_dir.join("work")).await } else { run_agent(spec, rt).await };
         if self.spec.learn && role != Role::Planner && role != Role::Reflector {
             self.learn_from(&r, &start, &task);
         }
@@ -563,10 +673,19 @@ impl Swarm {
                 wall_ms: t0.elapsed().as_millis() as u64,
                 tokens: self.budget.tokens(),
                 cost_usd: self.budget.cost_usd(),
+                input_tokens: self.budget.prompt_usage().0,
+                cache_read_tokens: self.budget.prompt_usage().1,
+                prefix_cache_hit_ratio: crate::llm::prefix_cache_hit_ratio(self.budget.prompt_usage().0, self.budget.prompt_usage().1),
                 summary: String::new(),
                 run_dir: self.run_dir.display().to_string(),
             },
         };
+        self.emit(SwarmEvent::Metrics {
+            swarm: self.id.clone(),
+            input_tokens: result.input_tokens,
+            cache_read_tokens: result.cache_read_tokens,
+            prefix_cache_hit_ratio: result.prefix_cache_hit_ratio,
+        });
         self.emit(SwarmEvent::SwarmDone {
             swarm: self.id.clone(),
             status: result.status.clone(),
@@ -623,6 +742,7 @@ impl Swarm {
                 let (st, n, s) = self.target(&project, &base, &tree).await?;
                 (st, None, n, s)
             }
+            Pattern::Solve => self.solve(&project, &base, &tree).await?,
         };
         // Final verification of what we would hand back.
         // Started from a given state: unchanged means no change.
@@ -636,6 +756,14 @@ impl Swarm {
         let mut branch = None;
         let mut patch = None;
         let mut applied = false;
+        let mut summary = summary;
+        if let Some(w) = crate::redact::patch_warning(&repo::patch_text(&final_state)) {
+            self.log(w.clone());
+            summary = format!(
+                "{summary}
+{w}"
+            );
+        }
         if external.is_some() {
             if !unchanged {
                 *self.final_state.lock() = Some(final_state.clone());
@@ -663,7 +791,11 @@ impl Swarm {
             "stopped".to_string()
         } else if self.spec.pattern == Pattern::Target {
             // A target run rarely ends with every test passing; progress is the result.
-            if verified_agents > 0 { "progress".to_string() } else { "no progress".to_string() }
+            if verified_agents > 0 {
+                "progress".to_string()
+            } else {
+                "no progress".to_string()
+            }
         } else if let Some(v) = &verified {
             if v.ok {
                 "verified".to_string()
@@ -686,6 +818,9 @@ impl Swarm {
             wall_ms: t0.elapsed().as_millis() as u64,
             tokens: self.budget.tokens(),
             cost_usd: self.budget.cost_usd(),
+            input_tokens: self.budget.prompt_usage().0,
+            cache_read_tokens: self.budget.prompt_usage().1,
+            prefix_cache_hit_ratio: crate::llm::prefix_cache_hit_ratio(self.budget.prompt_usage().0, self.budget.prompt_usage().1),
             summary,
             run_dir: self.run_dir.display().to_string(),
         })
@@ -747,25 +882,13 @@ impl Swarm {
 
     fn explicit_items(&self, base: &WorkspaceState) -> Vec<(String, Vec<String>)> {
         let files: Vec<String> = base.files().into_iter().map(|f| f.0).collect();
-        self.spec
-            .item_list
-            .iter()
-            .filter(|i| !i.trim().is_empty())
-            .map(|it| (it.clone(), files.iter().filter(|f| it.contains(f.as_str())).cloned().collect()))
-            .collect()
+        self.spec.item_list.iter().filter(|i| !i.trim().is_empty()).map(|it| (it.clone(), files.iter().filter(|f| it.contains(f.as_str())).cloned().collect())).collect()
     }
 
     fn items_from_glob(&self, base: &WorkspaceState) -> Option<Vec<(String, Vec<String>)>> {
         let g = self.spec.items.as_ref()?;
         let m = globset::Glob::new(g).ok()?.compile_matcher();
-        Some(
-            base.files()
-                .into_iter()
-                .map(|f| f.0)
-                .filter(|p| m.is_match(p))
-                .map(|p| (format!("Apply the goal to {p}. Only edit {p}."), vec![p]))
-                .collect(),
-        )
+        Some(base.files().into_iter().map(|f| f.0).filter(|p| m.is_match(p)).map(|p| (format!("Apply the goal to {p}. Only edit {p}."), vec![p])).collect())
     }
 
     async fn plan(self: &Arc<Self>, project: &Arc<throng_engine::Project>, state: &WorkspaceState, tree: &str, history: &[String]) -> Result<Vec<(String, Vec<String>)>> {
@@ -883,6 +1006,23 @@ impl Swarm {
     }
 }
 
+/// Cost of an agent from its total token count (input and output are not
+/// split in the result: assume 4 input tokens per output token). At batch
+/// prices when the run is a batch run.
+pub fn blended_cost(pc: &ProviderConfig, tokens: u64, batch: bool) -> f64 {
+    let price = if batch { crate::llm::pricing::batch_price_for(&pc.kind, &pc.model) } else { None }.or_else(|| match (pc.price_in, pc.price_out) {
+        (Some(i), Some(o)) => Some(crate::llm::pricing::ModelPrice { input: i, output: o, cache_read: None, cache_write: None }),
+        _ => crate::llm::pricing::price_for(&pc.kind, &pc.model),
+    });
+    match price {
+        Some(p) => {
+            let t = tokens as f64;
+            (t * 0.8 * p.input + t * 0.2 * p.output) / 1_000_000.0
+        }
+        None => 0.0,
+    }
+}
+
 impl Swarm {
     /// Credit the lessons this agent saw, record its attempt, keep its lessons.
     fn learn_from(self: &Arc<Self>, r: &AgentResult, start: &WorkspaceState, task: &str) {
@@ -915,6 +1055,21 @@ impl Swarm {
         } else {
             r.error.clone().unwrap_or_else(|| format!("finished without a verified change: {}", r.summary.chars().take(200).collect::<String>()))
         };
+        if let Some(pc) = self.used.lock().remove(&r.id) {
+            if outcome == "failed" || outcome == "verified" {
+                let ok = outcome == "verified";
+                {
+                    let mut f = self.rung_fails.lock();
+                    if ok {
+                        f.remove(task);
+                    } else {
+                        *f.entry(task.to_string()).or_default() += 1;
+                    }
+                }
+                let cost = blended_cost(&pc, r.tokens, self.spec.batch);
+                self.knowledge.note_model(crate::knowledge::task_kind(&self.spec.goal), &crate::session::routing::label_pc(&pc), ok, r.tokens, cost);
+            }
+        }
         // A race loser that was stopped says nothing about the lessons it saw.
         if outcome != "stopped" {
             let credit = if outcome == "verified" || outcome == "failed" { briefing } else { Briefing::default() };
@@ -1082,13 +1237,16 @@ impl AgentSpec {
         if sw.spec.learn && (self.role == Role::Worker || self.role == Role::Reviewer) {
             let b = sw.knowledge.brief(&self.task, &self.scope);
             if !b.text.is_empty() {
-                self.context = format!("{}\n\n{}", self.context, b.text);
+                self.notes = b.text.clone();
             }
             let tools = sw.requests.brief();
             if !tools.is_empty() {
-                self.context = format!("{}\n\n{}", self.context, tools);
+                self.notes = if self.notes.is_empty() { tools } else { format!("{}\n\n{}", self.notes, tools) };
             }
             sw.briefs.lock().insert(self.id.clone(), b);
+        }
+        if self.role == Role::Worker {
+            self.repo_map = Some(sw.shared_repo_map(&self.start, &self.goal));
         }
         self
     }
@@ -1134,7 +1292,14 @@ pub fn failure_gist(out: &str) -> String {
     let mut picked: Vec<String> = Vec::new();
     for (i, l) in lines.iter().enumerate() {
         let t = l.trim();
-        let is_err = (t.starts_with("error[") || (t.starts_with("error:") && !t.starts_with("error: could not compile") && !t.starts_with("error: test failed"))) || t.contains("panicked at") || t.starts_with("assertion") || t.starts_with("left:") || t.starts_with("right:") || t.starts_with("E   ") || t.starts_with("FAILED ") || t.starts_with("AssertionError");
+        let is_err = (t.starts_with("error[") || (t.starts_with("error:") && !t.starts_with("error: could not compile") && !t.starts_with("error: test failed")))
+            || t.contains("panicked at")
+            || t.starts_with("assertion")
+            || t.starts_with("left:")
+            || t.starts_with("right:")
+            || t.starts_with("E   ")
+            || t.starts_with("FAILED ")
+            || t.starts_with("AssertionError");
         if is_err {
             let mut s = t.to_string();
             if let Some(loc) = lines.get(i + 1).map(|n| n.trim()).filter(|n| n.starts_with("-->")) {
@@ -1171,7 +1336,9 @@ pub fn improvement_signals(state: &WorkspaceState) -> Vec<Signal> {
     let code_ext = ["rs", "py", "js", "ts", "tsx", "go", "java", "kt", "cs", "rb", "cpp", "c", "h"];
     let src: Vec<&String> = files
         .iter()
-        .filter(|p| code_ext.iter().any(|e| p.ends_with(&format!(".{e}"))) && !is_test(p) && !p.contains("target/") && !p.contains("node_modules/") && !p.starts_with("examples/") && !p.starts_with("benches/"))
+        .filter(|p| {
+            code_ext.iter().any(|e| p.ends_with(&format!(".{e}"))) && !is_test(p) && !p.contains("target/") && !p.contains("node_modules/") && !p.starts_with("examples/") && !p.starts_with("benches/")
+        })
         .collect();
     let mut test_corpus = String::new();
     for p in files.iter().filter(|p| is_test(p)) {
@@ -1224,19 +1391,47 @@ pub fn improvement_signals(state: &WorkspaceState) -> Vec<Signal> {
 
 /// Pull a JSON array of strings out of free text.
 pub fn parse_items(text: &str) -> Option<Vec<String>> {
-    let start = text.find('[')?;
-    let end = text.rfind(']')?;
-    if end <= start {
-        return None;
-    }
-    let slice = &text[start..=end];
-    let v: serde_json::Value = serde_json::from_str(slice).or_else(|_| serde_json::from_str(&crate::agent::repair_json(slice))).ok()?;
-    let arr = v.as_array()?;
+    let v: serde_json::Value = {
+        let t = text.trim();
+        let direct = serde_json::from_str::<serde_json::Value>(t).ok().filter(|v| v.is_array() || v.is_object());
+        match direct {
+            Some(v) => v,
+            None => {
+                let start = text.find('[')?;
+                let end = text.rfind(']')?;
+                if end <= start {
+                    return None;
+                }
+                let slice = &text[start..=end];
+                serde_json::from_str(slice).or_else(|_| serde_json::from_str(&crate::agent::repair_json(slice))).ok()?
+            }
+        }
+    };
+    let arr: Vec<serde_json::Value> = match v {
+        serde_json::Value::Array(a) => a,
+        serde_json::Value::Object(o) => match o.get("items").or(o.get("tasks")) {
+            Some(serde_json::Value::Array(a)) => a.clone(),
+            _ => return None,
+        },
+        _ => return None,
+    };
     Some(
         arr.iter()
             .filter_map(|x| match x {
                 serde_json::Value::String(s) => Some(s.clone()),
-                serde_json::Value::Object(o) => o.get("task").or(o.get("item")).or(o.get("description")).and_then(|t| t.as_str()).map(String::from),
+                serde_json::Value::Object(o) => {
+                    let task = o.get("task").or(o.get("title")).or(o.get("item")).or(o.get("description")).and_then(|t| t.as_str())?.to_string();
+                    let files: Vec<String> = match o.get("files").or(o.get("scope")) {
+                        Some(serde_json::Value::Array(a)) => a.iter().filter_map(|f| f.as_str().map(String::from)).collect(),
+                        Some(serde_json::Value::String(s)) if !s.trim().is_empty() => vec![s.clone()],
+                        _ => vec![],
+                    };
+                    if files.is_empty() || task.trim().is_empty() {
+                        Some(task)
+                    } else {
+                        Some(format!("{} [files: {}]", task, files.join(", ")))
+                    }
+                }
                 _ => None,
             })
             .filter(|s| !s.trim().is_empty())

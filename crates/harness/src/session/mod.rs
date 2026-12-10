@@ -127,6 +127,9 @@ pub struct TurnOutcome {
     /// Did the engine check pass on the final state? None when nothing changed.
     pub verified: Option<bool>,
     pub check: Option<CheckBrief>,
+    /// How the verdict was reached: "verified (N pre-existing failures unchanged)",
+    /// or the newly failing tests when not verified.
+    pub verify_note: Option<String>,
     /// Why the turn stopped early: interrupted, budget, max steps, error.
     pub stopped: Option<String>,
     pub steps: usize,
@@ -244,6 +247,7 @@ struct Inner {
     store: Store,
     guard: Arc<Guard>,
     bus: Arc<crate::bus::Bus>,
+    mcp: crate::mcp_client::McpHub,
     requests: Arc<crate::requests::ToolRequests>,
     knowledge: Arc<crate::knowledge::Knowledge>,
     stats: Mutex<RouteStats>,
@@ -472,6 +476,7 @@ impl Session {
             store,
             guard: Arc::new(Guard::new(policy)),
             bus: Arc::new(crate::bus::Bus::default()),
+            mcp: crate::mcp_client::McpHub::load(&repo),
             requests: crate::requests::ToolRequests::open(&opts.data_dir),
             knowledge: crate::knowledge::Knowledge::open(&opts.data_dir, &repo),
             stats: Mutex::new(RouteStats::open(&opts.data_dir, &repo)),
@@ -483,6 +488,13 @@ impl Session {
             cfg,
         };
         let s = Session { inner: Arc::new(inner) };
+        if !s.strict_verify() {
+            // Grade the untouched workspace in the background; the engine caches it.
+            let me = s.clone();
+            tokio::spawn(async move {
+                let _ = me.baseline(Priority::Speculative).await;
+            });
+        }
         if !resumed {
             let st = s.inner.st.lock();
             s.inner.store.append(&Entry::Meta { id: id.clone(), repo: store::canonical(&repo), created_ms: now_ms(), model: st.router.lead().label(), mode: st.mode.as_str().into() });
@@ -497,6 +509,16 @@ impl Session {
         };
         s.emit(SessionEvent::Started { session: id, repo: repo.display().to_string(), model, mode, resumed, messages: n });
         Ok(s)
+    }
+
+    /// MCP servers configured for this session and their state.
+    pub fn mcp_servers(&self) -> Vec<crate::mcp_client::ServerInfo> {
+        self.inner.mcp.list()
+    }
+
+    /// Stop all started MCP servers.
+    pub async fn close_mcp(&self) {
+        self.inner.mcp.shutdown().await;
     }
 
     pub fn id(&self) -> &str {
@@ -788,7 +810,8 @@ impl Session {
             (st.project.clone(), st.ws.clone())
         };
         // Capture what the edits were made against before the snapshot dir changes.
-        let carried: Vec<(String, Option<Vec<u8>>, Option<Vec<u8>>)> = old_ws.changed().into_iter().map(|p| (p.clone(), old_ws.base.files.get(&p).and_then(|_| old_ws.base.read(&p).ok()), old_ws.read(&p).ok())).collect();
+        let carried: Vec<(String, Option<Vec<u8>>, Option<Vec<u8>>)> =
+            old_ws.changed().into_iter().map(|p| (p.clone(), old_ws.base.files.get(&p).and_then(|_| old_ws.base.read(&p).ok()), old_ws.read(&p).ok())).collect();
         let name = self.inner.repo.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "repo".into());
         let base_dir = crate::repo::snapshot(&self.inner.repo, &self.inner.engine.instance_dir())?;
         let project = self.inner.engine.open_project(&base_dir, &name)?;
@@ -1083,6 +1106,7 @@ impl Session {
         let mut nudges = 0;
         let mut steps = 0;
         let mut last_check: Option<CheckBrief> = None;
+        let mut verify_note: Option<String> = None;
         loop {
             if cancel.is_cancelled() {
                 out.stopped = Some("interrupted".into());
@@ -1103,7 +1127,8 @@ impl Session {
             self.maybe_compact(&lead, cancel).await;
             let mode = self.mode();
             let native = self.native_for(&lead);
-            let specs = tools::lead_specs(mode);
+            let mcp_specs = self.inner.mcp.specs().await;
+            let specs = tools::lead_specs_with(mode, mcp_specs);
             let system = {
                 let st = self.inner.st.lock();
                 let knowledge = self.knowledge_brief(text);
@@ -1158,7 +1183,11 @@ impl Session {
             if calls.is_empty() {
                 if nudges < 2 && looks_unfinished(&resp.text) && mode != Mode::Plan || (nudges < 2 && shown.is_empty()) {
                     nudges += 1;
-                    let hint = if native { "Continue: call the tool you need now, or give your final answer." } else { "Continue: write the <tool name=\"...\">{...}</tool> block for the tool you need now, or give your final answer." };
+                    let hint = if native {
+                        "Continue: call the tool you need now, or give your final answer."
+                    } else {
+                        "Continue: write the <tool name=\"...\">{...}</tool> block for the tool you need now, or give your final answer."
+                    };
                     self.push_msg(Message::user(format!("[throng] {hint}")));
                     continue;
                 }
@@ -1170,22 +1199,55 @@ impl Session {
                     };
                     match self.inner.engine.check(&project, &ws, project.default_profile(), "session", Priority::Blocking, false).await {
                         Ok(r) => {
-                            let b = CheckBrief::from(&r, "session");
+                            let mut b = CheckBrief::from(&r, "session");
+                            let (mut good, note, mut detail) = self.judge(&r).await;
+                            if good {
+                                b.ok = true;
+                            }
+                            // Optional mutation gate: the tests must catch bugs in the changed lines.
+                            let mut mutation_fail = false;
+                            if let (true, true, Some(gate)) = (good, r.ok, self.inner.cfg.mutation_gate()) {
+                                if let Ok(mr) = throng_engine::mutate::run(&self.inner.engine, &project, &ws, throng_engine::mutate::DEFAULT_MAX_MUTANTS, "session").await {
+                                    if mr.killed + mr.survived > 0 {
+                                        b.summary = format!("{} - {}", b.summary, mr.headline());
+                                        if !mr.passes(gate) {
+                                            good = false;
+                                            b.ok = false;
+                                            mutation_fail = true;
+                                            detail = format!("{} is below mutation_gate {gate}; the tests do not catch these changes:\n{}", mr.headline(), mr.survivors_text(3));
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(n) = &note {
+                                b.summary = format!("{} - {n}", b.summary);
+                            }
+                            if !detail.is_empty() {
+                                b.summary = format!("{} - not verified, {detail}", b.summary);
+                            }
+                            verify_note = if detail.is_empty() { note } else { Some(detail.clone()) };
                             self.emit(SessionEvent::Check { check: b.clone(), source: "final".into() });
-                            self.inner.stats.lock().note(&lead, r.ok);
+                            self.inner.stats.lock().note(&lead, good);
                             last_check = Some(b.clone());
-                            if !r.ok && fixes_left > 0 && !cancel.is_cancelled() && self.over_budget().is_none() {
+                            if !good && fixes_left > 0 && !cancel.is_cancelled() && self.over_budget().is_none() {
                                 fixes_left -= 1;
                                 self.note_lead_check(false);
                                 let mut fb = format!("[throng] The verification engine ran `{}` on your changes and it FAILED: {}\n", r.profile, status_of(&r));
                                 for u in b.units.iter().filter(|u| !u.ok).take(3) {
                                     fb.push_str(&format!("--- {} (exit {}) failing: {}\n{}\n", u.unit, u.exit_code, u.failing.join(", "), compact::head_tail(&u.output_tail, 3000)));
                                 }
-                                fb.push_str("Fix the code (not the tests, unless a test is wrong) and run check. If you cannot make it pass, say so plainly.");
+                                if mutation_fail {
+                                    fb = format!("[throng] The tests pass but do not catch mutations of your changed lines: {detail}\nAdd or strengthen tests so these mutants fail, then run check.");
+                                } else {
+                                    if !detail.is_empty() {
+                                        fb.push_str(&format!("Compared with the untouched repo: {detail}.\n"));
+                                    }
+                                    fb.push_str("Fix the code (not the tests, unless a test is wrong) and run check. If you cannot make it pass, say so plainly.");
+                                }
                                 self.push_msg(Message::user(fb));
                                 continue;
                             }
-                            self.note_lead_check(r.ok);
+                            self.note_lead_check(good);
                         }
                         Err(e) => self.notice("warn", format!("final check could not run: {e:#}")),
                     }
@@ -1205,10 +1267,19 @@ impl Session {
                 let label = tools::label(&c.name, &c.args);
                 self.emit(SessionEvent::Tool { phase: "start".into(), call_id: c.id.clone(), name: c.name.clone(), label: label.clone(), ok: None, output: String::new(), ms: 0 });
                 let (ok, content) = self.call_tool(c, mode, cancel).await;
+                let content = crate::redact::redact(&content).into_owned();
                 if c.name == "check" {
                     self.note_lead_check(ok);
                 }
-                self.emit(SessionEvent::Tool { phase: "end".into(), call_id: c.id.clone(), name: c.name.clone(), label, ok: Some(ok), output: clip(&content, 2000), ms: t0.elapsed().as_millis() as u64 });
+                self.emit(SessionEvent::Tool {
+                    phase: "end".into(),
+                    call_id: c.id.clone(),
+                    name: c.name.clone(),
+                    label,
+                    ok: Some(ok),
+                    output: clip(&content, 2000),
+                    ms: t0.elapsed().as_millis() as u64,
+                });
                 results.push((c.id.clone(), c.name.clone(), content));
             }
             for (cid, name, content) in results {
@@ -1226,6 +1297,7 @@ impl Session {
         out.changed = crate::swarm::changed_between(&ws0, &ws);
         out.pending = ws.changed();
         out.check = last_check.clone();
+        out.verify_note = verify_note;
         out.verified = if out.pending.is_empty() && out.changed.is_empty() { None } else { last_check.as_ref().map(|c| c.ok).or(Some(false)) };
         // A stopped turn's last check may be stale.
         if let (Some(c), false) = (&last_check, ws.overlay.is_empty()) {
@@ -1243,6 +1315,51 @@ impl Session {
         self.persist_pending();
         out.cost_usd = self.inner.st.lock().ledger.usd() - cost0;
         Ok(out)
+    }
+
+    fn strict_verify(&self) -> bool {
+        self.inner.cfg.session.strict_verify.unwrap_or(false)
+    }
+
+    /// Grade of the untouched workspace the session's edits apply to: the
+    /// current base, which moves when the repo changes on disk (refresh_base).
+    /// A baseline pinned to the base at session start would judge edits
+    /// against code that is no longer there. Results are content addressed,
+    /// so asking again is a cache hit. None: the check could not run.
+    async fn baseline(&self, priority: Priority) -> Option<crate::agent::Grade> {
+        let project = self.inner.st.lock().project.clone();
+        let ws = WorkspaceState::new(project.base.clone());
+        match self.inner.engine.check(&project, &ws, project.default_profile(), "baseline", priority, false).await {
+            Ok(r) => Some(crate::agent::Grade::of(&r)),
+            Err(_) => None,
+        }
+    }
+
+    /// Is this check result good enough to hand back? Judged against the
+    /// baseline unless `strict_verify` is set. Returns (verified, note, newly-failing detail).
+    async fn judge(&self, r: &throng_engine::CheckResult) -> (bool, Option<String>, String) {
+        if r.ok {
+            return (true, None, String::new());
+        }
+        if self.strict_verify() {
+            return (false, None, String::new());
+        }
+        // A unit that failed without running any tests (build error, lint) is a real failure.
+        if r.units.iter().any(|u| !u.ok && u.counts.is_none()) {
+            return (false, None, String::new());
+        }
+        let after = crate::agent::Grade::of(r);
+        let Some(base) = self.baseline(Priority::Blocking).await else { return (false, None, String::new()) };
+        if !base.ran {
+            return (false, None, String::new());
+        }
+        let (ok, detail) = base.held_by(&after);
+        if ok {
+            let n = after.failing.len();
+            (true, Some(format!("verified ({n} pre-existing failure{} unchanged)", if n == 1 { "" } else { "s" })), String::new())
+        } else {
+            (false, None, detail)
+        }
     }
 
     fn note_lead_check(&self, ok: bool) {
@@ -1333,6 +1450,15 @@ impl Session {
                 let q = s("query");
                 let g = s("glob");
                 (true, context::find_code(&self.workspace(), &q, if g.is_empty() { None } else { Some(&g) }, 8))
+            }
+            name if crate::mcp_client::is_mcp_tool(name) => {
+                if mode == Mode::Plan {
+                    return (false, "Plan mode is read-only: MCP tools are not available. Describe the step in the plan instead.".into());
+                }
+                if mode == Mode::Ask && !self.permit("mcp", &format!("{} {}", name, clip(&a.to_string(), 300)), name, cancel).await {
+                    return (false, format!("The user declined to call {name}. Do not retry it; do the task another way or ask the user why."));
+                }
+                self.inner.mcp.call(name, a.clone()).await
             }
             "todo" => self.tool_todo(a),
             "ask_user" => self.tool_ask(a, cancel).await,
@@ -1451,7 +1577,10 @@ impl Session {
                     return (false, "message is required".into());
                 }
                 if !pending.is_empty() {
-                    return (false, format!("The session has unapplied edits ({}). They must be applied before a commit: the user applies them (ask mode) or they apply when verified.", pending.join(", ")));
+                    return (
+                        false,
+                        format!("The session has unapplied edits ({}). They must be applied before a commit: the user applies them (ask mode) or they apply when verified.", pending.join(", ")),
+                    );
                 }
                 if mode == Mode::Ask && !self.permit("git commit", &msg, "git commit", cancel).await {
                     return (false, "The user declined the commit.".into());
@@ -1529,8 +1658,8 @@ impl Session {
             return Ok((false, "goal is required".into()));
         }
         let pattern: Pattern = if pattern.trim().is_empty() { Pattern::FanOut } else { pattern.parse()? };
-        if !matches!(pattern, Pattern::FanOut | Pattern::Map | Pattern::Target | Pattern::Pipeline) {
-            return Ok((false, "pattern must be fanout, map or target".into()));
+        if !matches!(pattern, Pattern::FanOut | Pattern::Map | Pattern::Target | Pattern::Pipeline | Pattern::Solve) {
+            return Ok((false, "pattern must be fanout, map, target or solve".into()));
         }
         let items: Vec<String> = items.and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
         let default_agents = self.inner.cfg.session.swarm_agents.unwrap_or(3);
@@ -1539,6 +1668,13 @@ impl Session {
         let pc = self.inner.cfg.provider_config(&worker);
         let mut spec = SwarmSpec::new(self.inner.repo.clone(), goal, pattern, n, pc);
         spec.item_list = items;
+        // Planner/reviewer models configured differently from the worker get their own lane.
+        for (role, slot) in [("planner", &mut spec.planner), ("reviewer", &mut spec.reviewer)] {
+            let m = self.model(role);
+            if m != worker {
+                *slot = Some(self.inner.cfg.provider_config(&m));
+            }
+        }
         spec.stream_tokens = false;
         spec.max_steps = self.inner.cfg.session.worker_steps.unwrap_or(30);
         spec.guard = GuardPolicy { allow_network: self.inner.cfg.session.allow_network.unwrap_or(false), ..GuardPolicy::default() };

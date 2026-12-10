@@ -22,8 +22,8 @@ path = "src/main.rs"
 tauri-build = { version = "2", features = [], optional = true }
 
 [dependencies]
-throng-engine = { path = "../engine", version = "0.1.0" }
-throng-harness = { path = "../harness", version = "0.1.0" }
+throng-engine = { path = "../engine", version = "0.3.0" }
+throng-harness = { path = "../harness", version = "0.3.0" }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -42,6 +42,8 @@ tempfile.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rustyline = { version = "18", default-features = false, features = ["with-file-history", "custom-bindings"] }
 crossterm = "0.28"
+toml = "0.8"
+base64 = "0.22"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_System_Console", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_Foundation"] }

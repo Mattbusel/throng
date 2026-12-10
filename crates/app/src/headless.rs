@@ -80,7 +80,16 @@ pub async fn run(data_dir: Option<PathBuf>, a: PrintArgs) -> anyhow::Result<i32>
             } else {
                 // Progress on stderr, so stdout carries only the answer.
                 let line = match &e {
-                    SessionEvent::Tool { phase, name, label, ok, .. } if phase == "end" => Some(format!("{} {label}", if *ok == Some(true) { "ok  " } else if name == "check" { "fail" } else { "err " })),
+                    SessionEvent::Tool { phase, name, label, ok, .. } if phase == "end" => Some(format!(
+                        "{} {label}",
+                        if *ok == Some(true) {
+                            "ok  "
+                        } else if name == "check" {
+                            "fail"
+                        } else {
+                            "err "
+                        }
+                    )),
                     SessionEvent::Check { check, source } if source == "final" => Some(format!("check {}: {}", if check.ok { "pass" } else { "FAIL" }, check.summary)),
                     SessionEvent::Swarm { event: throng_harness::events::SwarmEvent::SwarmDone { status, .. }, swarm } => Some(format!("swarm {swarm}: {status}")),
                     SessionEvent::Applied { files } => Some(format!("applied {}", files.join(", "))),
@@ -106,12 +115,19 @@ pub async fn run(data_dir: Option<PathBuf>, a: PrintArgs) -> anyhow::Result<i32>
             } else {
                 println!("{}", outcome.text.trim());
                 let verdict = match outcome.verified {
-                    Some(true) => "verified".to_string(),
-                    Some(false) => "NOT verified".to_string(),
+                    Some(true) => outcome.verify_note.clone().filter(|n| n.starts_with("verified")).unwrap_or_else(|| "verified".to_string()),
+                    Some(false) => match &outcome.verify_note {
+                        Some(n) => format!("NOT verified ({n})"),
+                        None => "NOT verified".to_string(),
+                    },
                     None => "no changes".to_string(),
                 };
                 let applied = if outcome.applied.is_empty() { String::new() } else { format!(" · applied {}", outcome.applied.join(", ")) };
-                let pending = if outcome.pending.is_empty() { String::new() } else { format!(" · {} file(s) not applied (session {}; throng --resume {} to continue)", outcome.pending.len(), session.id(), session.id()) };
+                let pending = if outcome.pending.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · {} file(s) not applied (session {}; throng --resume {} to continue)", outcome.pending.len(), session.id(), session.id())
+                };
                 eprintln!("throng: {verdict}{applied}{pending} · ${:.4}{}", outcome.cost_usd, outcome.stopped.as_ref().map(|s| format!(" · stopped: {s}")).unwrap_or_default());
             }
             Ok(code)

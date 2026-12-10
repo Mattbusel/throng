@@ -13,9 +13,10 @@
 //! On Unix a job is a set of process groups instead; see `proc_unix.rs`.
 
 #[cfg(windows)]
-use anyhow::{anyhow, Result};
+use anyhow::anyhow;
+// run_in_job (the spawn-retry wrapper) is shared by both platforms.
+use anyhow::Result;
 use std::path::Path;
-#[cfg(windows)]
 use std::sync::Arc;
 use std::time::Duration;
 #[cfg(windows)]
@@ -76,6 +77,7 @@ impl Clip {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct Spawn<'a> {
     pub program: &'a str,
     pub args: &'a [String],
@@ -90,7 +92,7 @@ pub struct Spawn<'a> {
 /// nothing a test or command opens (browser tabs, dialogs, windows) reaches
 /// the user's screen.
 #[cfg(windows)]
-pub async fn run_in_job(job: &Arc<JobObject>, spec: Spawn<'_>, cancel: &tokio_util_cancel::Token) -> Result<Captured> {
+async fn run_in_job_once(job: &Arc<JobObject>, spec: Spawn<'_>, cancel: &tokio_util_cancel::Token) -> Result<Captured> {
     let start = Instant::now();
     let mut child = crate::hidden::spawn_suspended(spec.program, spec.args, spec.cwd, spec.env)?;
     let output = child.output.take().expect("pipe");
@@ -165,9 +167,7 @@ pub mod tokio_util_cancel {
 mod imp {
     use super::*;
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
-    };
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32};
     use windows_sys::Win32::System::JobObjects::*;
     use windows_sys::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
 
@@ -239,12 +239,7 @@ mod imp {
                 return Ok(());
             }
             unsafe {
-                SetInformationJobObject(
-                    self.handle,
-                    JobObjectBasicUIRestrictions,
-                    &ui as *const _ as *const core::ffi::c_void,
-                    std::mem::size_of::<JOBOBJECT_BASIC_UI_RESTRICTIONS>() as u32,
-                );
+                SetInformationJobObject(self.handle, JobObjectBasicUIRestrictions, &ui as *const _ as *const core::ffi::c_void, std::mem::size_of::<JOBOBJECT_BASIC_UI_RESTRICTIONS>() as u32);
             }
             Ok(())
         }
@@ -363,9 +358,40 @@ mod imp {
 #[path = "proc_unix.rs"]
 mod imp;
 #[cfg(unix)]
-pub use imp::run_in_job;
+use imp::run_in_job as run_in_job_once;
 
 pub use imp::JobObject;
+
+/// Run a process tree inside `job`, capturing merged stdout+stderr.
+///
+/// A spawn that fails because the executable is momentarily locked (a linker
+/// still closing it, an antivirus scan of a fresh binary: Windows "being used
+/// by another process", os error 32; Unix ETXTBSY "Text file busy") is retried
+/// with backoff instead of being reported as the code's failure.
+pub async fn run_in_job(job: &Arc<JobObject>, spec: Spawn<'_>, cancel: &tokio_util_cancel::Token) -> Result<Captured> {
+    let mut attempt = 0u32;
+    loop {
+        match run_in_job_once(job, spec, cancel).await {
+            Err(e) if attempt < 6 && is_transient_spawn_error(&format!("{e:#}")) && !cancel.is_cancelled() => {
+                attempt += 1;
+                tokio::time::sleep(Duration::from_millis(50u64 << attempt)).await;
+            }
+            r => return r,
+        }
+    }
+}
+
+/// True for spawn errors caused by a file lock rather than the program.
+pub fn is_transient_spawn_error(msg: &str) -> bool {
+    let m = msg.to_ascii_lowercase();
+    m.starts_with("spawn ")
+        && (m.contains("os error 32")
+            || m.contains("being used by another process")
+            || m.contains("os error 26")
+            || m.contains("text file busy")
+            || m.contains("os error 5)")
+            || m.contains("access is denied"))
+}
 
 pub fn mask_of(lanes: &[usize]) -> usize {
     lanes.iter().fold(0usize, |m, &i| if i < usize::BITS as usize { m | (1usize << i) } else { m })
@@ -390,16 +416,11 @@ mod tests {
     #[tokio::test]
     async fn runs_captures_and_accounts() {
         let job = Arc::new(JobObject::new(mask_of(&[0]), true).unwrap());
-        let (prog, args): (&str, Vec<String>) = if cfg!(windows) {
-            ("cmd", vec!["/C".into(), "echo hello && echo oops 1>&2 && exit 3".into()])
-        } else {
-            ("sh", vec!["-c".into(), "echo hello; echo oops 1>&2; exit 3".into()])
-        };
+        let (prog, args): (&str, Vec<String>) =
+            if cfg!(windows) { ("cmd", vec!["/C".into(), "echo hello && echo oops 1>&2 && exit 3".into()]) } else { ("sh", vec!["-c".into(), "echo hello; echo oops 1>&2; exit 3".into()]) };
         let dir = std::env::temp_dir();
         let tok = tokio_util_cancel::Token::default();
-        let c = run_in_job(&job, Spawn { program: prog, args: &args, cwd: &dir, env: &[], timeout: Duration::from_secs(30) }, &tok)
-            .await
-            .unwrap();
+        let c = run_in_job(&job, Spawn { program: prog, args: &args, cwd: &dir, env: &[], timeout: Duration::from_secs(30) }, &tok).await.unwrap();
         assert_eq!(c.exit_code, 3);
         assert!(c.output.contains("hello"));
         assert!(c.output.contains("oops"));
@@ -409,11 +430,7 @@ mod tests {
     #[tokio::test]
     async fn cancel_kills_tree() {
         let job = Arc::new(JobObject::new(0, true).unwrap());
-        let (prog, args): (&str, Vec<String>) = if cfg!(windows) {
-            ("cmd", vec!["/C".into(), "ping -n 30 127.0.0.1 >NUL".into()])
-        } else {
-            ("sh", vec!["-c".into(), "sleep 30".into()])
-        };
+        let (prog, args): (&str, Vec<String>) = if cfg!(windows) { ("cmd", vec!["/C".into(), "ping -n 30 127.0.0.1 >NUL".into()]) } else { ("sh", vec!["-c".into(), "sleep 30".into()]) };
         let dir = std::env::temp_dir();
         let tok = tokio_util_cancel::Token::default();
         let t2 = tok.clone();
@@ -421,9 +438,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(300)).await;
             t2.cancel();
         });
-        let c = run_in_job(&job, Spawn { program: prog, args: &args, cwd: &dir, env: &[], timeout: Duration::from_secs(60) }, &tok)
-            .await
-            .unwrap();
+        let c = run_in_job(&job, Spawn { program: prog, args: &args, cwd: &dir, env: &[], timeout: Duration::from_secs(60) }, &tok).await.unwrap();
         assert!(c.killed);
         assert!(c.wall < Duration::from_secs(10));
     }

@@ -13,7 +13,9 @@ pub mod detect;
 #[cfg(windows)]
 pub mod hidden;
 pub mod lanes;
+pub mod mutate;
 pub mod proc;
+pub mod remote_cache;
 pub mod rust;
 pub mod slots;
 pub mod tree;
@@ -59,6 +61,9 @@ pub struct EngineConfig {
     pub pin_lanes: bool,
     /// Persist results on disk.
     pub persist_cache: bool,
+    /// Shared remote cache level (None = local only). `default_in` reads the
+    /// environment and user config; projects may add `[cache]` in .throng/config.toml.
+    pub remote_cache: Option<remote_cache::RemoteConfig>,
 }
 
 impl EngineConfig {
@@ -73,6 +78,7 @@ impl EngineConfig {
             offline: true,
             pin_lanes: true,
             persist_cache: true,
+            remote_cache: remote_cache::RemoteConfig::resolve(None),
         }
     }
 }
@@ -123,6 +129,8 @@ pub enum Outcome {
     Partial,
     /// Everything ran now.
     Ran,
+    /// Every missing unit came from the shared remote cache; nothing ran.
+    RemoteHit,
 }
 
 /// A verified check result. `units` hold the real exit codes and output.
@@ -184,6 +192,10 @@ pub struct Profile {
 
 #[derive(Default, Debug, Serialize, Clone)]
 pub struct EngineStats {
+    /// Units served by the remote cache.
+    pub remote_hits: u64,
+    /// Checks answered entirely by the remote cache (builds not run).
+    pub builds_saved: u64,
     pub requests: u64,
     pub hits: u64,
     pub coalesced: u64,
@@ -199,6 +211,8 @@ pub struct EngineStats {
 
 #[derive(Default)]
 struct Counters {
+    remote_hits: AtomicU64,
+    builds_saved: AtomicU64,
     requests: AtomicU64,
     hits: AtomicU64,
     coalesced: AtomicU64,
@@ -224,14 +238,21 @@ pub struct Project {
     warmed: std::sync::atomic::AtomicBool,
     /// Largest job memory peak seen for this project (bytes), from job objects.
     peak_mem: AtomicU64,
-    pool: Mutex<SlotPool>,
+    /// Build slots of the project's directory. A project re-opened on a new
+    /// base shares its predecessor's pool: the slots are the same folders, so
+    /// they must be handed out by one owner.
+    pool: Arc<Mutex<SlotPool>>,
 }
 
 struct SlotPool {
     idle: Vec<Slot>,
-    created: usize,
+    /// Ids of every slot that exists (idle or checked out by a running job).
+    /// A new slot takes the lowest free id, so a slot folder is never handed
+    /// to two jobs at once, even after a slot is lost to a failure.
+    ids: BTreeSet<usize>,
     max: usize,
-    template: Option<PathBuf>,
+    /// Warm target dir new slots are cloned from, and what they may share.
+    template: Option<(PathBuf, slots::ShareRule)>,
 }
 
 impl Project {
@@ -249,11 +270,11 @@ impl Project {
 
     fn free_capacity(&self) -> usize {
         let p = self.pool.lock();
-        p.idle.len() + p.max.saturating_sub(p.created)
+        p.idle.len() + p.max.saturating_sub(p.ids.len())
     }
 
     pub fn slots_created(&self) -> usize {
-        self.pool.lock().created
+        self.pool.lock().ids.len()
     }
 }
 
@@ -312,6 +333,9 @@ struct Inner {
     salt: Vec<u8>,
     memo: HashMemo,
     cache: Cache,
+    remote: parking_lot::RwLock<Option<Arc<remote_cache::RemoteCache>>>,
+    /// Remote fixed by the config or environment; projects cannot override it.
+    remote_fixed: bool,
     sched: Mutex<Sched>,
     wake: Notify,
     events: broadcast::Sender<EngineEvent>,
@@ -402,11 +426,22 @@ fn toolchain_salt() -> Vec<u8> {
             s.extend_from_slice(&o.stdout);
         }
     }
-    s.extend_from_slice(b"throng-engine-v1");
+    // v2: results recorded before slots stopped sharing workspace artifacts
+    // (cargo's build-dir layout) may belong to another state; never serve them.
+    s.extend_from_slice(b"throng-engine-v2");
     s
 }
 
 impl Engine {
+    /// Record a deterministic result: local first, then the shared remote level.
+    async fn store(&self, k: Hash, r: UnitResult) {
+        let r = self.inner.cache.put(k, r);
+        let remote = self.inner.remote.read().clone();
+        if let Some(rc) = remote {
+            rc.put(&k, &r).await;
+        }
+    }
+
     pub fn new(cfg: EngineConfig) -> Engine {
         let topo = Topology::detect();
         let cache_dir = if cfg.persist_cache { Some(cfg.data_dir.join("cache")) } else { None };
@@ -419,6 +454,8 @@ impl Engine {
             salt: toolchain_salt(),
             memo: HashMemo::default(),
             cache: Cache::new(cache_dir),
+            remote: parking_lot::RwLock::new(cfg.remote_cache.as_ref().and_then(remote_cache::RemoteCache::new).map(Arc::new)),
+            remote_fixed: std::env::var(remote_cache::ENV_URL).map(|v| !v.trim().is_empty()).unwrap_or(false),
             sched: Mutex::new(Sched::default()),
             wake: Notify::new(),
             events: tx,
@@ -465,6 +502,8 @@ impl Engine {
     pub fn stats(&self) -> EngineStats {
         let c = &self.inner.counters;
         EngineStats {
+            remote_hits: c.remote_hits.load(Ordering::Relaxed),
+            builds_saved: c.builds_saved.load(Ordering::Relaxed),
             requests: c.requests.load(Ordering::Relaxed),
             hits: c.hits.load(Ordering::Relaxed),
             coalesced: c.coalesced.load(Ordering::Relaxed),
@@ -504,6 +543,14 @@ impl Engine {
     /// Register a source tree the engine will verify. `root` must be a stable
     /// snapshot directory the engine can read from while agents work.
     pub fn open_project(&self, root: &Path, name: &str) -> Result<Arc<Project>> {
+        if !self.inner.remote_fixed {
+            if let Some(c) = remote_cache::RemoteConfig::resolve(Some(root)) {
+                let same = self.inner.remote.read().as_ref().map(|r| r.matches(&c)).unwrap_or(false);
+                if !same {
+                    *self.inner.remote.write() = remote_cache::RemoteCache::new(&c).map(Arc::new);
+                }
+            }
+        }
         let base = BaseTree::index(root, &self.inner.memo)?;
         let id = hex(&tree::hash_bytes(base.root.to_string_lossy().to_lowercase().as_bytes()))[..16].to_string();
         {
@@ -517,13 +564,7 @@ impl Engine {
         let kind = if base.files.contains_key("Cargo.toml") { ProjectKind::Rust } else { ProjectKind::Generic };
         let mut profiles = Vec::new();
         if kind == ProjectKind::Rust {
-            let p = |n: &str, args: &[&str]| Profile {
-                name: n.into(),
-                program: "cargo".into(),
-                args: args.iter().map(|s| s.to_string()).collect(),
-                inputs: vec![],
-                rust_test: false,
-            };
+            let p = |n: &str, args: &[&str]| Profile { name: n.into(), program: "cargo".into(), args: args.iter().map(|s| s.to_string()).collect(), inputs: vec![], rust_test: false };
             let mut t = p("test", &["test"]);
             t.rust_test = true;
             profiles.push(t);
@@ -531,6 +572,8 @@ impl Engine {
             profiles.push(p("clippy", &["clippy", "--all-targets", "--message-format=short", "--", "-D", "warnings"]));
             profiles.push(p("fmt", &["fmt", "--all", "--", "--check"]));
             profiles.push(p("build", &["build", "--message-format=short"]));
+            // Handled by the mutation module, not run as a command.
+            profiles.push(p("mutation", &["test"]));
         }
         profiles.extend(generic_profiles(&base.root, kind == ProjectKind::Rust));
         // Several throng processes (desktop app, terminal, MCP) can share one
@@ -538,12 +581,16 @@ impl Engine {
         let dir_name = if self.inner.instance == 0 { id.clone() } else { format!("{id}-i{}", self.inner.instance) };
         let dir = self.inner.cfg.data_dir.join("projects").join(dir_name);
         std::fs::create_dir_all(&dir)?;
-        let template = dir.join("slots").join("0").join("target");
-        let pool = SlotPool {
-            idle: Vec::new(),
-            created: 0,
-            max: self.inner.cfg.slots_per_project.max(1),
-            template: if template.exists() { Some(template) } else { None },
+        let mut projects = self.inner.projects.lock();
+        let prior = projects.get(&id).cloned();
+        if let Some(p) = &prior {
+            if p.base.id == base.id {
+                return Ok(p.clone());
+            }
+        }
+        let pool = match &prior {
+            Some(p) => p.pool.clone(),
+            None => Arc::new(Mutex::new(SlotPool { idle: Vec::new(), ids: BTreeSet::new(), max: self.inner.cfg.slots_per_project.max(1), template: None })),
         };
         let proj = Arc::new(Project {
             id: id.clone(),
@@ -555,10 +602,10 @@ impl Engine {
             model: Mutex::new(None),
             ready: tokio::sync::OnceCell::new(),
             warmed: std::sync::atomic::AtomicBool::new(kind != ProjectKind::Rust),
-            peak_mem: AtomicU64::new(0),
-            pool: Mutex::new(pool),
+            peak_mem: AtomicU64::new(prior.as_ref().map(|p| p.peak_mem.load(Ordering::Relaxed)).unwrap_or(0)),
+            pool,
         });
-        self.inner.projects.lock().insert(id, proj.clone());
+        projects.insert(id, proj.clone());
         Ok(proj)
     }
 
@@ -603,14 +650,7 @@ impl Engine {
                 return units.into_iter().zip(keys).collect();
             }
         }
-        let unit = UnitSpec {
-            id: profile.name.clone(),
-            kind: UnitKind::Test,
-            name: profile.name.clone(),
-            src: String::new(),
-            deps: BTreeSet::new(),
-            needs_lib: false,
-        };
+        let unit = UnitSpec { id: profile.name.clone(), kind: UnitKind::Test, name: profile.name.clone(), src: String::new(), deps: BTreeSet::new(), needs_lib: false };
         let key = if let (Some(m), true) = (project.model(), profile.inputs.is_empty()) {
             let fmt = profile.name == "fmt";
             m.whole_key(state, &salt, |p| !fmt || p.ends_with(".rs") || p.ends_with("rustfmt.toml"))
@@ -622,6 +662,16 @@ impl Engine {
 
     /// Run (or fetch from cache) a check for an agent's workspace state.
     pub async fn check(&self, project: &Arc<Project>, state: &WorkspaceState, profile: &str, agent: &str, priority: Priority, fresh: bool) -> Result<CheckResult> {
+        if profile == "mutation" && (project.kind == ProjectKind::Rust || project.profile("mutation").is_none()) {
+            if project.kind != ProjectKind::Rust {
+                return Ok(mutate::skipped_result(state, agent));
+            }
+            return mutate::profile_check(self, project, state, agent).await;
+        }
+        self.check_inner(project, state, profile, agent, priority, fresh).await
+    }
+
+    async fn check_inner(&self, project: &Arc<Project>, state: &WorkspaceState, profile: &str, agent: &str, priority: Priority, fresh: bool) -> Result<CheckResult> {
         let t0 = Instant::now();
         self.inner.counters.requests.fetch_add(1, Ordering::Relaxed);
         self.ensure_ready(project).await?;
@@ -633,20 +683,30 @@ impl Engine {
             let plan = self.plan(project, state, &prof);
             let mut missing = Vec::new();
             let mut cached = 0usize;
+            let mut remote_n = 0usize;
+            let remote = self.inner.remote.read().clone();
             for (u, k) in &plan {
                 if fresh && attempts == 1 {
                     missing.push((u.clone(), *k));
                 } else if self.inner.cache.get(k).is_some() {
                     cached += 1;
+                } else if let Some(r) = match &remote { Some(rc) => rc.get(k).await, None => None } {
+                    self.inner.cache.put(*k, r);
+                    cached += 1;
+                    remote_n += 1;
                 } else {
                     missing.push((u.clone(), *k));
                 }
             }
+            self.inner.counters.remote_hits.fetch_add(remote_n as u64, Ordering::Relaxed);
             if missing.is_empty() {
                 let units: Vec<UnitResult> = plan.iter().filter_map(|(_, k)| self.inner.cache.get(k)).map(|r| (*r).clone()).collect();
                 let saved: u64 = units.iter().map(|u| u.duration_ms).sum();
-                let outcome = if attempts == 1 { Outcome::Hit } else { Outcome::Coalesced };
-                if outcome == Outcome::Hit {
+                let outcome = if attempts == 1 && remote_n > 0 { Outcome::RemoteHit } else if attempts == 1 { Outcome::Hit } else { Outcome::Coalesced };
+                if outcome == Outcome::RemoteHit {
+                    self.inner.counters.builds_saved.fetch_add(1, Ordering::Relaxed);
+                }
+                if matches!(outcome, Outcome::Hit | Outcome::RemoteHit) {
                     self.inner.counters.hits.fetch_add(1, Ordering::Relaxed);
                     self.inner.counters.saved_ms.fetch_add(saved, Ordering::Relaxed);
                     self.inner.counters.units_cached.fetch_add(units.len() as u64, Ordering::Relaxed);
@@ -672,7 +732,7 @@ impl Engine {
                             coalesced_jobs.push((sh.id, false));
                         }
                         waits.push(j.done.subscribe());
-                    watched.push(j.clone());
+                        watched.push(j.clone());
                     } else {
                         to_run.push((u.clone(), *k));
                     }
@@ -729,8 +789,10 @@ impl Engine {
                             failing: vec![],
                             flaky: vec![],
                             output: match &last_note {
-                                Some(n) => format!("engine: unit did not produce a result after {attempts} attempt(s); last failure:
-{n}"),
+                                Some(n) => format!(
+                                    "engine: unit did not produce a result after {attempts} attempt(s); last failure:
+{n}"
+                                ),
                                 None => "engine: unit did not produce a result (run was cancelled or crashed)".into(),
                             },
                             duration_ms: 0,
@@ -830,7 +892,16 @@ impl Engine {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn enqueue(&self, project: Arc<Project>, state: WorkspaceState, profile: &str, agent: &str, priority: Priority, payload: Payload, unit_keys: Vec<Hash>) -> (Arc<Job>, watch::Receiver<Option<JobEnd>>) {
+    fn enqueue(
+        &self,
+        project: Arc<Project>,
+        state: WorkspaceState,
+        profile: &str,
+        agent: &str,
+        priority: Priority,
+        payload: Payload,
+        unit_keys: Vec<Hash>,
+    ) -> (Arc<Job>, watch::Receiver<Option<JobEnd>>) {
         let (done, rx) = watch::channel(None);
         let units: Vec<String> = match &payload {
             Payload::Check { units } => units.iter().map(|u| u.0.id.clone()).collect(),
@@ -929,11 +1000,7 @@ impl Engine {
                         let spec = j.shared.lock().priority == Priority::Speculative;
                         if spec {
                             let max = j.project.pool.lock().max;
-                            let spec_running = s
-                                .running
-                                .iter()
-                                .filter(|r| Arc::ptr_eq(&r.project, &j.project) && r.shared.lock().priority == Priority::Speculative)
-                                .count();
+                            let spec_running = s.running.iter().filter(|r| Arc::ptr_eq(&r.project.pool, &j.project.pool) && r.shared.lock().priority == Priority::Speculative).count();
                             if max > 1 && spec_running >= max - 1 {
                                 continue;
                             }
@@ -952,19 +1019,12 @@ impl Engine {
             let ticket = {
                 let agent = job.shared.lock().agent.clone();
                 let mut pool = job.project.pool.lock();
-                let pos = pool
-                    .idle
-                    .iter()
-                    .position(|s| s.last_agent.as_deref() == Some(agent.as_str()))
-                    .or_else(|| if pool.idle.is_empty() { None } else { Some(pool.idle.len() - 1) });
-                if matches!(job.payload, Payload::Warmup) && pool.created == 0 {
-                    pool.created = 1;
-                    SlotTicket::New(0)
-                } else if let Some(i) = pos {
+                let pos = pool.idle.iter().position(|s| s.last_agent.as_deref() == Some(agent.as_str())).or_else(|| if pool.idle.is_empty() { None } else { Some(pool.idle.len() - 1) });
+                if let Some(i) = pos {
                     SlotTicket::Ready(pool.idle.remove(i))
                 } else {
-                    let id = pool.created;
-                    pool.created += 1;
+                    let id = (0..).find(|n| !pool.ids.contains(n)).unwrap_or(0);
+                    pool.ids.insert(id);
                     SlotTicket::New(id)
                 }
             };
@@ -1010,6 +1070,10 @@ impl Engine {
     async fn run_job(&self, job: Arc<Job>, ticket: SlotTicket) {
         let t0 = Instant::now();
         let id = job.shared.lock().id;
+        let slot_id = match &ticket {
+            SlotTicket::Ready(s) => s.id,
+            SlotTicket::New(n) => *n,
+        };
         let lanes = self.lanes_for(id);
         let mask = if self.inner.cfg.pin_lanes { mask_of(&lanes) } else { 0 };
         let obj = match JobObject::new(mask, self.inner.cfg.below_normal) {
@@ -1023,7 +1087,7 @@ impl Engine {
         // Apply the current allocation now that the job object exists.
         self.rebalance();
         let project = job.project.clone();
-        let slot_res = self.materialize(&project, ticket).await;
+        let slot_res = self.materialize(&project, ticket, &job.state).await;
         let mut ok = false;
         let mut units_done = 0usize;
         let mut slot_back = None;
@@ -1056,7 +1120,15 @@ impl Engine {
                     }
                     Ok((s, Err(e))) => {
                         self.fail_units(&job, &format!("engine: sync failed: {e:#}"));
-                        slot_back = Some(s);
+                        // A sync that stopped part way left files the slot's
+                        // record does not describe: re-read the disk first.
+                        let mut s = s;
+                        slot_back = tokio::task::spawn_blocking(move || {
+                            s.refresh(&HashMemo::default());
+                            s
+                        })
+                        .await
+                        .ok();
                     }
                     Err(e) => self.fail_units(&job, &format!("engine: sync panicked: {e}")),
                 }
@@ -1072,7 +1144,11 @@ impl Engine {
             let mut pool = project.pool.lock();
             match slot_back {
                 Some(s) => pool.idle.push(s),
-                None => pool.created = pool.created.saturating_sub(1),
+                // Free only this slot's id; whoever takes it next re-reads
+                // the folder (Slot::create) before using it.
+                None => {
+                    pool.ids.remove(&slot_id);
+                }
             }
         }
         {
@@ -1102,21 +1178,21 @@ impl Engine {
         tracing::warn!("{msg}");
     }
 
-    async fn materialize(&self, project: &Arc<Project>, ticket: SlotTicket) -> Result<Slot> {
+    /// A slot for the job: an idle one, or a new one filled with the job's
+    /// own state (never the project's base, which the job may not use and
+    /// which may no longer be readable once the repo changed on disk).
+    async fn materialize(&self, project: &Arc<Project>, ticket: SlotTicket, state: &WorkspaceState) -> Result<Slot> {
         match ticket {
             SlotTicket::Ready(s) => Ok(s),
             SlotTicket::New(n) => {
                 let root = project.dir.join("slots").join(n.to_string());
-                let state = WorkspaceState::new(project.base.clone());
-                let (template, local) = {
-                    let pool = project.pool.lock();
-                    (pool.template.clone(), project.model().map(|m| m.local_names.clone()).unwrap_or_default())
-                };
+                let state = state.clone();
+                let template = project.pool.lock().template.clone();
                 tokio::task::spawn_blocking(move || -> Result<Slot> {
                     let slot = Slot::create(n, root.clone(), &state)?;
-                    if n != 0 {
-                        if let Some(t) = template {
-                            let (l, c) = slots::clone_warm_target(&t, &slot.target, &local)?;
+                    if let Some((t, rule)) = template {
+                        if t != slot.target {
+                            let (l, c) = slots::clone_warm_target(&t, &slot.target, &rule)?;
                             tracing::info!("slot {n}: linked {l} warm artifacts, copied {c}");
                         }
                     }
@@ -1167,12 +1243,15 @@ impl Engine {
                 let args: Vec<String> = ["test", "--no-run", "--message-format=json-render-diagnostics"].iter().map(|s| s.to_string()).collect();
                 let (cap, lines) = run_capturing_json(obj, "cargo", &args, &slot.src, &env, timeout, &cancel).await;
                 let _ = std::fs::write(job.project.dir.join("warmup.log"), &cap.output);
-                job.project.pool.lock().template = Some(slot.target.clone());
                 if cap.exit_code != 0 {
+                    // No template: a failed build may have left half-written
+                    // dependency artifacts, and new slots must not share them.
                     job.project.warmed.store(true, Ordering::SeqCst);
                     return (false, 0);
                 }
                 let arts = rust::parse_artifacts(&lines);
+                let share = rust::share_rule(&arts, &job.state);
+                job.project.pool.lock().template = Some((slot.target.clone(), share));
                 let model = RustModel::from_build(&arts, &slot.src, &job.state);
                 let _ = std::fs::write(job.project.dir.join("model.json"), serde_json::to_string_pretty(&model).unwrap_or_default());
                 *job.project.model.lock() = Some(Arc::new(model));
@@ -1252,7 +1331,7 @@ impl Engine {
                     };
                     let ok = res.ok;
                     if code != -2 {
-                        self.inner.cache.put(*k, res);
+                        self.store(*k, res).await;
                     }
                     self.inner.counters.units_run.fetch_add(1, Ordering::Relaxed);
                     (ok, 1)
@@ -1273,7 +1352,13 @@ impl Engine {
             let mut args: Vec<String> = ["test", "--no-run", "--message-format=json-render-diagnostics"].iter().map(|s| s.to_string()).collect();
             for (u, _) in &build_units {
                 match u.kind {
-                    UnitKind::Lib => args.push("--lib".into()),
+                    // One `--lib` covers every workspace member's library tests;
+                    // cargo rejects the flag twice (several packages, several lib units).
+                    UnitKind::Lib => {
+                        if !args.iter().any(|a| a == "--lib") {
+                            args.push("--lib".into());
+                        }
+                    }
                     UnitKind::Bin => {
                         args.push("--bin".into());
                         args.push(u.name.clone());
@@ -1310,8 +1395,11 @@ impl Engine {
                 // A compile error fails every unit that needed the build.
                 let deterministic = is_code_error(&cap.output);
                 if !deterministic {
-                    _job.shared.lock().note = Some(format!("[build failed, exit {}, not a code error]
-{}", cap.exit_code, cap.output));
+                    _job.shared.lock().note = Some(format!(
+                        "[build failed, exit {}, not a code error]
+{}",
+                        cap.exit_code, cap.output
+                    ));
                 }
                 for (u, k) in &build_units {
                     let r = UnitResult {
@@ -1321,20 +1409,20 @@ impl Engine {
                         exit_code: cap.exit_code,
                         counts: None,
                         failing: vec![],
-                flaky: vec![],
+                        flaky: vec![],
                         output: format!("[build failed]\n{}", cap.output),
                         duration_ms: t_build.elapsed().as_millis() as u64,
                         ran_at_ms: now_ms(),
                         ran_for: agent.to_string(),
                     };
                     if deterministic && !cap.timed_out {
-                        self.inner.cache.put(*k, r);
+                        self.store(*k, r).await;
                     }
                 }
                 // Doc tests would fail the same way; record them too.
                 if let Some((u, k)) = doc_unit {
                     if deterministic {
-                        self.inner.cache.put(
+                        self.store(
                             *k,
                             UnitResult {
                                 unit: u.id.clone(),
@@ -1343,13 +1431,13 @@ impl Engine {
                                 exit_code: cap.exit_code,
                                 counts: None,
                                 failing: vec![],
-                            flaky: vec![],
+                                flaky: vec![],
                                 output: format!("[build failed]\n{}", cap.output),
                                 duration_ms: 0,
                                 ran_at_ms: now_ms(),
                                 ran_for: agent.to_string(),
                             },
-                        );
+                        ).await;
                     }
                 }
                 self.inner.counters.units_run.fetch_add(units.len() as u64, Ordering::Relaxed);
@@ -1380,7 +1468,7 @@ impl Engine {
                     exit_code: -1,
                     counts: None,
                     failing: vec![],
-                flaky: vec![],
+                    flaky: vec![],
                     output: "engine: cargo did not report an executable for this unit".into(),
                     duration_ms: 0,
                     ran_at_ms: now_ms(),
@@ -1410,6 +1498,10 @@ impl Engine {
         let mut all_ok = true;
         let n = results.len();
         for (u, k, r, dur, agent, prog, cwd, env) in results {
+            // A unit whose binary could not even be started (still locked after
+            // the spawn retries) says nothing about the code: never cache it, so
+            // the check loop runs it again instead of serving the failure.
+            let spawn_failed = r.is_err();
             let (mut code, mut out, timed_out) = match r {
                 Ok(c) => (c.exit_code, c.output, c.timed_out),
                 Err(e) => (-1, format!("{e:#}"), false),
@@ -1430,14 +1522,20 @@ impl Engine {
                             c.passed += c.failed;
                             c.failed = 0;
                         }
-                        out.push_str(&format!("
+                        out.push_str(&format!(
+                            "
 [throng] {} test(s) failed, then passed when re-run alone (flaky): {}
-", flaky.len(), flaky.join(", ")));
+",
+                            flaky.len(),
+                            flaky.join(", ")
+                        ));
                         code = 0;
                     } else {
-                        out.push_str("
+                        out.push_str(
+                            "
 [throng] failure reproduced on an isolated re-run
-");
+",
+                        );
                     }
                 }
             }
@@ -1450,14 +1548,21 @@ impl Engine {
                     if c2.exit_code == 0 {
                         flaky = std::mem::take(&mut failing);
                         counts = rust::parse_test_counts(&c2.output);
-                        out.push_str(&format!("
+                        out.push_str(&format!(
+                            "
 [throng] {} doctest(s) failed under load, then passed on a single-threaded re-run (flaky): {}
-", flaky.len(), flaky.join(", ")));
+",
+                            flaky.len(),
+                            flaky.join(", ")
+                        ));
                         code = 0;
                     } else {
-                        out = format!("{}
+                        out = format!(
+                            "{}
 [throng] doctest failure reproduced on a single-threaded re-run
-", c2.output);
+",
+                            c2.output
+                        );
                         counts = rust::parse_test_counts(&c2.output);
                         failing = rust::failing_tests(&c2.output);
                         code = c2.exit_code;
@@ -1480,8 +1585,8 @@ impl Engine {
                 ran_at_ms: now_ms(),
                 ran_for: agent,
             };
-            if !timed_out {
-                self.inner.cache.put(k, res);
+            if !timed_out && !spawn_failed {
+                self.store(k, res).await;
             }
         }
         self.inner.counters.units_run.fetch_add(n as u64, Ordering::Relaxed);
@@ -1509,7 +1614,8 @@ fn is_code_error(out: &str) -> bool {
     let lines: Vec<&str> = out.lines().collect();
     lines.iter().enumerate().any(|(i, l)| {
         let l = l.trim_start();
-        let is_error = l.starts_with("error[E") || (l.starts_with("error: ") && !l.starts_with("error: could not compile") && !l.starts_with("error: build failed") && !l.starts_with("error: failed to"));
+        let is_error =
+            l.starts_with("error[E") || (l.starts_with("error: ") && !l.starts_with("error: could not compile") && !l.starts_with("error: build failed") && !l.starts_with("error: failed to"));
         is_error && lines[i + 1..].iter().take(4).any(|n| n.trim_start().starts_with("--> "))
     })
 }
@@ -1580,12 +1686,15 @@ fn compose(profile: &str, agent: &str, state: &WorkspaceState, units: Vec<UnitRe
     };
     let c = r.counts();
     let build_failed = r.units.iter().any(|u| u.output.starts_with("[build failed]"));
-    let verdict = if ok { "PASS" } else if build_failed { "BUILD FAILED" } else { "FAIL" };
+    let verdict = if ok {
+        "PASS"
+    } else if build_failed {
+        "BUILD FAILED"
+    } else {
+        "FAIL"
+    };
     let tests = if c.passed + c.failed > 0 { format!(", {} passed, {} failed", c.passed, c.failed) } else { String::new() };
-    r.summary = format!(
-        "{verdict} {profile}{tests} ({} unit(s): {} cached, {} ran; {:?}) in {} ms",
-        planned, cached, ran, r.outcome, r.wait_ms
-    );
+    r.summary = format!("{verdict} {profile}{tests} ({} unit(s): {} cached, {} ran; {:?}) in {} ms", planned, cached, ran, r.outcome, r.wait_ms);
     r
 }
 
@@ -1613,6 +1722,9 @@ fn generic_key(state: &WorkspaceState, salt: &[u8], inputs: &[String]) -> Hash {
     *h.finalize().as_bytes()
 }
 
+/// Hosts that bypass the offline proxy.
+const LOOPBACK: &str = "localhost,127.0.0.1,::1,[::1],0.0.0.0";
+
 /// Environment that keeps agent commands off the network by default.
 pub fn offline_env() -> Vec<(String, String)> {
     let dead = "http://127.0.0.1:9".to_string();
@@ -1623,7 +1735,9 @@ pub fn offline_env() -> Vec<(String, String)> {
         ("ALL_PROXY".into(), dead.clone()),
         ("http_proxy".into(), dead.clone()),
         ("https_proxy".into(), dead.clone()),
-        ("NO_PROXY".into(), String::new()),
+        // Loopback stays reachable: test suites run local mock servers on 127.0.0.1.
+        ("NO_PROXY".into(), LOOPBACK.into()),
+        ("no_proxy".into(), LOOPBACK.into()),
         ("npm_config_offline".into(), "true".into()),
         ("PIP_NO_INDEX".into(), "1".into()),
         ("GIT_TERMINAL_PROMPT".into(), "0".into()),
@@ -1654,7 +1768,9 @@ async fn run_capturing_json(obj: &Arc<JobObject>, prog: &str, args: &[String], c
             let mut human = String::new();
             for l in c.output.lines() {
                 if l.starts_with("{\"reason\":") {
-                    if l.contains("\"compiler-artifact\"") && l.contains("path+file") {
+                    // Every package's artifacts: local ones build the model,
+                    // external ones say what warm slots may share.
+                    if l.contains("\"compiler-artifact\"") {
                         lines.push(l.to_string());
                     }
                 } else {
@@ -1697,15 +1813,10 @@ pub fn generic_profiles(root: &Path, rust: bool) -> Vec<Profile> {
 fn read_custom_profiles(root: &Path) -> Vec<Profile> {
     let Ok(txt) = std::fs::read_to_string(root.join("throng.toml")) else { return vec![] };
     let Ok(t) = toml::from_str::<ThrongToml>(&txt) else { return vec![] };
-    let mut v: Vec<Profile> = t
-        .check
-        .into_iter()
-        .map(|(name, c)| Profile { name, program: c.run, args: vec![], inputs: c.inputs, rust_test: false })
-        .collect();
+    let mut v: Vec<Profile> = t.check.into_iter().map(|(name, c)| Profile { name, program: c.run, args: vec![], inputs: c.inputs, rust_test: false }).collect();
     v.sort_by(|a, b| a.name.cmp(&b.name));
     v
 }
-
 
 #[cfg(test)]
 mod code_error_tests {
@@ -1727,18 +1838,51 @@ Caused by:
 
     #[test]
     fn real_errors_are_code_errors() {
-        assert!(is_code_error("error[E0425]: cannot find value `y` in this scope
+        assert!(is_code_error(
+            "error[E0425]: cannot find value `y` in this scope
  --> src/a.rs:4:5
-"));
-        assert!(is_code_error("error: expected one of `,` or `}`, found `x`
+"
+        ));
+        assert!(is_code_error(
+            "error: expected one of `,` or `}`, found `x`
   --> src/lib.rs:9:1
-"));
+"
+        ));
     }
 
     #[test]
     fn crash_codes_are_environment() {
-        assert!(!is_code_error("error[E0425]: x
+        assert!(!is_code_error(
+            "error[E0425]: x
  --> a.rs:1:1
-process didn't exit successfully (exit code: 0xc0000409, STATUS_STACK_BUFFER_OVERRUN)"));
+process didn't exit successfully (exit code: 0xc0000409, STATUS_STACK_BUFFER_OVERRUN)"
+        ));
+    }
+}
+
+#[cfg(test)]
+mod offline_env_tests {
+    #[test]
+    fn loopback_bypasses_the_dead_proxy() {
+        let env = super::offline_env();
+        let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap_or_default();
+        assert!(get("HTTP_PROXY").starts_with("http://127.0.0.1:9"));
+        for k in ["NO_PROXY", "no_proxy"] {
+            let v = get(k);
+            assert!(v.split(',').any(|h| h == "127.0.0.1") && v.split(',').any(|h| h == "localhost"), "{k}={v}");
+        }
+    }
+}
+
+impl Outcome {
+    /// Human label, e.g. "remote hit".
+    pub fn label(&self) -> &'static str {
+        match self {
+            Outcome::Hit => "hit",
+            Outcome::Coalesced => "coalesced",
+            Outcome::Partial => "partial",
+            Outcome::Ran => "ran",
+            Outcome::RemoteHit => "remote hit",
+        }
     }
 }

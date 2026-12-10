@@ -68,7 +68,7 @@ impl CheckBrief {
         CheckBrief {
             profile: r.profile.clone(),
             ok: r.ok,
-            outcome: format!("{:?}", r.outcome).to_lowercase(),
+            outcome: r.outcome.label().to_string(),
             summary: r.summary.clone(),
             wait_ms: r.wait_ms,
             state_id: r.state_id.clone(),
@@ -88,7 +88,7 @@ impl CheckBrief {
                         exit_code: u.exit_code,
                         passed: c.passed,
                         failed: c.failed,
-                        cached: u.ran_for != agent || r.outcome == throng_engine::Outcome::Hit,
+                        cached: u.ran_for != agent || matches!(r.outcome, throng_engine::Outcome::Hit | throng_engine::Outcome::RemoteHit),
                         ran_for: u.ran_for.clone(),
                         ran_at_ms: u.ran_at_ms,
                         failing: u.failing.iter().take(50).cloned().collect(),
@@ -104,23 +104,118 @@ impl CheckBrief {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SwarmEvent {
-    SwarmStarted { swarm: String, goal: String, pattern: String, agents: usize, repo: String, provider: String, model: String },
-    AgentSpawned { agent: String, idx: usize, role: String, task: String },
-    AgentState { agent: String, state: AgentState, detail: String },
-    Token { agent: String, text: String },
-    ToolCall { agent: String, call_id: String, name: String, args: String },
-    ToolResult { agent: String, call_id: String, name: String, ok: bool, preview: String, diff: Option<String> },
-    Check { agent: String, check: CheckBrief },
-    Guard { event: GuardEvent },
-    Bus { message: BusMessage },
-    AgentDone { agent: String, state: AgentState, summary: String, files_changed: usize, added: usize, removed: usize, steps: usize, tokens: u64 },
-    Merge { agents: Vec<String>, ok: bool, detail: String },
+    SwarmStarted {
+        swarm: String,
+        goal: String,
+        pattern: String,
+        agents: usize,
+        repo: String,
+        provider: String,
+        model: String,
+    },
+    AgentSpawned {
+        agent: String,
+        idx: usize,
+        role: String,
+        task: String,
+    },
+    AgentState {
+        agent: String,
+        state: AgentState,
+        detail: String,
+    },
+    Token {
+        agent: String,
+        text: String,
+    },
+    ToolCall {
+        agent: String,
+        call_id: String,
+        name: String,
+        args: String,
+    },
+    ToolResult {
+        agent: String,
+        call_id: String,
+        name: String,
+        ok: bool,
+        preview: String,
+        diff: Option<String>,
+    },
+    Check {
+        agent: String,
+        check: CheckBrief,
+    },
+    Guard {
+        event: GuardEvent,
+    },
+    Bus {
+        message: BusMessage,
+    },
+    AgentDone {
+        agent: String,
+        state: AgentState,
+        summary: String,
+        files_changed: usize,
+        added: usize,
+        removed: usize,
+        steps: usize,
+        tokens: u64,
+    },
+    Merge {
+        agents: Vec<String>,
+        ok: bool,
+        detail: String,
+    },
     /// An agent asked the user to install a tool.
-    ToolRequested { agent: String, name: String, why: String, install: String, votes: usize },
+    ToolRequested {
+        agent: String,
+        name: String,
+        why: String,
+        install: String,
+        votes: usize,
+    },
     /// An agent (or the reflector) wrote lessons into the project's knowledge base.
-    Learned { agent: String, lessons: Vec<String>, added: usize },
+    Learned {
+        agent: String,
+        lessons: Vec<String>,
+        added: usize,
+    },
     /// An agent's transcript was compacted to fit the model's context window.
-    Compacted { agent: String, before_chars: usize, after_chars: usize },
-    Log { level: String, text: String },
-    SwarmDone { swarm: String, status: String, winner: Option<String>, branch: Option<String>, summary: String, verified: Option<CheckBrief>, wall_ms: u64 },
+    Compacted {
+        agent: String,
+        before_chars: usize,
+        after_chars: usize,
+    },
+    Log {
+        level: String,
+        text: String,
+    },
+    /// Swarm-level prompt-cache metrics, emitted when the swarm finishes.
+    /// `prefix_cache_hit_ratio` = cache_read / (input + cache_read), over all agents.
+    /// Solve: the candidate x test selection matrix. `matrix[c][t]` is whether
+    /// candidate `c` passed test `t`; `scores` are human-readable per candidate.
+    Selection {
+        swarm: String,
+        candidates: Vec<String>,
+        tests: Vec<String>,
+        matrix: Vec<Vec<bool>>,
+        scores: Vec<String>,
+        selected: Option<String>,
+    },
+    Metrics {
+        swarm: String,
+        input_tokens: u64,
+        cache_read_tokens: u64,
+        prefix_cache_hit_ratio: f64,
+    },
+    SwarmDone {
+        swarm: String,
+        status: String,
+        winner: Option<String>,
+        branch: Option<String>,
+        summary: String,
+        verified: Option<CheckBrief>,
+        wall_ms: u64,
+    },
 }

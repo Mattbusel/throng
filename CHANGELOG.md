@@ -2,15 +2,44 @@
 
 Release notes come from this file: the release job publishes the section whose heading matches the tag (`## 0.2.0` for `v0.2.0`).
 
-## Unreleased
+## 0.3.0 (2026-12-10)
 
+- Add the `solve` pattern: agents write a reproduction test that must fail on the original code, others write candidate fixes, every fix runs against every test through the engine, the best one wins. A candidate x test grid shows why.
+- Add a mutation gate: throng plants small bugs in the changed lines and checks that your tests catch them (`mutation_gate = 0.6` in `.throng/config.toml`). Results read "mutation 9/12 killed" with surviving mutants listed.
+- Make a swarm cost close to one agent on input tokens: every agent sends a byte-identical, cached prompt prefix; the per-agent task comes after it. `prefix_cache_hit_ratio` is reported.
+- Get cheaper over time: `route = "auto"` starts workers on the cheapest model that has passed this kind of task on this repo (local models first) and climbs only after a failed check. `throng stats` shows cost per verified change, first 10 vs last 10.
+- Add `--batch`: background runs use the Anthropic and OpenAI batch APIs at half price.
+- Add a Claude Code plugin: `/plugin install throng --marketplace Mattbusel/throng` gives `/verify`, `/swarm`, `/improve` and the throng tools.
+- Test multi-crate workspaces end to end.
+
+## 0.2.1 (2026-12-10)
+
+- Fix checks in Rust workspaces with more than one library crate: the engine passed `--lib` once per crate and cargo refused the command. One `--lib` now covers every member.
+- Keep loopback reachable in offline mode (`NO_PROXY` covers localhost and 127.0.0.1), so test suites with local mock servers pass under throng.
+- Publish whatever platforms built when a CI runner never arrives; reruns add the rest.
+
+## 0.2.0 (2026-12-10)
+
+- Talk to throng in a terminal: a lead agent reads, edits, runs your checks and hands back a change only when it passes. Modes: ask, verified, plan. `throng -p "goal" --json` for scripts and CI (exit 0 verified, 3 not verified).
+- Judge "verified" against the starting test results: pre-existing failures do not block a change that breaks nothing new (`strict_verify = true` restores the strict rule).
+- Verify Node, Python, Go, Java, .NET and Ruby projects with no config, next to native Rust.
+- Add providers: Gemini, OpenRouter, Groq, DeepSeek, xAI, Mistral, Together, Fireworks, Cerebras, Moonshot, Z.ai, Qwen, LM Studio, vLLM. Price every call with llm-prices; Anthropic prompt caching with cache-aware cost.
+- Give agents a ranked repo map (tree-sitter, 8 languages), context compaction, per-role models, MCP servers as tools, and secret redaction in transcripts and logs.
+- Run throng from GitHub: `throng ci` answers `/throng` comments and labeled issues with a verified pull request.
 - Run on Linux and macOS. Each engine job leads its own session; stop and timeout kill the whole process tree.
 - Keep Unix jobs off the screen: no DISPLAY or Wayland, no session bus, no-op `xdg-open`, `open` and `$BROWSER`.
 - Read CPU topology and free memory on Linux (sysfs, /proc, cgroup limits) and macOS (sysctl, Mach).
 - Build a lean CLI with `cargo install throng --no-default-features`: no Tauri, no webview libraries. `throng serve` still serves the web UI.
-- Ship 7 binaries on every `v*` tag: Linux x86_64 and aarch64 (static musl), Linux desktop x86_64, macOS Intel and Apple Silicon, Windows x64 and ARM64.
+- Ship 6 binaries on every `v*` tag: Linux x86_64 and aarch64 (static musl), Linux desktop x86_64, macOS Apple Silicon, Windows x64 and ARM64. Intel Macs: `cargo install throng`.
 - Install in one line with `install.sh` or `install.ps1`. Both check the sha256.
 - Test every push on Linux, Windows and macOS.
+- Chat first in every UI (desktop app, browser, VS Code): talk to the lead, review verified change sets, apply or discard. The swarm views stay one click away.
+- Add `session.files` to the bridge for `@file` completion.
+- Select a scripted model in end-to-end tests with `THRONG_TEST_SCRIPT=<json>` on `throng serve`.
+- Test the VS Code extension in a real editor on every push (activation, commands, webviews, a chat turn).
+- Ship the VS Code extension per platform with the binary inside (win32, linux and darwin, x64 and arm64), plus a universal VSIX.
+- Fix checks that reported another state's test results. With the build-dir layout of newer cargo (seen on 1.100), new build slots hard-linked the workspace's own test binaries from slot 0, so a build in one slot rewrote the binary another slot ran. Slots now share only external dependency artifacts, slot folders made by older versions are rebuilt, and cached results from older versions are dropped.
+- Refuse to build a workspace state whose files changed on disk since it was taken, instead of testing the new content under the old state's name.
 
 ## 0.1.0
 

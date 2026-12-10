@@ -26,6 +26,8 @@
 //! safe_commands = ["make test"]
 //! allow_network = false
 //! allow_git_push = false
+//! strict_verify = false                 # true: pre-existing test failures also block "verified"
+//! mutation_gate = 0.6                   # hand-back also needs this mutation score on changed lines
 //! ```
 //!
 //! API keys are never read from or written to config files: a provider
@@ -135,6 +137,8 @@ pub struct ModelsSection {
     pub reviewer: Option<String>,
     /// "auto" (default when more than one model is configured) or "fixed".
     pub routing: Option<String>,
+    /// Worker cost ladder: "auto" (default unless a worker model is pinned) or "fixed".
+    pub route: Option<String>,
     #[serde(default)]
     pub pool: Vec<String>,
 }
@@ -152,10 +156,18 @@ pub struct SessionSection {
     pub allow_git_push: Option<bool>,
     /// Automatic fix rounds when the final check fails (default 2).
     pub fix_rounds: Option<usize>,
+    /// Strict verification: any failing test means not verified, even one
+    /// that already failed before the session touched anything.
+    pub strict_verify: Option<bool>,
+    /// Minimum mutation score (killed / (killed + survived)) on the changed
+    /// lines for the hand-back gate, when there are mutants (Rust projects).
+    pub mutation_gate: Option<f64>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Config {
+    /// `mutation_gate` may also be written at the top level of the file.
+    pub mutation_gate: Option<f64>,
     #[serde(default)]
     pub models: ModelsSection,
     #[serde(default)]
@@ -242,7 +254,15 @@ impl Config {
         merge_opt(&mut s.allow_network, &os.allow_network);
         merge_opt(&mut s.allow_git_push, &os.allow_git_push);
         merge_opt(&mut s.fix_rounds, &os.fix_rounds);
+        merge_opt(&mut s.strict_verify, &os.strict_verify);
+        merge_opt(&mut s.mutation_gate, &os.mutation_gate);
+        merge_opt(&mut self.mutation_gate, &o.mutation_gate);
         s.safe_commands.extend(os.safe_commands.iter().cloned());
+    }
+
+    /// The configured mutation gate, if any.
+    pub fn mutation_gate(&self) -> Option<f64> {
+        self.session.mutation_gate.or(self.mutation_gate)
     }
 
     pub fn provider(&self, kind: &str) -> ProviderSettings {

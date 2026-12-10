@@ -1,0 +1,416 @@
+{
+  "kind": "mock-demo",
+  "note": "Scripted model replies for the recorded chat demo (ui/e2e/record-session.mjs --script). The session, tools, diffs, engine checks and swarm are real; only the model's words are scripted. Same shape as THRONG_TEST_SCRIPT.",
+  "turns": [
+    "The stats tests fail. Fix the bugs in src/ without touching the tests.",
+    "Add percentile(xs, p). Try a few versions in parallel and keep the one the tests pass."
+  ],
+  "scripts": [
+    {
+      "match": "You are throng",
+      "replies": [
+        {
+          "text": "",
+          "calls": [
+            {
+              "name": "todo",
+              "args": {
+                "items": [
+                  {
+                    "text": "Run the tests",
+                    "status": "in_progress"
+                  },
+                  {
+                    "text": "Fix mean",
+                    "status": "pending"
+                  },
+                  {
+                    "text": "Fix median",
+                    "status": "pending"
+                  },
+                  {
+                    "text": "Fix parse_line",
+                    "status": "pending"
+                  },
+                  {
+                    "text": "Verify",
+                    "status": "pending"
+                  }
+                ]
+              }
+            },
+            {
+              "name": "check",
+              "args": {}
+            }
+          ]
+        },
+        {
+          "text": "Four of five tests fail, all in `src/lib.rs`. Reading it.",
+          "calls": [
+            {
+              "name": "read_file",
+              "args": {
+                "path": "src/lib.rs"
+              }
+            }
+          ]
+        },
+        {
+          "text": "",
+          "calls": [
+            {
+              "name": "edit_file",
+              "args": {
+                "path": "src/lib.rs",
+                "old": "    Some(xs.iter().sum::<f64>() / (xs.len() - 1) as f64)",
+                "new": "    Some(xs.iter().sum::<f64>() / xs.len() as f64)"
+              }
+            },
+            {
+              "name": "edit_file",
+              "args": {
+                "path": "src/lib.rs",
+                "old": "    let v = xs.to_vec();",
+                "new": "    let mut v = xs.to_vec();\n    v.sort_by(|a, b| a.total_cmp(b));"
+              }
+            },
+            {
+              "name": "todo",
+              "args": {
+                "items": [
+                  {
+                    "text": "Run the tests",
+                    "status": "done"
+                  },
+                  {
+                    "text": "Fix mean",
+                    "status": "done"
+                  },
+                  {
+                    "text": "Fix median",
+                    "status": "done"
+                  },
+                  {
+                    "text": "Fix parse_line",
+                    "status": "in_progress"
+                  },
+                  {
+                    "text": "Verify",
+                    "status": "pending"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "text": "",
+          "calls": [
+            {
+              "name": "edit_file",
+              "args": {
+                "path": "src/lib.rs",
+                "old": "    fields[..fields.len().saturating_sub(1)].iter().map(|f| f.trim().to_string()).collect()",
+                "new": "    fields.iter().map(|f| f.trim().to_string()).collect()"
+              }
+            },
+            {
+              "name": "check",
+              "args": {}
+            }
+          ]
+        },
+        {
+          "text": "",
+          "calls": [
+            {
+              "name": "todo",
+              "args": {
+                "items": [
+                  {
+                    "text": "Run the tests",
+                    "status": "done"
+                  },
+                  {
+                    "text": "Fix mean",
+                    "status": "done"
+                  },
+                  {
+                    "text": "Fix median",
+                    "status": "done"
+                  },
+                  {
+                    "text": "Fix parse_line",
+                    "status": "done"
+                  },
+                  {
+                    "text": "Verify",
+                    "status": "done"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "text": "Fixed three bugs in `src/lib.rs`. `check` passes: 5 of 5 tests. The tests are unchanged.\n\n- `mean` divided by `len - 1`. It now divides by `len`.\n- `median` took the middle of unsorted input. It now sorts a copy first:\n\n```rust\nlet mut v = xs.to_vec();\nv.sort_by(|a, b| a.total_cmp(b));\n```\n\n- `parse_line` dropped the last field. It now keeps every field.\n\nThe edits wait in this chat. Apply writes them to your files."
+        },
+        {
+          "text": "",
+          "calls": [
+            {
+              "name": "ask_user",
+              "args": {
+                "question": "Which percentile definition should `percentile` use?",
+                "options": [
+                  "Linear interpolation (NumPy default)",
+                  "Nearest rank"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "text": "Linear interpolation. Sending 3 agents at it in parallel. I keep the version your tests pass.",
+          "calls": [
+            {
+              "name": "todo",
+              "args": {
+                "items": [
+                  {
+                    "text": "Agree on the definition",
+                    "status": "done"
+                  },
+                  {
+                    "text": "Swarm: 3 versions of percentile with tests",
+                    "status": "in_progress"
+                  },
+                  {
+                    "text": "Merge the verified version",
+                    "status": "pending"
+                  }
+                ]
+              }
+            },
+            {
+              "name": "swarm",
+              "args": {
+                "goal": "Add pub fn percentile(xs: &[f64], p: f64) -> Option<f64> to src/lib.rs (p from 0 to 100, linear interpolation between ranks, None for empty input or p out of range) with tests in tests/percentile.rs",
+                "pattern": "fanout",
+                "agents": 3
+              }
+            }
+          ]
+        },
+        {
+          "text": "",
+          "calls": [
+            {
+              "name": "todo",
+              "args": {
+                "items": [
+                  {
+                    "text": "Agree on the definition",
+                    "status": "done"
+                  },
+                  {
+                    "text": "Swarm: 3 versions of percentile with tests",
+                    "status": "done"
+                  },
+                  {
+                    "text": "Merge the verified version",
+                    "status": "done"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "text": "Done. The swarm's verified `percentile` is merged into this chat's edits, with its tests in `tests/percentile.rs`.\n\n| file | change |\n| --- | --- |\n| `src/lib.rs` | fixed `mean`, `median`, `parse_line`; added `percentile` |\n| `tests/percentile.rs` | new tests for `percentile` |\n\nYour build and tests passed on the merged result. Apply writes both changes to your files."
+        }
+      ]
+    },
+    {
+      "match": "agent w-0",
+      "replies": [
+        {
+          "text": "",
+          "calls": [
+            {
+              "name": "read_file",
+              "args": {
+                "path": "src/lib.rs"
+              }
+            }
+          ]
+        },
+        {
+          "text": "",
+          "calls": [
+            {
+              "name": "edit_file",
+              "args": {
+                "path": "src/lib.rs",
+                "old": "/// Split one CSV line into trimmed fields.",
+                "new": "/// The p-th percentile (0 to 100), nearest rank.\npub fn percentile(xs: &[f64], p: f64) -> Option<f64> {\n    if xs.is_empty() || !(0.0..=100.0).contains(&p) {\n        return None;\n    }\n    let mut v = xs.to_vec();\n    v.sort_by(|a, b| a.total_cmp(b));\n    let rank = ((p / 100.0) * v.len() as f64).ceil().max(1.0) as usize;\n    Some(v[rank - 1])\n}\n\n/// Split one CSV line into trimmed fields."
+              }
+            },
+            {
+              "name": "write_file",
+              "args": {
+                "path": "tests/percentile.rs",
+                "content": "use tally::percentile;\n\n#[test]\nfn p50_of_four() {\n    assert_eq!(percentile(&[4.0, 1.0, 3.0, 2.0], 50.0), Some(2.5));\n}\n\n#[test]\nfn ends() {\n    assert_eq!(percentile(&[5.0, 1.0, 9.0], 0.0), Some(1.0));\n    assert_eq!(percentile(&[5.0, 1.0, 9.0], 100.0), Some(9.0));\n}\n"
+              }
+            }
+          ]
+        },
+        {
+          "text": "",
+          "calls": [
+            {
+              "name": "check",
+              "args": {}
+            }
+          ]
+        },
+        {
+          "text": "",
+          "calls": [
+            {
+              "name": "finish",
+              "args": {
+                "summary": "Nearest-rank percentile. p50_of_four fails: nearest rank gives 2, the test wants 2.5."
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "match": "agent w-1",
+      "replies": [
+        {
+          "text": "",
+          "calls": [
+            {
+              "name": "read_file",
+              "args": {
+                "path": "src/lib.rs"
+              }
+            }
+          ]
+        },
+        {
+          "text": "",
+          "calls": [
+            {
+              "name": "edit_file",
+              "args": {
+                "path": "src/lib.rs",
+                "old": "/// Split one CSV line into trimmed fields.",
+                "new": "/// The p-th percentile (0 to 100), interpolating linearly between ranks.\npub fn percentile(xs: &[f64], p: f64) -> Option<f64> {\n    if xs.is_empty() || !(0.0..=100.0).contains(&p) {\n        return None;\n    }\n    let mut v = xs.to_vec();\n    v.sort_by(|a, b| a.total_cmp(b));\n    let rank = p / 100.0 * (v.len() - 1) as f64;\n    let (lo, hi) = (rank.floor() as usize, rank.ceil() as usize);\n    Some(v[lo] + (v[hi] - v[lo]) * (rank - lo as f64))\n}\n\n/// Split one CSV line into trimmed fields."
+              }
+            },
+            {
+              "name": "write_file",
+              "args": {
+                "path": "tests/percentile.rs",
+                "content": "use tally::percentile;\n\n#[test]\nfn p50_is_the_median() {\n    assert_eq!(percentile(&[4.0, 1.0, 3.0, 2.0], 50.0), Some(2.5));\n}\n\n#[test]\nfn p0_and_p100_are_the_ends() {\n    assert_eq!(percentile(&[5.0, 1.0, 9.0], 0.0), Some(1.0));\n    assert_eq!(percentile(&[5.0, 1.0, 9.0], 100.0), Some(9.0));\n}\n\n#[test]\nfn interpolates_between_ranks() {\n    assert_eq!(percentile(&[10.0, 20.0, 30.0, 40.0, 50.0], 37.5), Some(25.0));\n}\n\n#[test]\nfn rejects_bad_input() {\n    assert_eq!(percentile(&[], 50.0), None);\n    assert_eq!(percentile(&[1.0], 101.0), None);\n}\n"
+              }
+            }
+          ]
+        },
+        {
+          "text": "",
+          "calls": [
+            {
+              "name": "check",
+              "args": {}
+            }
+          ]
+        },
+        {
+          "text": "",
+          "calls": [
+            {
+              "name": "finish",
+              "args": {
+                "summary": "Added percentile with linear interpolation between ranks and 4 tests in tests/percentile.rs. check: PASS."
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "match": "agent w-2",
+      "replies": [
+        {
+          "text": "",
+          "calls": [
+            {
+              "name": "search",
+              "args": {
+                "pattern": "pub fn",
+                "glob": "src/*.rs"
+              }
+            }
+          ]
+        },
+        {
+          "text": "",
+          "calls": [
+            {
+              "name": "read_file",
+              "args": {
+                "path": "src/lib.rs"
+              }
+            }
+          ]
+        },
+        {
+          "text": "",
+          "calls": [
+            {
+              "name": "edit_file",
+              "args": {
+                "path": "src/lib.rs",
+                "old": "/// Split one CSV line into trimmed fields.",
+                "new": "/// Percentile p in [0, 100] with linear interpolation.\npub fn percentile(xs: &[f64], p: f64) -> Option<f64> {\n    if xs.is_empty() || p < 0.0 || p > 100.0 {\n        return None;\n    }\n    let mut v = xs.to_vec();\n    v.sort_by(|a, b| a.total_cmp(b));\n    let pos = (v.len() - 1) as f64 * p / 100.0;\n    let i = pos.floor() as usize;\n    let frac = pos - i as f64;\n    Some(if i + 1 < v.len() { v[i] * (1.0 - frac) + v[i + 1] * frac } else { v[i] })\n}\n\n/// Split one CSV line into trimmed fields."
+              }
+            },
+            {
+              "name": "write_file",
+              "args": {
+                "path": "tests/percentile.rs",
+                "content": "use tally::percentile;\n\n#[test]\nfn median_matches() {\n    assert_eq!(percentile(&[4.0, 1.0, 3.0, 2.0], 50.0), Some(2.5));\n}\n\n#[test]\nfn bounds() {\n    assert_eq!(percentile(&[5.0, 1.0, 9.0], 0.0), Some(1.0));\n    assert_eq!(percentile(&[5.0, 1.0, 9.0], 100.0), Some(9.0));\n    assert_eq!(percentile(&[], 10.0), None);\n}\n"
+              }
+            }
+          ]
+        },
+        {
+          "text": "",
+          "calls": [
+            {
+              "name": "check",
+              "args": {}
+            }
+          ]
+        },
+        {
+          "text": "",
+          "calls": [
+            {
+              "name": "finish",
+              "args": {
+                "summary": "Added percentile (linear interpolation) and 2 tests. check: PASS."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

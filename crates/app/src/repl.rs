@@ -431,7 +431,13 @@ impl Session {
             Ok(r) => {
                 for u in &r.units {
                     let mark = if u.ok { format!("{GREEN}✓{RESET}") } else { format!("{RED}✗{RESET}") };
-                    println!("  {GREY}⎿{RESET} {mark} {:<34} {DIM}{} passed{}{}{RESET}", u.unit, u.passed, if u.failed > 0 { format!(", {RED}{} failed{RESET}{DIM}", u.failed) } else { String::new() }, if u.cached { "  cached" } else { "" });
+                    println!(
+                        "  {GREY}⎿{RESET} {mark} {:<34} {DIM}{} passed{}{}{RESET}",
+                        u.unit,
+                        u.passed,
+                        if u.failed > 0 { format!(", {RED}{} failed{RESET}{DIM}", u.failed) } else { String::new() },
+                        if u.cached { "  cached" } else { "" }
+                    );
                     if !u.ok {
                         for l in u.output_tail.lines().rev().take(12).collect::<Vec<_>>().into_iter().rev() {
                             println!("      {DIM}{l}{RESET}");
@@ -454,7 +460,15 @@ impl Session {
         let snap = sw.snapshot.lock().clone();
         println!("{BOLD}{}{RESET} {} · {}", snap.id, snap.status, clip(&snap.goal, 80));
         for a in snap.agents.iter().take(80) {
-            println!("  {} {:<9} {DIM}{} steps · {} tokens · {} file(s){RESET} {}", agent_tag(&a.id), format!("{:?}", a.state).to_lowercase(), a.steps, a.tokens, a.files, clip(if a.summary.is_empty() { &a.detail } else { &a.summary }, 60));
+            println!(
+                "  {} {:<9} {DIM}{} steps · {} tokens · {} file(s){RESET} {}",
+                agent_tag(&a.id),
+                format!("{:?}", a.state).to_lowercase(),
+                a.steps,
+                a.tokens,
+                a.files,
+                clip(if a.summary.is_empty() { &a.detail } else { &a.summary }, 60)
+            );
         }
         if snap.agents.len() > 80 {
             println!("  {DIM}… {} more{RESET}", snap.agents.len() - 80);
@@ -479,7 +493,11 @@ impl Session {
                         }
                         "tool" => {
                             let ok = it["ok"].as_bool();
-                            let c = match ok { Some(true) => GREEN, Some(false) => RED, None => AMBER };
+                            let c = match ok {
+                                Some(true) => GREEN,
+                                Some(false) => RED,
+                                None => AMBER,
+                            };
                             println!("  {c}●{RESET} {BOLD}{}{RESET} {DIM}{}{RESET}", it["name"].as_str().unwrap_or(""), clip(it["args"].as_str().unwrap_or(""), 100));
                             if let Some(d) = it["diff"].as_str() {
                                 print_diff(d, 40);
@@ -524,10 +542,7 @@ impl Session {
     fn knowledge(&self) {
         let k = self.core.knowledge(&self.repo).view();
         let lessons = k["lessons"].as_array().cloned().unwrap_or_default();
-        println!(
-            "{BOLD}what throng knows about this project{RESET} {DIM}· {} agents · {} verified · {} improve rounds{RESET}",
-            k["agents"], k["verified"], k["cycles"]
-        );
+        println!("{BOLD}what throng knows about this project{RESET} {DIM}· {} agents · {} verified · {} improve rounds{RESET}", k["agents"], k["verified"], k["cycles"]);
         if lessons.is_empty() {
             println!("  {DIM}no lessons yet. Agents write them when they finish; /improve writes more after every round.{RESET}");
         }
@@ -537,7 +552,13 @@ impl Session {
             let tag = if l["retired"] == true {
                 format!("{RED}retired{RESET}")
             } else if n >= 4 {
-                let c = if eff > 0.05 { GREEN } else if eff < -0.05 { RED } else { GREY };
+                let c = if eff > 0.05 {
+                    GREEN
+                } else if eff < -0.05 {
+                    RED
+                } else {
+                    GREY
+                };
                 format!("{c}{:+.0}%{RESET} {DIM}n={n}{RESET}", eff * 100.0)
             } else {
                 format!("{DIM}new{RESET}")
@@ -649,9 +670,19 @@ impl Session {
                         None
                     }
                 }
-                SwarmEvent::ToolCall { agent, name, args, .. } if verbose => Some(format!("  {GREY}⎿{RESET} {} {AMBER}{name}{RESET} {DIM}{}{RESET}", agent_tag(agent), clip(args, w.saturating_sub(30)))),
+                SwarmEvent::ToolCall { agent, name, args, .. } if verbose => {
+                    Some(format!("  {GREY}⎿{RESET} {} {AMBER}{name}{RESET} {DIM}{}{RESET}", agent_tag(agent), clip(args, w.saturating_sub(30))))
+                }
                 SwarmEvent::ToolResult { agent, name, ok, diff: Some(d), .. } if !big && (name == "edit_file" || name == "write_file") && *ok => {
-                    let (a, r) = d.lines().fold((0, 0), |(a, r), l| if l.starts_with('+') && !l.starts_with("+++") { (a + 1, r) } else if l.starts_with('-') && !l.starts_with("---") { (a, r + 1) } else { (a, r) });
+                    let (a, r) = d.lines().fold((0, 0), |(a, r), l| {
+                        if l.starts_with('+') && !l.starts_with("+++") {
+                            (a + 1, r)
+                        } else if l.starts_with('-') && !l.starts_with("---") {
+                            (a, r + 1)
+                        } else {
+                            (a, r)
+                        }
+                    });
                     let file = d.lines().find(|l| l.starts_with("+++")).map(|l| l.trim_start_matches("+++ ").trim_start_matches("b/")).unwrap_or("file");
                     Some(format!("  {GREY}⎿{RESET} {} edited {BOLD}{file}{RESET} {GREEN}+{a}{RESET} {RED}-{r}{RESET}", agent_tag(agent)))
                 }
@@ -668,7 +699,9 @@ impl Session {
                         check.wait_ms
                     ))
                 }
-                SwarmEvent::Guard { event } if event.blocked => Some(format!("  {GREY}⎿{RESET} {} {AMBER}guard stopped{RESET} {DIM}[{}] {}{RESET}", agent_tag(&event.agent), event.rule, clip(&event.detail, 80))),
+                SwarmEvent::Guard { event } if event.blocked => {
+                    Some(format!("  {GREY}⎿{RESET} {} {AMBER}guard stopped{RESET} {DIM}[{}] {}{RESET}", agent_tag(&event.agent), event.rule, clip(&event.detail, 80)))
+                }
                 SwarmEvent::AgentDone { agent, state, summary, files_changed, added, removed, steps, .. } if !big || *state == AgentState::Verified => {
                     let (c, word) = match state {
                         AgentState::Verified => (GREEN, "✓ verified"),
@@ -684,14 +717,17 @@ impl Session {
                 }
                 SwarmEvent::Merge { agents, ok, detail } => Some(format!("  {GREY}⎿{RESET} merge of {} agent(s) {} {DIM}{}{RESET}", agents.len(), if *ok { "ok" } else { "failed" }, clip(detail, 80))),
                 SwarmEvent::Log { level, text } if level != "debug" => Some(format!("  {GREY}⎿ {}{RESET}", clip(text, w.saturating_sub(8)))),
-                SwarmEvent::ToolRequested { agent, name, why, votes, .. } => Some(format!(
-                    "  {GREY}⎿{RESET} {} {AMBER}wants a tool{RESET} {BOLD}{name}{RESET} {DIM}({votes} vote(s)) {} · /tools{RESET}",
-                    agent_tag(agent),
-                    clip(why, w.saturating_sub(50))
-                )),
+                SwarmEvent::ToolRequested { agent, name, why, votes, .. } => {
+                    Some(format!("  {GREY}⎿{RESET} {} {AMBER}wants a tool{RESET} {BOLD}{name}{RESET} {DIM}({votes} vote(s)) {} · /tools{RESET}", agent_tag(agent), clip(why, w.saturating_sub(50))))
+                }
                 SwarmEvent::Learned { agent, lessons, added } => {
                     let first = lessons.first().map(|l| clip(l, w.saturating_sub(40))).unwrap_or_default();
-                    Some(format!("  {GREY}⎿{RESET} {} {VIOLET}✎ learned{RESET} {DIM}{}{}{RESET} {first}", agent_tag(agent), if *added < lessons.len() { format!("{added} new of {} · ", lessons.len()) } else { String::new() }, if lessons.len() > 1 { format!("+{} more · ", lessons.len() - 1) } else { String::new() }))
+                    Some(format!(
+                        "  {GREY}⎿{RESET} {} {VIOLET}✎ learned{RESET} {DIM}{}{}{RESET} {first}",
+                        agent_tag(agent),
+                        if *added < lessons.len() { format!("{added} new of {} · ", lessons.len()) } else { String::new() },
+                        if lessons.len() > 1 { format!("+{} more · ", lessons.len() - 1) } else { String::new() }
+                    ))
                 }
                 SwarmEvent::SwarmDone { .. } => break,
                 _ => None,
@@ -714,7 +750,12 @@ impl Session {
             "no changes" => (AMBER, "no agent produced a verified change".to_string()),
             s => (AMBER, s.to_string()),
         };
-        println!("{c}⏺{RESET} {BOLD}{head}{RESET} {DIM}· {:.1}s · {} tokens{}{RESET}", r.wall_ms as f64 / 1000.0, r.tokens, if r.cost_usd > 0.0 { format!(" · ${:.3}", r.cost_usd) } else { String::new() });
+        println!(
+            "{c}⏺{RESET} {BOLD}{head}{RESET} {DIM}· {:.1}s · {} tokens{}{RESET}",
+            r.wall_ms as f64 / 1000.0,
+            r.tokens,
+            if r.cost_usd > 0.0 { format!(" · ${:.3}", r.cost_usd) } else { String::new() }
+        );
         if let Some(v) = &r.verified {
             println!("  {GREY}⎿{RESET} {}{}{RESET}", if v.ok { GREEN } else { RED }, v.summary);
         }

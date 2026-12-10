@@ -29,7 +29,7 @@ fn tools() -> Value {
                 "repo": repo,
                 "goal": {"type": "string", "description": "What the swarm must achieve, stated so a test run can confirm it."},
                 "agents": {"type": "integer", "minimum": 1, "maximum": 5000, "description": "Number of agents (default 6)."},
-                "pattern": {"type": "string", "enum": ["fanout", "map", "pipeline", "continuous", "improve"], "description": "fanout (default): same goal, best verified wins. map: one agent per item. pipeline: plan, implement, review. continuous: coordinator keeps spawning work until the budget ends. improve: self-improving rounds (see throng_improve)."},
+                "pattern": {"type": "string", "enum": ["fanout", "map", "pipeline", "continuous", "improve", "solve"], "description": "fanout (default): same goal, best verified wins. map: one agent per item. pipeline: plan, implement, review. continuous: coordinator keeps spawning work until the budget ends. improve: self-improving rounds (see throng_improve). solve: issue resolution (reproduction tests, candidate patches, selection matrix)."},
                 "items": {"type": "string", "description": "map pattern: newline-separated work items (or a glob of files)."},
                 "provider": {"type": "string", "enum": ["ollama", "anthropic", "openai"], "description": "Model provider (default ollama, local and free)."},
                 "model": {"type": "string", "description": "Model name (default: qwen3.8:27b for ollama)."},
@@ -37,6 +37,10 @@ fn tools() -> Value {
                 "max_steps": {"type": "integer", "description": "Tool steps per agent (default 24)."},
                 "budget_tokens": {"type": "integer", "description": "Stop the swarm after this many tokens."},
                 "budget_usd": {"type": "number", "description": "Stop the swarm after this spend (hosted providers)."},
+                "planner_model": {"type": "string", "description": "Optional model for the planner role (default: model)."},
+                "worker_model": {"type": "string", "description": "Optional model for worker agents (default: model)."},
+                "reviewer_model": {"type": "string", "description": "Optional model for the reviewer role (default: model)."},
+                "reflector_model": {"type": "string", "description": "Optional model for the reflector role (default: model)."},
                 "concurrency": {"type": "integer", "description": "Max concurrent model requests."}
             }}
         },
@@ -51,6 +55,10 @@ fn tools() -> Value {
                 "ambition": {"type": "string", "enum": ["both", "grow", "fix"], "description": "grow: build new features, commands, tools and integrations. fix: harden what exists. both (default): about half each."},
                 "provider": {"type": "string", "enum": ["ollama", "anthropic", "openai"]},
                 "model": {"type": "string"},
+                "planner_model": {"type": "string", "description": "Optional model for the planner role (default: model)."},
+                "worker_model": {"type": "string", "description": "Optional model for worker agents (default: model)."},
+                "reviewer_model": {"type": "string", "description": "Optional model for the reviewer role (default: model)."},
+                "reflector_model": {"type": "string", "description": "Optional model for the reflector role (default: model)."},
                 "budget_tokens": {"type": "integer"},
                 "budget_usd": {"type": "number"}
             }}
@@ -186,7 +194,7 @@ async fn call(core: &Arc<Core>, name: &str, a: &Value) -> Result<Value> {
             let repo = s("repo").ok_or_else(|| anyhow!("repo is required"))?;
             let goal = s("goal").ok_or_else(|| anyhow!("goal is required"))?;
             let mut args = json!({"repo": repo, "goal": goal, "agents": a.get("agents").and_then(|v| v.as_u64()).unwrap_or(6)});
-            for k in ["pattern", "items", "provider", "model", "base_url"] {
+            for k in ["pattern", "items", "provider", "model", "base_url", "planner_model", "worker_model", "reviewer_model", "reflector_model"] {
                 if let Some(v) = s(k) {
                     args[k] = json!(v);
                 }
@@ -209,10 +217,13 @@ async fn call(core: &Arc<Core>, name: &str, a: &Value) -> Result<Value> {
         "throng_improve" => {
             let repo = s("repo").ok_or_else(|| anyhow!("repo is required"))?;
             let mut args = json!({"repo": repo, "goal": s("focus").unwrap_or_default(), "pattern": "improve", "agents": a.get("agents").and_then(|v| v.as_u64()).unwrap_or(6)});
-            for k in ["provider", "model", "ambition"] {
+            for k in ["provider", "model", "ambition", "planner_model", "worker_model", "reviewer_model", "reflector_model"] {
                 if let Some(v) = s(k) {
                     args[k] = json!(v);
                 }
+            }
+            if let Some(b) = a.get("batch").and_then(|v| v.as_bool()) {
+                args["batch"] = json!(b);
             }
             for k in ["rounds", "budget_tokens"] {
                 if let Some(v) = a.get(k).and_then(|v| v.as_u64()) {
@@ -280,13 +291,19 @@ async fn call(core: &Arc<Core>, name: &str, a: &Value) -> Result<Value> {
                 .iter()
                 .map(|it| match it["kind"].as_str().unwrap_or("") {
                     "text" => format!("[text] {}", clip(it["text"].as_str().unwrap_or("").trim(), 1500)),
-                    "tool" => format!(
-                        "[tool {}] {} -> {}{}",
-                        it["name"].as_str().unwrap_or(""),
-                        clip(it["args"].as_str().unwrap_or(""), 300),
-                        match it["ok"].as_bool() { Some(true) => "ok: ", Some(false) => "error: ", None => "(running)" },
-                        clip(it["result"].as_str().unwrap_or(""), 800)
-                    ) + &it["diff"].as_str().map(|d| format!("\n{}", clip(d, 3000))).unwrap_or_default(),
+                    "tool" => {
+                        format!(
+                            "[tool {}] {} -> {}{}",
+                            it["name"].as_str().unwrap_or(""),
+                            clip(it["args"].as_str().unwrap_or(""), 300),
+                            match it["ok"].as_bool() {
+                                Some(true) => "ok: ",
+                                Some(false) => "error: ",
+                                None => "(running)",
+                            },
+                            clip(it["result"].as_str().unwrap_or(""), 800)
+                        ) + &it["diff"].as_str().map(|d| format!("\n{}", clip(d, 3000))).unwrap_or_default()
+                    }
                     "check" => format!("[check] {}", it["check"]["summary"].as_str().unwrap_or("")),
                     "state" => format!("[state] {} {}", it["state"].as_str().unwrap_or(""), it["detail"].as_str().unwrap_or("")),
                     "guard" => format!("[guard] {}", it["event"]["detail"].as_str().unwrap_or("")),
@@ -296,7 +313,15 @@ async fn call(core: &Arc<Core>, name: &str, a: &Value) -> Result<Value> {
                 })
                 .collect();
             let row = &v["row"];
-            Ok(text(format!("{} ({}) state={} steps={} tokens={}\n\n{}", agent, row["role"].as_str().unwrap_or("?"), row["state"].as_str().unwrap_or("?"), row["steps"], row["tokens"], lines.join("\n\n"))))
+            Ok(text(format!(
+                "{} ({}) state={} steps={} tokens={}\n\n{}",
+                agent,
+                row["role"].as_str().unwrap_or("?"),
+                row["state"].as_str().unwrap_or("?"),
+                row["steps"],
+                row["tokens"],
+                lines.join("\n\n")
+            )))
         }
         "throng_apply" => {
             let files = core.apply(s("id").as_deref())?;

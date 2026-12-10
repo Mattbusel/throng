@@ -80,11 +80,7 @@ impl Provider for OpenAi {
             body["seed"] = json!(s);
         }
         if req.native_tools && !req.tools.is_empty() {
-            body["tools"] = json!(req
-                .tools
-                .iter()
-                .map(|t| json!({"type": "function", "function": {"name": t.name, "description": t.description, "parameters": t.parameters}}))
-                .collect::<Vec<_>>());
+            body["tools"] = json!(req.tools.iter().map(|t| json!({"type": "function", "function": {"name": t.name, "description": t.description, "parameters": t.parameters}})).collect::<Vec<_>>());
         }
         let mut rb = self.http.post(format!("{}/chat/completions", self.base)).json(&body);
         for (n, v) in &self.headers {

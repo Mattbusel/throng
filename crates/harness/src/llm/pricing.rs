@@ -25,12 +25,7 @@ fn provider_id(kind: &str) -> Option<&'static str> {
 }
 
 fn convert(p: &llm_prices::Price) -> Option<ModelPrice> {
-    Some(ModelPrice {
-        input: p.input?,
-        output: p.output?,
-        cache_read: p.cache_read,
-        cache_write: p.cache_write("5m").or_else(|| p.cache_write.first().map(|(_, v)| *v)),
-    })
+    Some(ModelPrice { input: p.input?, output: p.output?, cache_read: p.cache_read, cache_write: p.cache_write("5m").or_else(|| p.cache_write.first().map(|(_, v)| *v)) })
 }
 
 /// Price for a model on a provider kind; tries the provider-specific row, then a plain lookup.
@@ -48,6 +43,15 @@ pub fn price_for(provider_kind: &str, model: &str) -> Option<ModelPrice> {
         }
     }
     llm_prices::lookup(model).and_then(convert)
+}
+
+/// Batch API price (half price where the price table lists it). `None` when the
+/// model has no batch price listed.
+pub fn batch_price_for(provider_kind: &str, model: &str) -> Option<ModelPrice> {
+    let model = model.trim().trim_start_matches("models/");
+    let row = provider_id(provider_kind).and_then(|id| llm_prices::lookup_provider(id, model)).or_else(|| llm_prices::lookup(model))?;
+    let base = convert(row)?;
+    Some(ModelPrice { input: row.batch_input?, output: row.batch_output?, cache_read: base.cache_read.map(|c| c / 2.0), cache_write: base.cache_write.map(|c| c / 2.0) })
 }
 
 /// Cost in USD. `input_tokens` excludes cached tokens; cache tokens are billed at their own rates

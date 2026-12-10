@@ -47,12 +47,7 @@ fn single_package_ids_unchanged() {
 
 #[test]
 fn colliding_targets_are_distinct() {
-    let lines = vec![
-        art(ENGINE, "test", "it"),
-        art(HARNESS, "test", "it"),
-        art(ENGINE, "bin", "cli"),
-        art(HARNESS, "bin", "cli"),
-    ];
+    let lines = vec![art(ENGINE, "test", "it"), art(HARNESS, "test", "it"), art(ENGINE, "bin", "cli"), art(HARNESS, "bin", "cli")];
     let v = ids(&lines);
     assert_eq!(v, vec!["test:throng-engine:it", "test:throng-harness:it", "bin:throng-engine:cli", "bin:throng-harness:cli"]);
     assert_eq!(make_unit_id(&UnitKind::Doc, "p", "t", true), "doc");

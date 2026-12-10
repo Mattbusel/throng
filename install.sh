@@ -31,6 +31,7 @@ target() {
     Darwin)
       # An x86_64 shell under Rosetta on Apple Silicon still gets the native build.
       if [ "$arch" = x86_64 ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)" = 1 ]; then arch=aarch64; fi
+      [ "$arch" = aarch64 ] || die "no prebuilt binary for Intel Macs; build from source: cargo install throng"
       echo "$arch-apple-darwin"
       ;;
     MINGW* | MSYS* | CYGWIN* | Windows_NT) die "on Windows use install.ps1: irm https://raw.githubusercontent.com/$REPO/main/install.ps1 | iex" ;;

@@ -6,13 +6,13 @@ use crate::compact;
 use crate::events::{AgentState, CheckBrief, SwarmEvent};
 use crate::llm::sched::{BudgetState, LlmError, LlmScheduler};
 use crate::llm::{ChatRequest, Message, ToolCall};
+use crate::swarm::{changed_between, measurable_gain};
 use crate::tools::{self, Emit, ToolCtx};
 use regex::Regex;
 use serde_json::Value;
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 use throng_engine::proc::tokio_util_cancel::Token;
-use crate::swarm::{changed_between, measurable_gain};
 use throng_engine::tree::WorkspaceState;
 use throng_engine::{CheckResult, Engine, Priority, Project};
 
@@ -57,6 +57,13 @@ pub struct AgentSpec {
     pub target: Option<Arc<Grade>>,
     /// Path prefixes the agent may write (empty: anywhere the guard allows).
     pub writable: Vec<String>,
+    /// Per-agent notes that must stay out of the shared prefix: the project
+    /// knowledge briefing (which differs per agent through the lesson holdout)
+    /// and tool-request news. Sent with the agent's own task.
+    pub notes: String,
+    /// The repository map rendered once for the whole swarm (focused on the
+    /// goal) and reused by every worker. None: render it here.
+    pub repo_map: Option<Arc<str>>,
 }
 
 /// A test-suite score: how many tests pass and which fail.
@@ -74,6 +81,24 @@ impl Grade {
         let failing: std::collections::BTreeSet<String> = r.units.iter().flat_map(|u| u.failing.iter().cloned()).collect();
         let ran = r.units.iter().any(|u| u.counts.is_some());
         Grade { passed: c.passed as u64, failing, ran }
+    }
+
+    /// Does `after` hold the line over this baseline: the suite ran and no
+    /// test that passed here now fails? Pre-existing failures are tolerated.
+    pub fn held_by(&self, after: &Grade) -> (bool, String) {
+        let broke: Vec<&String> = after.failing.iter().filter(|t| !self.failing.contains(*t)).collect();
+        let ok = after.ran && broke.is_empty();
+        let mut d = String::new();
+        if !after.ran {
+            d.push_str("the test suite did not build or run");
+        }
+        if !broke.is_empty() {
+            if !d.is_empty() {
+                d.push_str("; ");
+            }
+            d.push_str(&format!("newly failing: {}", broke.iter().take(8).map(|s| s.as_str()).collect::<Vec<_>>().join(", ")));
+        }
+        (ok, d)
     }
 
     /// Is `after` progress over `self`: more tests pass, and none that passed now fails?
@@ -144,9 +169,16 @@ fn system_prompt(spec: &AgentSpec, rt: &Runtime) -> String {
         Role::Reflector => "You are the reflector. You read what the agents of the last round tried, what the verification engine said, and the code, and you write down durable lessons that will make the next round's agents succeed more often: where things live, conventions the code follows, traps that made agents fail and how to avoid them. Do not edit files. Each lesson must be a specific, checkable fact about this repository, not general advice. Call finish with `summary` set to a JSON array of lesson strings.",
         Role::Reviewer => "You are the reviewer. The workers' changes are already applied to your workspace. Run `check`, read the diffs of changed files, fix any problems with small edits, and make sure the check passes before you finish.",
     };
+    // Workers of one swarm share this prompt byte for byte (their id, task and
+    // notes come later, in the per-agent message), so providers cache it once
+    // for all of them. Single-agent roles keep their id here.
+    let who = if spec.role == Role::Worker {
+        "You are one worker agent in a throng swarm. Workers are named `agent w-<n>`; your own id and task come in the last message.".to_string()
+    } else {
+        format!("You are agent {} in a throng swarm.", spec.id)
+    };
     let mut s = format!(
-        "{role}\nYou are agent {} in a throng swarm. You work in your own isolated copy of the repository; other agents cannot see your edits until the swarm merges verified work.\n\nRules:\n- Explore with repo_map, list_files, search and read_file before editing. Keep edits minimal and on task.\n- `check` runs the project's real build and tests through the verification engine (results are cached by content, so repeating it is cheap). Never claim tests pass unless `check` said PASS.\n- Commands run offline. git push, the GitHub CLI, network tools and secret files are blocked by the guard; do not try to work around it.\n- If an open-source tool you know of would make the task much easier and it is not installed, call request_tool once with its name, why, and install command; the user decides. Do not wait for it.\n- When you are done, call finish with a short summary of what you changed and why.\n",
-        spec.id
+        "{role}\n{who} You work in your own isolated copy of the repository; other agents cannot see your edits until the swarm merges verified work.\n\nRules:\n- Explore with repo_map, list_files, search and read_file before editing. Keep edits minimal and on task.\n- `check` runs the project's real build and tests through the verification engine (results are cached by content, so repeating it is cheap). Never claim tests pass unless `check` said PASS.\n- Commands run offline. git push, the GitHub CLI, network tools and secret files are blocked by the guard; do not try to work around it.\n- If an open-source tool you know of would make the task much easier and it is not installed, call request_tool once with its name, why, and install command; the user decides. Do not wait for it.\n- When you are done, call finish with a short summary of what you changed and why.\n"
     );
     if !rt.native_tools {
         s.push_str("\n");
@@ -156,14 +188,36 @@ fn system_prompt(spec: &AgentSpec, rt: &Runtime) -> String {
             s.push_str(&format!("- {}({}): {}\n", t.name, props, t.description));
         }
     }
-    s.push_str(&format!("\nRepository: {} ({:?} project). Check profiles: {}.\n", rt.project.name, rt.project.kind, rt.project.profiles.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ")));
+    s.push_str(&format!(
+        "\nRepository: {} ({:?} project). Check profiles: {}.\n",
+        rt.project.name,
+        rt.project.kind,
+        rt.project.profiles.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ")
+    ));
     if spec.role == Role::Worker {
-        s.push_str(&repo_map_section(&spec.start, &format!("{}\n{}", spec.task, spec.goal), crate::repomap::DEFAULT_PROMPT_TOKENS));
+        match &spec.repo_map {
+            Some(m) => s.push_str(m),
+            None => s.push_str(&repo_map_section(&spec.start, &spec.goal, crate::repomap::DEFAULT_PROMPT_TOKENS)),
+        }
     }
     if !spec.context.is_empty() {
         s.push_str(&format!("\n{}\n", spec.context));
     }
     s
+}
+
+/// The opening of every agent's conversation, in cache order: (1) the shared
+/// system prompt, (2) the shared swarm goal (a cache breakpoint ends each of
+/// these), then (3) the part that differs per agent: id, task, scope, notes.
+pub fn initial_messages(spec: &AgentSpec, rt: &Runtime) -> Vec<Message> {
+    let mut own = format!("You are agent {}.\n\nYour task: {}", spec.id, spec.task);
+    if !spec.scope.is_empty() {
+        own.push_str(&format!("\n\nYour scope (files you own): {}", spec.scope.join(", ")));
+    }
+    if !spec.notes.trim().is_empty() {
+        own.push_str(&format!("\n\n{}", spec.notes.trim()));
+    }
+    vec![Message::system(system_prompt(spec, rt)), Message::user(format!("Goal of the swarm: {}", spec.goal)).cached(), Message::user(own)]
 }
 
 /// A short repository map for a system prompt, focused on the task: the
@@ -236,10 +290,13 @@ const ARG_KEYS: &[&str] = &["path", "old", "new", "content", "pattern", "glob", 
 fn salvage_args(s: &str) -> Option<Value> {
     static KEY: OnceLock<Regex> = OnceLock::new();
     let re = KEY.get_or_init(|| Regex::new(&format!(r#""({})"\s*:\s*"#, ARG_KEYS.join("|"))).unwrap());
-    let hits: Vec<(usize, usize, String)> = re.captures_iter(s).map(|c| {
-        let m = c.get(0).unwrap();
-        (m.start(), m.end(), c[1].to_string())
-    }).collect();
+    let hits: Vec<(usize, usize, String)> = re
+        .captures_iter(s)
+        .map(|c| {
+            let m = c.get(0).unwrap();
+            (m.start(), m.end(), c[1].to_string())
+        })
+        .collect();
     if hits.is_empty() {
         return None;
     }
@@ -405,9 +462,14 @@ fn parse_loose_calls(text: &str, start_id: usize) -> Vec<ToolCall> {
         static NAMED: OnceLock<Regex> = OnceLock::new();
         static CHILD: OnceLock<Regex> = OnceLock::new();
         let named = NAMED.get_or_init(|| Regex::new(r#"<([a-z_]+)((?:\s+[A-Za-z_]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(/?)>"#).unwrap());
-        let child = CHILD.get_or_init(|| Regex::new(r#"(?s)<([a-z_]+)>
+        let child = CHILD.get_or_init(|| {
+            Regex::new(
+                r#"(?s)<([a-z_]+)>
 ?(.*?)
-?</([a-z_]+)>"#).unwrap());
+?</([a-z_]+)>"#,
+            )
+            .unwrap()
+        });
         let mut pos = 0;
         while let Some(c) = named.captures_at(text, pos) {
             let m = c.get(0).unwrap();
@@ -515,7 +577,7 @@ pub async fn run_agent(spec: AgentSpec, rt: Runtime) -> AgentResult {
         writable: spec.writable.clone(),
         target: spec.target.clone(),
     };
-    let mut msgs = vec![Message::system(system_prompt(&spec, &rt)), Message::user(format!("Goal of the swarm: {}\n\nYour task: {}", spec.goal, spec.task))];
+    let mut msgs = initial_messages(&spec, &rt);
     let tools = if rt.native_tools { tools::specs() } else { vec![] };
     let mut steps = 0;
     let mut summary = String::new();
@@ -662,14 +724,7 @@ pub async fn run_agent(spec: AgentSpec, rt: Runtime) -> AgentResult {
                 set_state(AgentState::Blocked, &out.content);
                 last_state = AgentState::Blocked;
             }
-            emit(SwarmEvent::ToolResult {
-                agent: id.clone(),
-                call_id: c.id.clone(),
-                name: c.name.clone(),
-                ok: out.ok,
-                preview: out.content.chars().take(400).collect(),
-                diff: out.diff.clone(),
-            });
+            emit(SwarmEvent::ToolResult { agent: id.clone(), call_id: c.id.clone(), name: c.name.clone(), ok: out.ok, preview: out.content.chars().take(400).collect(), diff: out.diff.clone() });
             if let Some(s) = out.finish {
                 summary = s;
                 finished = true;
@@ -751,23 +806,7 @@ pub async fn run_agent(spec: AgentSpec, rt: Runtime) -> AgentResult {
     let tokens = rt.budget.agent_tokens(&id);
     set_state(state, &summary);
     emit(SwarmEvent::AgentDone { agent: id.clone(), state, summary: summary.chars().take(600).collect(), files_changed, added, removed, steps, tokens });
-    AgentResult {
-        id,
-        role: spec.role,
-        state,
-        summary,
-        final_state,
-        check,
-        steps,
-        tokens,
-        files_changed,
-        added,
-        removed,
-        error,
-        wall_ms: t0.elapsed().as_millis() as u64,
-        transcript: msgs,
-        lessons,
-    }
+    AgentResult { id, role: spec.role, state, summary, final_state, check, steps, tokens, files_changed, added, removed, error, wall_ms: t0.elapsed().as_millis() as u64, transcript: msgs, lessons }
 }
 
 #[cfg(test)]
@@ -805,16 +844,22 @@ mod tests {
         assert_eq!((q[0].name.as_str(), q[0].args["path"].as_str(), q[0].args["old"].as_str()), ("edit_file", Some("src/a.rs"), Some("fn a() {}")));
         assert!(parse_text_calls("the <tool sandwich> is not a tool", 0).is_empty());
         // The tool name as the tag (a qwen3.5 worker wrote the first one).
-        let n = parse_text_calls("Now I verify.
-<check profile=\"test\"></check>", 0);
+        let n = parse_text_calls(
+            "Now I verify.
+<check profile=\"test\"></check>",
+            0,
+        );
         assert_eq!((n[0].name.as_str(), n[0].args["profile"].as_str()), ("check", Some("test")));
         let n = parse_text_calls("<read_file path=\"src/a.rs\" start=\"5\"/>", 0);
         assert_eq!((n[0].args["path"].as_str(), n[0].args["start"].as_u64()), (Some("src/a.rs"), Some(5)));
-        let n = parse_text_calls("<edit_file>
+        let n = parse_text_calls(
+            "<edit_file>
 <path>src/a.rs</path>
 <old>fn a() {}</old>
 <new>fn a() { b() }</new>
-</edit_file>", 0);
+</edit_file>",
+            0,
+        );
         assert_eq!((n[0].args["path"].as_str(), n[0].args["new"].as_str()), (Some("src/a.rs"), Some("fn a() { b() }")));
         let n = parse_text_calls("<todo>{\"items\": [{\"text\": \"x\", \"status\": \"pending\"}]}</todo>", 0);
         assert_eq!(n[0].name, "todo");

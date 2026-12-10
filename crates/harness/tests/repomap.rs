@@ -283,10 +283,7 @@ fn extracts_java_c_cpp_and_regex_fallback() {
 }
 
 fn ranking_sources() -> Vec<(String, String)> {
-    let mut v = vec![(
-        "src/core.rs".to_string(),
-        "pub fn heavily_used_helper(x: u32) -> u32 { x }\npub fn rarely_touched_thing() {}\npub struct CoreConfig;\n".to_string(),
-    )];
+    let mut v = vec![("src/core.rs".to_string(), "pub fn heavily_used_helper(x: u32) -> u32 { x }\npub fn rarely_touched_thing() {}\npub struct CoreConfig;\n".to_string())];
     for (i, name) in ["alpha", "beta", "gamma", "delta"].iter().enumerate() {
         v.push((
             format!("src/{name}.rs"),

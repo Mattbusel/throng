@@ -208,11 +208,8 @@ impl Swarm {
             round_end.cancel();
             // Best first, then merge one at a time, keeping a merge only if
             // the merged code is still progress over what we had.
-            let mut winners: Vec<(u64, AgentResult)> = results
-                .iter()
-                .filter(|r| r.state == AgentState::Verified && r.files_changed > 0)
-                .map(|r| (r.check.as_ref().map(|c| Grade::of(c).passed).unwrap_or(0), r.clone()))
-                .collect();
+            let mut winners: Vec<(u64, AgentResult)> =
+                results.iter().filter(|r| r.state == AgentState::Verified && r.files_changed > 0).map(|r| (r.check.as_ref().map(|c| Grade::of(c).passed).unwrap_or(0), r.clone())).collect();
             winners.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.id.cmp(&b.1.id)));
             let mut merged = integration.clone();
             let mut merged_grade = cur.clone();
@@ -244,14 +241,7 @@ impl Swarm {
                 }
             }
             self.emit(SwarmEvent::Merge { agents: kept.clone(), ok: !kept.is_empty(), detail: notes.join("; ") });
-            let line = format!(
-                "round {}: {} -> {} of {total_tests} tests pass; kept {} of {} agents",
-                round + 1,
-                cur.passed,
-                merged_grade.passed,
-                kept.len(),
-                results.len()
-            );
+            let line = format!("round {}: {} -> {} of {total_tests} tests pass; kept {} of {} agents", round + 1, cur.passed, merged_grade.passed, kept.len(), results.len());
             self.log(line.clone());
             history.push(line);
             if kept.is_empty() {
@@ -402,14 +392,24 @@ mod tests {
         // failures, each query line is unique.
         let mut blocks = BTreeMap::new();
         for i in 0..8 {
-            blocks.insert(format!("q_{i}"), format!("1 of 10 records failed in x chunk {i}:
+            blocks.insert(
+                format!("q_{i}"),
+                format!(
+                    "1 of 10 records failed in x chunk {i}:
   line {i}0: query failed: not implemented
-    sql: SELECT x{i}, y{i} FROM t{i}"));
+    sql: SELECT x{i}, y{i} FROM t{i}"
+                ),
+            );
         }
         for i in 0..2 {
-            blocks.insert(format!("s_{i}"), format!("1 of 10 records failed in x chunk {i}:
+            blocks.insert(
+                format!("s_{i}"),
+                format!(
+                    "1 of 10 records failed in x chunk {i}:
   line {i}5: statement failed: no such table: v{i}
-    sql: CREATE VIEW v{i} AS SELECT 1"));
+    sql: CREATE VIEW v{i} AS SELECT 1"
+                ),
+            );
         }
         let c = cluster_failures(&blocks);
         assert_eq!(c.len(), 2, "{:?}", c.iter().map(|c| &c.key).collect::<Vec<_>>());

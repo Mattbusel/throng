@@ -19,12 +19,15 @@ pub mod forge;
 pub mod guard;
 pub mod knowledge;
 pub mod llm;
+pub mod mcp_client;
 pub mod ollama_mgr;
+pub mod redact;
 pub mod repo;
 pub mod repomap;
 pub mod requests;
 pub mod session;
 pub mod swarm;
 pub mod tools;
+pub mod traces;
 
 pub use swarm::{Ambition, Pattern, Swarm, SwarmResult, SwarmSpec};

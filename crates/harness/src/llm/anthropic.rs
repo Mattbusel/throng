@@ -48,8 +48,7 @@ pub const CACHE_WRITE_MULT: f64 = 1.25;
 /// Full price row for an Anthropic model, cache rates included. Rows that
 /// lack cache rates get Anthropic's standard multipliers.
 pub fn anthropic_model_price(model: &str) -> Option<pricing::ModelPrice> {
-    let p = pricing::price_for("anthropic", model)
-        .or_else(|| anthropic_price(model).map(|(input, output)| pricing::ModelPrice { input, output, cache_read: None, cache_write: None }))?;
+    let p = pricing::price_for("anthropic", model).or_else(|| anthropic_price(model).map(|(input, output)| pricing::ModelPrice { input, output, cache_read: None, cache_write: None }))?;
     Some(pricing::ModelPrice { cache_read: p.cache_read.or(Some(p.input * CACHE_READ_MULT)), cache_write: p.cache_write.or(Some(p.input * CACHE_WRITE_MULT)), ..p })
 }
 
@@ -60,7 +59,9 @@ fn ephemeral() -> serde_json::Value {
     json!({"type": "ephemeral"})
 }
 
-fn to_wire(msgs: &[Message]) -> (String, Vec<serde_json::Value>) {
+/// Wire messages plus the indices of those that end a shared prefix (`Message::cache`).
+fn to_wire(msgs: &[Message]) -> (String, Vec<serde_json::Value>, Vec<usize>) {
+    let mut pinned = Vec::new();
     let mut system = String::new();
     let mut out: Vec<serde_json::Value> = Vec::new();
     for m in msgs {
@@ -71,7 +72,12 @@ fn to_wire(msgs: &[Message]) -> (String, Vec<serde_json::Value>) {
                 }
                 system.push_str(&m.content);
             }
-            Role::User => out.push(json!({"role": "user", "content": [{"type": "text", "text": m.content}]})),
+            Role::User => {
+                if m.cache {
+                    pinned.push(out.len());
+                }
+                out.push(json!({"role": "user", "content": [{"type": "text", "text": m.content}]}))
+            }
             Role::Assistant => {
                 let content = if let Some(raw) = &m.raw {
                     // Replayed verbatim, minus any cache breakpoint: those are
@@ -110,7 +116,7 @@ fn to_wire(msgs: &[Message]) -> (String, Vec<serde_json::Value>) {
             }
         }
     }
-    (system, out)
+    (system, out, pinned)
 }
 
 /// Put a cache breakpoint on the last content block of a wire message that
@@ -143,8 +149,8 @@ fn mark_last_block(msg: &mut serde_json::Value) -> bool {
 /// the fourth breakpoint keeps that hit even when one step adds more blocks
 /// than the API's cache lookback covers. Never more than
 /// [`MAX_CACHE_BREAKPOINTS`]; `tools` and `system` are omitted when empty.
-pub(crate) fn build_body(req: &ChatRequest) -> serde_json::Value {
-    let (system, mut messages) = to_wire(&req.messages);
+pub fn build_body(req: &ChatRequest) -> serde_json::Value {
+    let (system, mut messages, pinned) = to_wire(&req.messages);
     let mut left = MAX_CACHE_BREAKPOINTS;
     let mut body = json!({
         "model": req.model,
@@ -152,8 +158,7 @@ pub(crate) fn build_body(req: &ChatRequest) -> serde_json::Value {
         "stream": true,
     });
     if !req.tools.is_empty() {
-        let mut tools: Vec<serde_json::Value> =
-            req.tools.iter().map(|t| json!({"name": t.name, "description": t.description, "input_schema": t.parameters, "eager_input_streaming": true})).collect();
+        let mut tools: Vec<serde_json::Value> = req.tools.iter().map(|t| json!({"name": t.name, "description": t.description, "input_schema": t.parameters, "eager_input_streaming": true})).collect();
         if let Some(last) = tools.last_mut() {
             last["cache_control"] = ephemeral();
             left -= 1;
@@ -164,7 +169,14 @@ pub(crate) fn build_body(req: &ChatRequest) -> serde_json::Value {
         body["system"] = json!([{"type": "text", "text": system, "cache_control": ephemeral()}]);
         left -= 1;
     }
-    let user_turns: Vec<usize> = messages.iter().enumerate().rev().filter(|(_, m)| m["role"] == "user").map(|(i, _)| i).take(2).collect();
+    // Shared-prefix ends (the swarm goal message) come first: they are what
+    // other agents hit, so they outrank the rolling per-conversation points.
+    for &i in &pinned {
+        if left > 0 && mark_last_block(&mut messages[i]) {
+            left -= 1;
+        }
+    }
+    let user_turns: Vec<usize> = messages.iter().enumerate().rev().filter(|(i, m)| m["role"] == "user" && !pinned.contains(i)).map(|(i, _)| i).take(2).collect();
     for i in user_turns {
         if left == 0 {
             break;
@@ -307,15 +319,7 @@ impl Provider for Anthropic {
         };
         let t0 = Instant::now();
         let body = build_body(req);
-        let resp = self
-            .http
-            .post(format!("{}/v1/messages", self.base))
-            .header("x-api-key", key)
-            .header("anthropic-version", "2023-06-01")
-            .json(&body)
-            .send()
-            .await
-            .map_err(ProviderError::network)?;
+        let resp = self.http.post(format!("{}/v1/messages", self.base)).header("x-api-key", key).header("anthropic-version", "2023-06-01").json(&body).send().await.map_err(ProviderError::network)?;
         let status = resp.status().as_u16();
         if status != 200 {
             let ra = retry_after(resp.headers());
@@ -351,7 +355,7 @@ mod tests {
             Message::tool("a", "one"),
             Message::tool("b", "two"),
         ];
-        let (sys, wire) = to_wire(&msgs);
+        let (sys, wire, _) = to_wire(&msgs);
         assert_eq!(sys, "sys");
         assert_eq!(wire.len(), 3);
         assert_eq!(wire[2]["content"].as_array().unwrap().len(), 2);

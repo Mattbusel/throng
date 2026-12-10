@@ -1,0 +1,14 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "throng",
+  "description": "throng for Claude Code: verified checks and parallel agent swarms. Only changes your build and tests passed come back.",
+  "owner": { "name": "Tensorust", "email": "mattbusel@tensorust.com" },
+  "plugins": [
+    {
+      "name": "throng",
+      "description": "Verify Claude's work with your real build and tests through throng's shared engine, and hand hard tasks to a swarm of agents that returns only a verified patch.",
+      "source": "./editors/claude-code",
+      "homepage": "https://github.com/Mattbusel/throng"
+    }
+  ]
+}

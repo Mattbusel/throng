@@ -4369,11 +4369,12 @@ dependencies = [
 
 [[package]]
 name = "throng"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-trait",
  "axum",
+ "base64 0.22.1",
  "clap",
  "crossterm",
  "futures",
@@ -4391,15 +4392,17 @@ dependencies = [
  "throng-engine",
  "throng-harness",
  "tokio",
+ "toml 0.8.2",
  "tracing",
  "windows-sys 0.59.0",
 ]
 
 [[package]]
 name = "throng-engine"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
+ "axum",
  "blake3",
  "file-id",
  "globset",
@@ -4407,8 +4410,10 @@ dependencies = [
  "libc",
  "parking_lot",
  "rayon",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
+ "similar",
  "tempfile",
  "tokio",
  "toml 0.8.2",
@@ -4418,7 +4423,7 @@ dependencies = [
 
 [[package]]
 name = "throng-harness"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-trait",

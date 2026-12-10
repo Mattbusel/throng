@@ -109,11 +109,11 @@ try {
   await p.context().close();
 
   // 5. compact sidebar layout
-  p = await page(`${base}?demo&mode=compact&speed=4`, 380, 900);
+  p = await page(`${base}?demo&mode=compact&layout=swarm&speed=4`, 380, 900);
   await p.waitForTimeout(40_000);
   await shot(p, "compact-running");
   await p.context().close();
-  p = await page(`${base}?demo&mode=compact&speed=60`, 380, 900);
+  p = await page(`${base}?demo&mode=compact&layout=swarm&speed=60`, 380, 900);
   await p.waitForFunction(() => window.throng?.store?.result, null, { timeout: 60_000 });
   await p.waitForTimeout(1200);
   await shot(p, "compact-done");

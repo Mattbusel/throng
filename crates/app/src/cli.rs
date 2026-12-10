@@ -25,7 +25,7 @@ pub struct RunArgs {
     pub model: Option<String>,
     #[arg(long)]
     pub base_url: Option<String>,
-    /// fanout | map | pipeline | continuous
+    /// fanout | map | pipeline | continuous | improve | target | solve
     #[arg(long, default_value = "fanout")]
     pub pattern: String,
     /// Map pattern: one work item per file matching this glob.
@@ -68,6 +68,39 @@ pub struct RunArgs {
     /// Target: minutes per round (agents are stopped and graded at the end).
     #[arg(long)]
     pub round_minutes: Option<f64>,
+    /// Model for the planner role (default: --model).
+    #[arg(long)]
+    pub planner_model: Option<String>,
+    /// Provider for the planner role (default: --provider).
+    #[arg(long)]
+    pub planner_provider: Option<String>,
+    /// Model for the worker role (default: --model).
+    #[arg(long)]
+    pub worker_model: Option<String>,
+    /// Provider for the worker role (default: --provider).
+    #[arg(long)]
+    pub worker_provider: Option<String>,
+    /// Model for the reviewer role (default: --model).
+    #[arg(long)]
+    pub reviewer_model: Option<String>,
+    /// Provider for the reviewer role (default: --provider).
+    #[arg(long)]
+    pub reviewer_provider: Option<String>,
+    /// Model for the reflector role (default: --model).
+    #[arg(long)]
+    pub reflector_model: Option<String>,
+    /// Provider for the reflector role (default: --provider).
+    #[arg(long)]
+    pub reflector_provider: Option<String>,
+    /// Send requests through the Anthropic Message Batches / OpenAI Batch API
+    /// (50% price, slower) when the provider has one.
+    #[arg(long)]
+    pub batch: bool,
+    /// Cost ladder candidate as provider/model (repeatable). Workers start on
+    /// the cheapest with a verified success for this repo and task kind and
+    /// move up a rung per failed verification. Default: [models] pool in the repo config.
+    #[arg(long)]
+    pub ladder: Vec<String>,
 }
 
 fn stamp(t0: Instant) -> String {
@@ -84,6 +117,11 @@ pub async fn run(a: RunArgs, data_dir: Option<PathBuf>) -> anyhow::Result<i32> {
         "budget_tokens": a.budget_tokens, "budget_usd": a.budget_usd, "concurrency": a.concurrency,
         "tuned_ollama": a.tuned_ollama, "num_ctx": a.num_ctx, "apply": a.apply, "allow_network": a.allow_network,
         "rounds": a.rounds, "writable": a.writable, "ledger": a.ledger, "minutes": a.minutes, "round_minutes": a.round_minutes,
+        "planner_model": a.planner_model, "planner_provider": a.planner_provider,
+        "worker_model": a.worker_model, "worker_provider": a.worker_provider,
+        "reviewer_model": a.reviewer_model, "reviewer_provider": a.reviewer_provider,
+        "reflector_model": a.reflector_model, "reflector_provider": a.reflector_provider,
+        "batch": a.batch, "ladder": a.ladder,
     });
     let id = core.start(args).await?;
     let swarm = core.swarm(Some(&id)).expect("swarm");
@@ -173,6 +211,39 @@ pub async fn check(repo: PathBuf, profile: Option<String>, data_dir: Option<Path
     Ok(if r.ok { 0 } else { 2 })
 }
 
+/// `throng stats`: how the cost of verified changes on this repo trends.
+pub fn stats(repo: PathBuf, json_out: bool, data_dir: Option<PathBuf>) -> anyhow::Result<i32> {
+    let dir = data_dir.unwrap_or_else(throng_engine::default_data_dir);
+    let k = throng_harness::knowledge::Knowledge::open(&dir, &repo);
+    let view = k.cost_curve_view();
+    if json_out {
+        println!("{}", serde_json::to_string_pretty(&view)?);
+        return Ok(0);
+    }
+    let c = k.cost_curve();
+    println!("repo {}", repo.display());
+    println!("verified changes  {}   total ${:.4}  {} tokens", c.verified, c.total_usd, c.total_tokens);
+    if c.verified == 0 {
+        println!("no verified changes recorded yet");
+        return Ok(0);
+    }
+    let n = c.verified.min(10);
+    println!("first {n:<2} median   ${:.4}", c.first_median_usd);
+    println!("last  {n:<2} median   ${:.4}", c.last_median_usd);
+    match c.ratio {
+        Some(r) if c.verified >= 2 => println!("ratio last/first  {r:.2}  ({})", if r < 1.0 { format!("{:.0}% cheaper", (1.0 - r) * 100.0) } else { format!("{:.0}% costlier", (r - 1.0) * 100.0) }),
+        _ => println!("ratio last/first  n/a (needs verified changes with a cost)"),
+    }
+    if let Some(models) = view["models"].as_object() {
+        for (kind, ms) in models {
+            for (m, st) in ms.as_object().into_iter().flatten() {
+                println!("  {kind:<9} {m:<40} {} attempts {} verified  {} tokens  ${:.4}", st["attempts"], st["verified"], st["tokens"], st["cost_usd"].as_f64().unwrap_or(0.0));
+            }
+        }
+    }
+    Ok(0)
+}
+
 /// `throng grade`: score, failure groups, and progress against a baseline.
 pub async fn grade(repo: PathBuf, baseline: Option<PathBuf>, save: Option<PathBuf>, groups: usize, json_out: bool, agent: String, data_dir: Option<PathBuf>) -> anyhow::Result<i32> {
     use throng_harness::agent::Grade;
@@ -247,4 +318,26 @@ pub async fn forge(request: PathBuf, data_dir: Option<PathBuf>) -> anyhow::Resul
             Ok(2)
         }
     }
+}
+
+/// `throng export-traces`: verified work as training data.
+pub fn export_traces(out: PathBuf, repo: Option<PathBuf>, since: Option<String>, only_verified: bool, format: String, data_dir: Option<PathBuf>) -> anyhow::Result<i32> {
+    use throng_harness::traces;
+    let format = traces::Format::parse(&format).ok_or_else(|| anyhow::anyhow!("--format must be chat or sft"))?;
+    let since_ms = match since {
+        Some(s) => Some(traces::parse_since(&s).ok_or_else(|| anyhow::anyhow!("--since: expected YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS, got {s}"))?),
+        None => None,
+    };
+    let data_dir = data_dir.unwrap_or_else(throng_engine::default_data_dir);
+    let st = traces::export(&traces::Options { data_dir, repo, since_ms, only_verified, format }, &out)?;
+    eprintln!(
+        "throng: wrote {} record(s) to {} ({} verified; {} run folders, {} sessions; {} dropped for private keys)",
+        st.written,
+        out.display(),
+        st.verified,
+        st.runs,
+        st.sessions,
+        st.dropped_private_key
+    );
+    Ok(0)
 }

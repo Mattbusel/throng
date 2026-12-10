@@ -9,11 +9,14 @@
 //!   throng run --repo . --goal "..." --agents 8 --provider ollama
 //!   throng check --repo .        run the repo's tests through the verification engine
 //!   throng serve --port 7878     local bridge: the same UI and API over HTTP (127.0.0.1 only)
+//!   throng ci                    inside GitHub Actions: event -> swarm -> verified pull request
 //!   throng --selftest            headless self test
 //!   throng bench-llm | bench-runtime
 
 mod bench;
+mod cache_serve;
 mod bridge;
+mod ci;
 mod cli;
 mod core;
 mod forge;
@@ -68,6 +71,21 @@ struct Cli {
 }
 
 #[derive(Subcommand, Debug)]
+enum CacheCmd {
+    /// Serve a remote result cache (GET/PUT /v1/results/{key}), one file per key.
+    Serve {
+        #[arg(long, default_value_t = 7979)]
+        port: u16,
+        /// Directory holding the results.
+        #[arg(long)]
+        dir: PathBuf,
+        /// Name of the environment variable holding the bearer token.
+        #[arg(long)]
+        token_env: Option<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
 enum Cmd {
     /// Open the desktop app, optionally starting a swarm in it right away.
     App(AppArgs),
@@ -75,6 +93,9 @@ enum Cmd {
     Mcp,
     /// Run a swarm from the command line, no UI.
     Run(cli::RunArgs),
+    /// Inside GitHub Actions: turn the event into a goal, run a swarm and open
+    /// a pull request with the verified change. Exit 0 verified, 3 not, 1 error.
+    Ci(ci::CiArgs),
     /// Run a verified check of a repo through the engine (cached by content).
     Check {
         #[arg(long, default_value = ".")]
@@ -104,6 +125,32 @@ enum Cmd {
         #[arg(long, default_value = "grade")]
         agent: String,
     },
+    /// Cost trend of verified changes on a repo: first 10 vs last 10 (median
+    /// cost, ratio) and per-model counters.
+    Stats {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Export verified work as training data (JSON lines) for small local models.
+    ExportTraces {
+        #[arg(long)]
+        out: PathBuf,
+        /// Only attempts on this repository.
+        #[arg(long)]
+        repo: Option<PathBuf>,
+        /// Only attempts since this date (YYYY-MM-DD, or YYYY-MM-DDTHH:MM:SS).
+        #[arg(long)]
+        since: Option<String>,
+        /// Keep verified attempts only.
+        #[arg(long)]
+        only_verified: bool,
+        /// chat: every attempt with chosen/rejected labels; sft: {"messages": [...]} of verified attempts.
+        #[arg(long, default_value = "chat")]
+        format: String,
+    },
     /// Forge a tool: a swarm builds a Rust CLI from a JSON request (name,
     /// description, usage, examples) until its acceptance tests pass, then
     /// installs it in ~/throng-tools/bin.
@@ -113,6 +160,11 @@ enum Cmd {
     },
     /// List the tools throng has forged.
     Forged,
+    /// Shared result cache for a team.
+    Cache {
+        #[command(subcommand)]
+        cmd: CacheCmd,
+    },
     /// Serve the UI and API on 127.0.0.1 (for headless testing or a browser).
     Serve {
         /// Port on 127.0.0.1; 0 picks a free one. The first stdout line is JSON
@@ -249,10 +301,14 @@ fn main() {
                         eprintln!("throng: this build has no desktop app (built without the `desktop` feature). Run `throng serve` and open the URL it prints.");
                         Ok(2)
                     }
+                    Cmd::Cache { cmd: CacheCmd::Serve { port, dir, token_env } } => cache_serve::serve(port, dir, token_env).await,
                     Cmd::Mcp => mcp::serve(cli.data_dir.clone()).await,
                     Cmd::Run(a) => cli::run(a, cli.data_dir.clone()).await,
+                    Cmd::Ci(a) => ci::run(a, cli.data_dir.clone()).await,
                     Cmd::Check { repo, profile } => cli::check(repo, profile, cli.data_dir.clone()).await,
                     Cmd::Grade { repo, baseline, save, groups, json, agent } => cli::grade(repo, baseline, save, groups, json, agent, cli.data_dir.clone()).await,
+                    Cmd::Stats { repo, json } => cli::stats(repo, json, cli.data_dir.clone()),
+                    Cmd::ExportTraces { out, repo, since, only_verified, format } => cli::export_traces(out, repo, since, only_verified, format, cli.data_dir.clone()),
                     Cmd::Forge { request } => cli::forge(request, cli.data_dir.clone()).await,
                     Cmd::Forged => {
                         println!("{}", serde_json::to_string_pretty(&forge::listing())?);

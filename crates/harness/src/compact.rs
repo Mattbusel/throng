@@ -161,7 +161,12 @@ pub fn shrink_tool_output(label: &str, content: &str, limit: usize, notes: &mut 
 /// and the original task (the first user message).
 pub fn head_len(msgs: &[Message]) -> usize {
     match msgs.iter().position(|m| m.role == Role::User) {
-        Some(i) => i + 1,
+        // A swarm agent's task is a second leading user message (the first is
+        // the shared goal); it is part of the original task too.
+        Some(i) => match msgs.get(i + 1) {
+            Some(n) if n.role == Role::User && !is_summary(n) && !n.content.starts_with(TRIMMED_TAG) => i + 2,
+            _ => i + 1,
+        },
         None => msgs.iter().take_while(|m| m.role == Role::System).count(),
     }
 }
@@ -250,11 +255,8 @@ pub fn drop_oldest(msgs: &mut Vec<Message>, target_chars: usize) -> usize {
     let mut gone = vec![false; msgs.len()];
     let mut tool_units = 0;
     let mut others = 0;
-    let passes: [&dyn Fn(&Range<usize>) -> bool; 3] = [
-        &|r| unit_has_tools(msgs, r),
-        &|r| !unit_has_tools(msgs, r) && !r.clone().any(|i| is_summary(&msgs[i])),
-        &|r| r.clone().any(|i| is_summary(&msgs[i])),
-    ];
+    let passes: [&dyn Fn(&Range<usize>) -> bool; 3] =
+        [&|r| unit_has_tools(msgs, r), &|r| !unit_has_tools(msgs, r) && !r.clone().any(|i| is_summary(&msgs[i])), &|r| r.clone().any(|i| is_summary(&msgs[i]))];
     for (pass, wanted) in passes.iter().enumerate() {
         for r in all.iter().filter(|r| wanted(r)) {
             if total <= target_chars {
@@ -332,16 +334,22 @@ pub fn digest_request(head: &[Message], old: &[Message], budget_chars: usize) ->
             .map(|m| {
                 let text = match m.role {
                     Role::System => format!("SYSTEM: {}", clip_str(&m.content, 2_000)),
-                    Role::User if is_summary(m) => format!("EARLIER DIGEST:
-{}", m.content),
+                    Role::User if is_summary(m) => format!(
+                        "EARLIER DIGEST:
+{}",
+                        m.content
+                    ),
                     Role::User if is_tool_result(m) => format!("TOOL RESULT: {}", clip_str(&m.content, result_limit)),
                     Role::User => format!("USER: {}", clip_str(&m.content, 2_000)),
                     Role::Assistant => {
                         let mut s = format!("ASSISTANT: {}", clip_str(&m.content, 2_000));
                         for c in &m.tool_calls {
                             let args: String = c.args.to_string().chars().take(300).collect();
-                            s.push_str(&format!("
-  -> called {}({})", c.name, args));
+                            s.push_str(&format!(
+                                "
+  -> called {}({})",
+                                c.name, args
+                            ));
                         }
                         s
                     }
@@ -372,20 +380,26 @@ pub fn digest_request(head: &[Message], old: &[Message], budget_chars: usize) ->
             i += 1;
         }
     }
-    let mut body = format!("The agent's task:
+    let mut body = format!(
+        "The agent's task:
 {task}
 
 Conversation turns to summarize, oldest first:
 
-");
+"
+    );
     if omitted > 0 {
-        body.push_str(&format!("[{omitted} even older turns omitted]
+        body.push_str(&format!(
+            "[{omitted} even older turns omitted]
 
-"));
+"
+        ));
     }
-    body.push_str(&parts.into_iter().map(|p| p.1).collect::<Vec<_>>().join("
+    body.push_str(&parts.into_iter().map(|p| p.1).collect::<Vec<_>>().join(
+        "
 
-"));
+",
+    ));
     vec![Message::system(DIGEST_PROMPT), Message::user(body)]
 }
 
@@ -460,16 +474,8 @@ pub struct SummaryLlm<'a> {
 /// [`compact_with`] using the agent's model for the digest.
 pub async fn compact(msgs: &mut Vec<Message>, budget_chars: usize, llm: &SummaryLlm<'_>) -> Option<Compaction> {
     compact_with(msgs, budget_chars, |messages| async move {
-        let req = ChatRequest {
-            model: llm.model.to_string(),
-            messages,
-            tools: vec![],
-            native_tools: false,
-            temperature: llm.temperature,
-            seed: None,
-            max_tokens: llm.max_tokens,
-            num_ctx: llm.num_ctx,
-        };
+        let req =
+            ChatRequest { model: llm.model.to_string(), messages, tools: vec![], native_tools: false, temperature: llm.temperature, seed: None, max_tokens: llm.max_tokens, num_ctx: llm.num_ctx };
         llm.sched.chat(llm.lane, &req, llm.agent, llm.budget, &|_: &str| {}).await.map(|r| r.text).map_err(|e| e.to_string())
     })
     .await

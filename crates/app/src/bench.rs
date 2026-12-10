@@ -81,7 +81,9 @@ pub async fn llm(a: LlmArgs, _data_dir: Option<PathBuf>) -> anyhow::Result<i32> 
         model: a.model.clone(),
         messages: vec![
             Message::system("You are a concise senior Rust engineer."),
-            Message::user(format!("Write a small, idiomatic Rust function named task_{i} that parses a line of `key=value` pairs separated by semicolons into a HashMap, with one doc comment. Code only.")),
+            Message::user(format!(
+                "Write a small, idiomatic Rust function named task_{i} that parses a line of `key=value` pairs separated by semicolons into a HashMap, with one doc comment. Code only."
+            )),
         ],
         tools: vec![],
         native_tools: false,
@@ -258,6 +260,8 @@ pub async fn runtime(a: RuntimeArgs, data_dir: Option<PathBuf>) -> anyhow::Resul
                 require_change: false,
                 target: None,
                 writable: vec![],
+                notes: String::new(),
+                repo_map: None,
             };
             let rt = rt.clone();
             hs.push(tokio::spawn(async move { run_agent(spec, rt).await }));

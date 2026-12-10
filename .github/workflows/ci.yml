@@ -22,9 +22,6 @@ jobs:
   fmt:
     name: rustfmt
     runs-on: ubuntu-latest
-    # The codebase predates rustfmt.toml. Report only until one `cargo fmt --all`
-    # lands on main, then delete this line.
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -102,3 +99,58 @@ jobs:
           cache-dependency-path: ui/package-lock.json
       - run: npm ci
       - run: npm run build
+      - run: npm run lint
+
+  vscode:
+    name: VS Code extension (real editor)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            ui/package-lock.json
+            editors/vscode/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: vscode-cli
+      - name: throng (Linux CLI)
+        run: cargo build -p throng --no-default-features --locked
+      - name: web UI
+        working-directory: ui
+        run: |
+          npm ci
+          npm run build
+      - name: extension build, types, lint
+        working-directory: editors/vscode
+        run: |
+          npm ci
+          npm run typecheck
+          npm run lint
+          node esbuild.mjs
+      - name: server test (no editor)
+        working-directory: editors/vscode
+        env:
+          THRONG_EXE: ${{ github.workspace }}/target/debug/throng
+        run: node test/server.test.mjs
+      - name: xvfb
+        run: command -v xvfb-run || (sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb)
+      # Real VS Code (@vscode/test-electron) under xvfb: activation, commands,
+      # both webviews without CSP errors, and a chat turn against the scripted
+      # provider (THRONG_TEST_SCRIPT, set by the runner).
+      - name: editor test
+        working-directory: editors/vscode
+        env:
+          THRONG_EXE: ${{ github.workspace }}/target/debug/throng
+        run: xvfb-run -a node test/electron/run.mjs
+      - name: package (universal VSIX, no binary)
+        working-directory: editors/vscode
+        run: npx vsce package --no-dependencies -o throng-universal.vsix
+      - uses: actions/upload-artifact@v7
+        with:
+          name: throng-vsix-ci
+          path: editors/vscode/throng-universal.vsix
+          if-no-files-found: error

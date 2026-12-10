@@ -88,11 +88,119 @@ pub enum Lang {
 
 /// Extensions that are data, docs or config rather than code: no map entry.
 const NOT_CODE: &[&str] = &[
-    "md", "markdown", "txt", "rst", "adoc", "org", "json", "jsonc", "json5", "jsonl", "ndjson", "lock", "toml", "yaml", "yml", "ini", "cfg", "conf", "csv", "tsv", "svg", "xml", "html", "htm", "xhtml",
-    "css", "scss", "sass", "less", "log", "sum", "mod", "properties", "env", "map", "snap", "patch", "diff", "pem", "crt", "lst", "out", "err", "tmp", "bak", "gitignore", "gitattributes", "editorconfig",
-    "dockerignore", "npmignore", "license", "sln", "csproj", "vcxproj", "filters", "plist", "xib", "storyboard", "ipynb", "rtf", "tex", "bib", "po", "pot", "resx", "manifest", "ico", "png", "jpg", "jpeg",
-    "gif", "bmp", "webp", "pdf", "zip", "gz", "tar", "wasm", "exe", "dll", "so", "dylib", "a", "lib", "o", "obj", "pdb", "bin", "dat", "db", "sqlite", "woff", "woff2", "ttf", "otf", "eot", "mp3", "mp4",
-    "wav", "ogg", "glb", "gltf", "fbx", "blend", "rbxm", "rbxl", "rbxlx", "rlib", "rmeta", "d", "pyc", "class", "jar",
+    "md",
+    "markdown",
+    "txt",
+    "rst",
+    "adoc",
+    "org",
+    "json",
+    "jsonc",
+    "json5",
+    "jsonl",
+    "ndjson",
+    "lock",
+    "toml",
+    "yaml",
+    "yml",
+    "ini",
+    "cfg",
+    "conf",
+    "csv",
+    "tsv",
+    "svg",
+    "xml",
+    "html",
+    "htm",
+    "xhtml",
+    "css",
+    "scss",
+    "sass",
+    "less",
+    "log",
+    "sum",
+    "mod",
+    "properties",
+    "env",
+    "map",
+    "snap",
+    "patch",
+    "diff",
+    "pem",
+    "crt",
+    "lst",
+    "out",
+    "err",
+    "tmp",
+    "bak",
+    "gitignore",
+    "gitattributes",
+    "editorconfig",
+    "dockerignore",
+    "npmignore",
+    "license",
+    "sln",
+    "csproj",
+    "vcxproj",
+    "filters",
+    "plist",
+    "xib",
+    "storyboard",
+    "ipynb",
+    "rtf",
+    "tex",
+    "bib",
+    "po",
+    "pot",
+    "resx",
+    "manifest",
+    "ico",
+    "png",
+    "jpg",
+    "jpeg",
+    "gif",
+    "bmp",
+    "webp",
+    "pdf",
+    "zip",
+    "gz",
+    "tar",
+    "wasm",
+    "exe",
+    "dll",
+    "so",
+    "dylib",
+    "a",
+    "lib",
+    "o",
+    "obj",
+    "pdb",
+    "bin",
+    "dat",
+    "db",
+    "sqlite",
+    "woff",
+    "woff2",
+    "ttf",
+    "otf",
+    "eot",
+    "mp3",
+    "mp4",
+    "wav",
+    "ogg",
+    "glb",
+    "gltf",
+    "fbx",
+    "blend",
+    "rbxm",
+    "rbxl",
+    "rbxlx",
+    "rlib",
+    "rmeta",
+    "d",
+    "pyc",
+    "class",
+    "jar",
 ];
 
 impl Lang {
@@ -214,7 +322,11 @@ enum Act<'t> {
     Skip,
     /// Not a definition itself, but its members belong to it (a Rust impl).
     Container(Parent),
-    Defs { defs: Vec<Def<'t>>, container: bool, descend: bool },
+    Defs {
+        defs: Vec<Def<'t>>,
+        container: bool,
+        descend: bool,
+    },
 }
 
 fn one(kind: Kind, name: Option<Node<'_>>, sig: String) -> Act<'_> {
@@ -535,9 +647,11 @@ fn classify_java<'t>(n: Node<'t>, src: &str) -> Act<'t> {
         "field_declaration" | "constant_declaration" => {
             let mut c = n.walk();
             let constant = n.kind() == "constant_declaration"
-                || n.children(&mut c).any(|m| m.kind() == "modifiers" && {
-                    let words: Vec<&str> = text(m, src).split_whitespace().collect();
-                    words.contains(&"static") && words.contains(&"final")
+                || n.children(&mut c).any(|m| {
+                    m.kind() == "modifiers" && {
+                        let words: Vec<&str> = text(m, src).split_whitespace().collect();
+                        words.contains(&"static") && words.contains(&"final")
+                    }
                 });
             if !constant {
                 return Act::Skip;
@@ -841,17 +955,9 @@ pub struct RepoMap {
 impl RepoMap {
     /// The map of a workspace state (base plus the agent's overlay).
     pub fn from_state(state: &WorkspaceState) -> RepoMap {
-        let list: Vec<(String, Hash, Lang)> = state
-            .files()
-            .into_iter()
-            .filter(|(p, _)| !crate::guard::is_secret_path(p) && !skip_path(p))
-            .filter_map(|(p, h)| Lang::of_path(&p).map(|l| (p, h, l)))
-            .take(MAX_FILES)
-            .collect();
-        let files: Vec<MapFile> = list
-            .par_iter()
-            .filter_map(|(p, h, l)| tags_cached(*l, *h, || state.read(p).map(decode).map_err(|_| ())).map(|tags| MapFile { path: p.clone(), tags }))
-            .collect();
+        let list: Vec<(String, Hash, Lang)> =
+            state.files().into_iter().filter(|(p, _)| !crate::guard::is_secret_path(p) && !skip_path(p)).filter_map(|(p, h)| Lang::of_path(&p).map(|l| (p, h, l))).take(MAX_FILES).collect();
+        let files: Vec<MapFile> = list.par_iter().filter_map(|(p, h, l)| tags_cached(*l, *h, || state.read(p).map(decode).map_err(|_| ())).map(|tags| MapFile { path: p.clone(), tags })).collect();
         RepoMap { files }
     }
 
@@ -991,7 +1097,17 @@ impl RepoMap {
         });
         let mut edges: Vec<(usize, usize, f64)> = agg.into_iter().map(|((s, d), w)| (s, d, w)).collect();
         edges.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
-        let mut p: Vec<f64> = (0..n).map(|i| 1.0 + if focus.files.contains(&i) { 100.0 } else if focus.near.contains(&i) { 10.0 } else { 0.0 }).collect();
+        let mut p: Vec<f64> = (0..n)
+            .map(|i| {
+                1.0 + if focus.files.contains(&i) {
+                    100.0
+                } else if focus.near.contains(&i) {
+                    10.0
+                } else {
+                    0.0
+                }
+            })
+            .collect();
         let total: f64 = p.iter().sum();
         p.iter_mut().for_each(|x| *x /= total);
         let file_rank = pagerank(n, &edges, &out_w, &p);
@@ -1132,17 +1248,27 @@ mod tests {
 
     #[test]
     fn signatures_are_one_tidy_line() {
-        assert_eq!(clean_sig("pub fn f(
+        assert_eq!(
+            clean_sig(
+                "pub fn f(
     a: u32, // the a
     b: u32,
-) -> u32 "), "pub fn f(a: u32, b: u32) -> u32");
+) -> u32 "
+            ),
+            "pub fn f(a: u32, b: u32) -> u32"
+        );
         assert_eq!(clean_sig("const URL: &str = \"http://x\";"), "const URL: &str = \"http://x\"");
         assert_eq!(clean_sig("X = (1,)"), "X = (1,)");
         assert!(clean_sig(&format!("fn {}()", "a".repeat(300))).ends_with("..."));
-        assert_eq!(first_logical_line("fn f(a,
+        assert_eq!(
+            first_logical_line(
+                "fn f(a,
  b);
-next"), "fn f(a,
- b);");
+next"
+            ),
+            "fn f(a,
+ b);"
+        );
         assert_eq!(clean_name("geo::Box<T>"), "Box");
         assert!(is_compound("parse_config") && is_compound("RepoMap") && !is_compound("Engine") && !is_compound("_x"));
         assert_eq!(Lang::of_path("web/app.min.js"), None);

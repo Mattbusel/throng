@@ -1,31 +1,42 @@
 # throng for VS Code
 
-Run a swarm of coding agents on your repo. You only see a change after your real tests pass it.
+Chat with an AI coding agent. Only changes that pass your build and tests come back.
 
-![16 agents fixing four bugs in the throng panel](https://raw.githubusercontent.com/Mattbusel/throng/main/docs/shots/vscode/swarm.gif)
+![The chat: the lead fixes three bugs, the engine verifies them, then a swarm of 3 agents adds a function](https://raw.githubusercontent.com/Mattbusel/throng/main/docs/shots/chat/chat.gif)
 
-- Type a goal, pick Fix, Build or Review, press Enter.
-- Watch every agent live: reasoning, tool calls, test results, cost.
-- Review the verified change in VS Code's diff editor. Apply or discard.
-- Bring your own key (Anthropic, OpenAI, OpenRouter, Gemini) or run local models (Ollama, LM Studio). No markup on tokens.
-- Share one build engine across agents. In the demo run, 16 agents asked for 101 test runs and 72 were answered from cache.
+- Ask in the sidebar. The lead reads your code, edits a private copy and runs your real tests.
+- Review each change with the engine's verdict. Apply or discard. Your files stay untouched until then.
+- Press Shift+Tab to pick how edits land: ask, verified (applied once tests pass) or plan (read-only).
+- Send big jobs to a swarm. Agents work in parallel on one shared build engine. Only the passing change comes back.
+- Use your own key (Anthropic, OpenAI, OpenRouter, Gemini) or a local model (Ollama, LM Studio). No markup on tokens.
+
+## vs the others
+
+| | throng | Claude Code | Codex | Copilot | Cursor | Cline |
+| --- | --- | --- | --- | --- | --- | --- |
+| Only hands back changes your tests passed | Yes | No | No | No | No | No |
+| Parallel agents on one shared build engine | Yes | No | No | No | No | No |
+| Any model, local models, no markup | Yes | No | Partly | No | No | Yes |
+| Open source | MIT | No | Yes | No | No | Yes |
+
+Sources: [compare.md](https://github.com/Mattbusel/throng/blob/main/docs/compare.md).
 
 ## Install
 
-1. Install this extension.
-2. Install throng: `cargo install throng`, or click Install in the throng view.
-3. Open the throng view in the Activity Bar.
+1. Install this extension. The platform builds include the throng binary.
+2. Open a folder. Click the throng icon in the Activity Bar.
 
-No binary yet? Run **throng: Watch a demo swarm**. It replays a recorded run.
+No model yet? Run **throng: Watch a demo chat**. It replays a recorded chat: the checks, diffs and swarm are real, the model's words are scripted.
 
 ## Example
 
-Open a repo with failing tests. Type `make the failing tests pass`, keep **Fix**, press Enter. The agents try in parallel. When a change passes your tests, throng offers it as a diff to apply or discard.
+Open a repo with failing tests. Type `The tests fail. Fix the bugs in src/ without touching the tests.` The lead runs the tests, edits, runs them again and shows the diff marked "Verified by your tests". Click Apply.
 
-![Diff review with the engine's verdict](https://raw.githubusercontent.com/Mattbusel/throng/main/docs/shots/vscode/panel-changes-dark.png)
+![The sidebar chat with a verified change set](https://raw.githubusercontent.com/Mattbusel/throng/main/docs/shots/vscode/sidebar-chat-dark.png)
 
 ## Links
 
 - Source and issues: https://github.com/Mattbusel/throng
+- Swarm views (Field, Graph, Timeline, Changes): **throng: Open swarm views**
 - Settings: `throng.provider`, `throng.model`, `throng.baseUrl`, `throng.agents`, `throng.budgetUsd`, `throng.path`
 - Cursor, Windsurf and VSCodium: install from Open VSX.

@@ -13,6 +13,11 @@ fn t(name: &str, desc: &str, params: Value) -> ToolSpec {
 pub const WRITE_TOOLS: &[&str] = &["edit_file", "write_file", "swarm", "git_commit", "git_branch", "git_pr"];
 
 pub fn lead_specs(mode: Mode) -> Vec<ToolSpec> {
+    lead_specs_with(mode, Vec::new())
+}
+
+/// Lead tools plus extra (MCP) tools; MCP tools are hidden in plan mode.
+pub fn lead_specs_with(mode: Mode, extra: Vec<ToolSpec>) -> Vec<ToolSpec> {
     let base = crate::tools::specs();
     let pick = |n: &str| base.iter().find(|s| s.name == n).cloned();
     let mut v: Vec<ToolSpec> = Vec::new();
@@ -44,10 +49,10 @@ pub fn lead_specs(mode: Mode) -> Vec<ToolSpec> {
     ));
     v.push(t(
         "swarm",
-        "Start a swarm of agents on a sub-goal. Each agent works in its own copy of your current workspace; the engine verifies results and only a verified change merges back into your workspace. pattern: fanout (several independent attempts at the same goal, first verified wins: hard bugs), map (one agent per item in `items`, results merged: independent changes across files), target (rounds of agents driving a failing test suite green). Returns the verified diff or why nothing verified.",
+        "Start a swarm of agents on a sub-goal. Each agent works in its own copy of your current workspace; the engine verifies results and only a verified change merges back into your workspace. pattern: fanout (several independent attempts at the same goal, first verified wins: hard bugs), map (one agent per item in `items`, results merged: independent changes across files), target (rounds of agents driving a failing test suite green), solve (issue resolution: agents write failing reproduction tests, several candidate patches are run against them and the existing suite, the best is selected). Returns the verified diff or why nothing verified.",
         json!({"type":"object","properties":{
             "goal":{"type":"string","description":"What the swarm must achieve, self-contained: the agents do not see this conversation."},
-            "pattern":{"type":"string","enum":["fanout","map","target"]},
+            "pattern":{"type":"string","enum":["fanout","map","target","solve"]},
             "agents":{"type":"integer","description":"How many agents (fanout, target) or how many at once (map). Default 3."},
             "items":{"type":"array","items":{"type":"string"},"description":"map: one self-contained instruction per item, naming the file(s) it changes."}
         },"required":["goal","pattern"]}),
@@ -77,6 +82,8 @@ pub fn lead_specs(mode: Mode) -> Vec<ToolSpec> {
     ));
     if mode == Mode::Plan {
         v.retain(|s| !WRITE_TOOLS.contains(&s.name.as_str()));
+    } else {
+        v.extend(extra);
     }
     v
 }
@@ -94,7 +101,7 @@ pub fn label(name: &str, a: &Value) -> String {
             };
             format!("read {}{range}", s("path"))
         }
-        "list_files" => format!("list {}", if s("glob").is_empty() { "." .to_string() } else { s("glob") }),
+        "list_files" => format!("list {}", if s("glob").is_empty() { ".".to_string() } else { s("glob") }),
         "search" => format!("search /{}/{}", s("pattern"), if s("glob").is_empty() { String::new() } else { format!(" {}", s("glob")) }),
         "find_code" => format!("find {}", s("query")),
         "repo_map" => format!("map {}", s("focus")).trim_end().to_string(),
@@ -111,6 +118,7 @@ pub fn label(name: &str, a: &Value) -> String {
         "git_commit" => format!("git commit {:?}", s("message")),
         "git_branch" => format!("git branch {}", s("name")),
         "git_pr" => format!("git pr {:?}", s("title")),
+        other if crate::mcp_client::is_mcp_tool(other) => format!("mcp {}", other.trim_start_matches("mcp__").replacen("__", " ", 1)),
         other => other.to_string(),
     }
 }
