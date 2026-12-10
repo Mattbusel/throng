@@ -2,14 +2,16 @@
 // run's readouts, a rail of views, the views themselves, the inspector, the
 // composer docked under the views, and a status line of system telemetry.
 
+import { ChatView } from "./chat";
 import { Composer } from "./composer";
 import { esc, fmtBytes, fmtClock, fmtInt, fmtPct, fmtUsd, plural } from "./fmt";
 import { Inspector, stepAgent } from "./inspector";
 import { Lanes } from "./lanes";
 import { Palette, type Command } from "./palette";
+import { session } from "./session";
 import { isActive, store } from "./store";
 import { theme } from "./theme";
-import { host, transport } from "./transport";
+import { host, sessionDemo, transport } from "./transport";
 import type { PastRun, SwarmResult } from "./types";
 import { ChangesView, setToast } from "./views/changes";
 import { ICONS, type View } from "./views/common";
@@ -19,6 +21,9 @@ import { AgentsView, CostView, ResourcesView } from "./views/instruments";
 import { KnowledgeView } from "./views/knowledge";
 import { StreamView } from "./views/stream";
 import { TimelineView } from "./views/timeline";
+
+/** Rail keys: 1 to 9, then 0. */
+const keyOf = (i: number) => (i < 9 ? String(i + 1) : "0");
 
 export function mountApp(root: HTMLElement) {
   root.innerHTML = `
@@ -50,12 +55,13 @@ export function mountApp(root: HTMLElement) {
 
   const fieldView = new FieldView();
   const changes = new ChangesView();
-  const views: View[] = [fieldView, new StreamView(), new GraphView(), changes, new TimelineView(), new ResourcesView(lanes, lanesWrap), new CostView(), new AgentsView(), new KnowledgeView()];
+  const chatView = new ChatView((v) => setView(v), (m, bad) => toast(m, bad));
+  const views: View[] = [chatView, fieldView, new StreamView(), new GraphView(), changes, new TimelineView(), new ResourcesView(lanes, lanesWrap), new CostView(), new AgentsView(), new KnowledgeView()];
   const viewsEl = document.getElementById("views")!;
   for (const v of views) viewsEl.appendChild(v.el);
 
   const rail = document.getElementById("rail")!;
-  rail.innerHTML = views.map((v, i) => `<button data-v="${v.id}" title="${v.title} (${i + 1})">${v.icon}<span>${v.title}</span><kbd>${i + 1}</kbd></button>`).join("") + `<span class="grow"></span><button id="railInsp" title="Inspector (I)">${ICONS.panel}<span>Inspector</span><kbd>I</kbd></button>`;
+  rail.innerHTML = views.map((v, i) => `<button data-v="${v.id}" title="${v.title} (${keyOf(i)})">${v.icon}<span>${v.title}</span><kbd>${keyOf(i)}</kbd></button>`).join("") + `<span class="grow"></span><button id="railInsp" title="Inspector (I)">${ICONS.panel}<span>Inspector</span><kbd>I</kbd></button>`;
 
   let current: View = fieldView;
   const setView = (id: string) => {
@@ -64,6 +70,8 @@ export function mountApp(root: HTMLElement) {
     if (current !== v) current.show(false);
     current = v;
     v.show(true);
+    shell.classList.toggle("chat-on", id === "chat");
+    paintTop();
     rail.querySelectorAll<HTMLButtonElement>("[data-v]").forEach((b) => b.classList.toggle("on", b.dataset.v === id));
     try {
       localStorage.setItem("throng.view", id);
@@ -179,10 +187,11 @@ export function mountApp(root: HTMLElement) {
   };
   const paintTop = () => {
     const run = store.run;
-    const st = run?.status ?? "idle";
+    // No swarm yet and the chat in front: the pill tells whether the lead is working.
+    const st = run?.status ?? (current.id === "chat" ? (session.running ? "working" : "ready") : "idle");
     status.textContent = st;
-    status.className = `pill ${st.split(":")[0].replace(/\s+/g, "-")}`;
-    goal.textContent = run ? run.goal.split("\n")[0] : "No swarm running";
+    status.className = `pill ${st === "working" ? "running" : st.split(":")[0].replace(/\s+/g, "-")}`;
+    goal.textContent = run ? run.goal.split("\n")[0] : current.id === "chat" ? session.title || "New chat" : "No swarm running";
     goal.title = run?.goal ?? "";
     const stop = document.getElementById("stop") as HTMLButtonElement;
     stop.hidden = !store.running;
@@ -224,6 +233,7 @@ export function mountApp(root: HTMLElement) {
     if (rp) rp.onclick = () => void host.start({ mode: "fix", goal: "" });
   };
   store.on(["run", "agents", "metrics", "result"], paintTop);
+  session.on(["session", "running"], paintTop);
   store.on(["metrics", "engine", "run"], paintStatus);
   window.setInterval(paintTop, 1000);
 
@@ -243,7 +253,7 @@ export function mountApp(root: HTMLElement) {
     { id: "verify", group: "Swarm", title: "Verify the workspace", hint: "run your tests through the engine", run: verify },
     { id: "stop", group: "Swarm", title: "Stop the swarm", hint: "agents finish their step; verified work is kept", when: running, run: stopSwarm },
     { id: "apply", group: "Swarm", title: "Apply the verified change", when: () => !!store.result?.verified?.ok && !store.result.applied && !!store.patchText, run: applyChange },
-    ...views.map((v, i) => ({ id: `view-${v.id}`, group: "View", title: v.title, keys: String(i + 1), run: () => setView(v.id) })),
+    ...views.map((v, i) => ({ id: `view-${v.id}`, group: "View", title: v.title, keys: keyOf(i), run: () => setView(v.id) })),
     { id: "insp", group: "View", title: "Toggle the inspector", keys: "I", run: () => setInsp(!inspOpen) },
     { id: "theme", group: "View", title: "Light or dark", keys: "T", when: () => !theme.vscode, run: () => theme.toggle() },
     { id: "follow", group: "Agents", title: "Follow the busiest agent", keys: "F", when: () => store.agents.size > 0, run: follow },
@@ -304,17 +314,21 @@ export function mountApp(root: HTMLElement) {
   }
 
   // boot
-  let start = "field";
+  // Chat first in the desktop app and a browser tab; in VS Code the panel is for the swarm views (the sidebar is the chat).
+  let start = host.kind === "vscode" || (transport.kind === "demo" && !sessionDemo) ? "field" : "chat";
   try {
-    start = localStorage.getItem("throng.view") ?? "field";
+    start = new URLSearchParams(location.search).get("view") ?? localStorage.getItem("throng.view") ?? start;
   } catch {
     /* private mode */
   }
-  setView(views.some((v) => v.id === start) ? start : "field");
+  setView(views.some((v) => v.id === start) ? start : "chat");
   setInsp(inspOpen);
   paintTop();
   paintStatus();
   store.start();
+  session.start();
+  const shared = host.defaults().session;
+  if (shared) void session.attach(shared).catch(() => {});
   void store
     .boot()
     .then(() => {
@@ -329,5 +343,5 @@ export function mountApp(root: HTMLElement) {
     void store.loadKnowledge(repo);
     setView("knowledge");
   };
-  (window as unknown as { throng: unknown }).throng = { setView, select: (id: string | null) => store.select(id), store, composer, theme, toast, setInsp, showKnowledge };
+  (window as unknown as { throng: unknown }).throng = { setView, select: (id: string | null) => store.select(id), store, session, chat: chatView.chat, composer, theme, toast, setInsp, showKnowledge };
 }

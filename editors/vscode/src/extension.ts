@@ -63,6 +63,37 @@ interface Snapshot {
   spec?: { repo: string };
 }
 
+/** `session.status` from the chat (crates/harness/src/session: StatusInfo). */
+interface ChatStatus {
+  session: string;
+  model: string;
+  mode: string;
+  context_tokens: number;
+  context_window: number;
+  context_pct: number;
+  cost_usd: number;
+  budget_usd: number | null;
+  agents_running: number;
+  pending_files: number;
+  turn_running: boolean;
+}
+
+/** The parts of a `{"t":"session"}` push's event the extension reads. */
+interface ChatEvent {
+  type: string;
+  status?: ChatStatus;
+  usd?: number;
+  budget_usd?: number | null;
+  phase?: string;
+  outcome?: { pending: string[]; verified: boolean | null; applied: string[] } | null;
+}
+
+const CHAT_MODES = [
+  { id: "ask", label: "$(comment-discussion) Ask", detail: "Edits wait for your Apply. Risky commands ask first." },
+  { id: "verified", label: "$(pass) Verified", detail: "Edits apply on their own once your build and tests pass." },
+  { id: "plan", label: "$(book) Plan", detail: "Read-only. The lead plans; nothing changes." },
+];
+
 class NotInstalled extends Error {}
 
 let ctx: vscode.ExtensionContext;
@@ -78,10 +109,17 @@ let demoPanel: vscode.WebviewPanel | null = null;
 const webviews = new Set<vscode.Webview>();
 const ready = new Set<vscode.Webview>();
 const overrides: { agents?: number; budget_usd?: number } = {};
-let proposal: { id: string; repo: string; files: FileDiff[]; verified: boolean } | null = null;
+/** What the open native diff shows: a swarm's change, or a chat's unapplied edits. */
+let proposal: { kind: "swarm" | "session"; id: string; repo: string; files: FileDiff[]; verified: boolean } | null = null;
 const proposed = new Map<string, string>();
 const proposedChanged = new vscode.EventEmitter<vscode.Uri>();
 let warnedInstall = false;
+/** The chat the sidebar (and the panel's chat view) shows. */
+let chat: { id: string; repo: string } | null = null;
+let chatStatus: ChatStatus | null = null;
+let chatBar: vscode.StatusBarItem;
+let sidebar: vscode.WebviewView | null = null;
+let chatDemoPanel: vscode.WebviewPanel | null = null;
 
 const cfg = () => vscode.workspace.getConfiguration("throng");
 
@@ -90,6 +128,24 @@ function repoFolder(): string | undefined {
   const f = (active && vscode.workspace.getWorkspaceFolder(active)) ?? vscode.workspace.workspaceFolders?.[0];
   return f?.uri.scheme === "file" ? f.uri.fsPath : undefined;
 }
+
+/** `provider/model` for a chat, from the settings. Nothing set: undefined, so the server decides
+ *  (the repo's .throng/config.toml, then a key in the environment, then Ollama). A bare "ollama":
+ *  the UI picks an installed model. */
+function sessionModel(): string | undefined {
+  const c = cfg();
+  const i = c.inspect<string>("provider");
+  const explicit = [i?.globalValue, i?.workspaceValue, i?.workspaceFolderValue].some((v) => v !== undefined && v !== "");
+  const name = c.get<string>("provider") || "ollama";
+  const model = c.get<string>("model") || "";
+  const p = PROVIDERS[name] ?? PROVIDERS.ollama;
+  const kind = p.native ?? p.kind;
+  if (model) return `${kind}/${model}`;
+  return explicit ? kind : undefined;
+}
+
+/** What the webviews reported (boot, CSP violations, errors, finished turns): logged, and read by the CI test. */
+const diagLog: { at: number; kind: string; text: string }[] = [];
 
 function defaults() {
   const c = cfg();
@@ -101,6 +157,8 @@ function defaults() {
     model: c.get<string>("model") || undefined,
     agents: overrides.agents ?? c.get<number>("agents") ?? 8,
     budget_usd: overrides.budget_usd ?? c.get<number | null>("budgetUsd") ?? undefined,
+    sessionModel: sessionModel(),
+    session: chat?.id ?? null,
   };
 }
 
@@ -207,13 +265,14 @@ async function restartServer(reason: string) {
 // ---------- event stream ----------
 
 function onPush(raw: string) {
-  let p: { t: string; swarm?: unknown; events?: { type: string; status?: string; summary?: string; swarm?: string }[] };
+  let p: { t: string; swarm?: unknown; session?: string; event?: ChatEvent; events?: { type: string; status?: string; summary?: string; swarm?: string }[] };
   try {
     p = JSON.parse(raw);
   } catch {
     return;
   }
   broadcast({ type: "push", data: p });
+  if (p.t === "session" && p.event && chat && p.session === chat.id) return onChatEvent(p.event);
   if (p.t === "metrics" && p.swarm) {
     const s = p.swarm as SwarmStatus;
     swarm = { id: s.id, status: s.status, alive: s.alive, verified: s.verified, failed: s.failed, total: s.total, cost: s.cost, tokens: s.tokens };
@@ -226,6 +285,46 @@ function onPush(raw: string) {
       } else if (e.type === "swarm_done") void finished(e.swarm ?? "", e.status ?? "", e.summary ?? "");
     }
   }
+}
+
+function onChatEvent(e: ChatEvent) {
+  if (e.type === "session.status" && e.status) {
+    chatStatus = e.status;
+    setChatStatus();
+  } else if (e.type === "session.cost" && chatStatus) {
+    chatStatus.cost_usd = e.usd ?? chatStatus.cost_usd;
+    chatStatus.budget_usd = e.budget_usd ?? chatStatus.budget_usd;
+    setChatStatus();
+  } else if (e.type === "session.applied") {
+    if (proposal?.kind === "session") void closeProposal();
+  } else if (e.type === "session.turn" && e.phase === "end") {
+    const o = e.outcome;
+    // The sidebar is the usual place to see this; tell people who closed it.
+    if (o?.pending.length && !sidebar?.visible) {
+      const files = o.pending.length;
+      void vscode.window.showInformationMessage(`throng: ${files} file${files === 1 ? "" : "s"} changed${o.verified ? ", verified by your tests" : ""}. Nothing is written until you apply.`, "Review", "Apply", "Open chat").then((pick) => {
+        if (pick === "Review" && chat) void showSessionDiff(chat.id, o.verified ?? null);
+        else if (pick === "Apply") void applyChange();
+        else if (pick === "Open chat") void vscode.commands.executeCommand("throng.sidebar.focus");
+      });
+    }
+  }
+}
+function setChatStatus() {
+  const s = chatStatus;
+  void vscode.commands.executeCommand("setContext", "throng.chatRunning", !!(chat && s?.turn_running));
+  if (!chat || !s) {
+    chatBar.hide();
+    return;
+  }
+  const pct = Math.round(s.context_pct);
+  const cost = s.cost_usd > 0 ? `$${s.cost_usd < 0.01 ? s.cost_usd.toFixed(4) : s.cost_usd.toFixed(2)}` : "$0";
+  chatBar.text = `${s.turn_running ? "$(loading~spin)" : "$(comment-discussion)"} ${s.mode} · ${pct}% · ${cost}`;
+  chatBar.tooltip = new vscode.MarkdownString(
+    `**throng chat** on \`${s.model}\`\n\n- Apply mode: **${s.mode}** (Shift+Tab in the chat, or click here)\n- Context: ${s.context_tokens.toLocaleString()} of ${s.context_window.toLocaleString()} tokens (${pct}%)\n- Spent: ${cost}${s.budget_usd ? ` of $${s.budget_usd}` : ""}\n${s.pending_files ? `- ${s.pending_files} file(s) waiting for Apply\n` : ""}`,
+  );
+  chatBar.backgroundColor = pct >= 85 ? new vscode.ThemeColor("statusBarItem.warningBackground") : undefined;
+  chatBar.show();
 }
 
 async function finished(id: string, status: string, summary: string) {
@@ -266,7 +365,14 @@ function wire(webview: vscode.Webview, mode: "full" | "compact", demo = false) {
   webview.options = webviewOptions(ctx.extensionUri);
   webview.html = html(webview, ctx.extensionUri, { mode, demo, defaults: defaults() });
   webviews.add(webview);
-  return webview.onDidReceiveMessage(async (m: { type: string; id?: number; cmd?: string; args?: unknown }) => {
+  return webview.onDidReceiveMessage(async (m: { type: string; id?: number; cmd?: string; args?: unknown; kind?: string; text?: string }) => {
+    if (m.type === "diag") {
+      const e = { at: Date.now(), kind: String(m.kind ?? ""), text: String(m.text ?? "") };
+      diagLog.push(e);
+      if (diagLog.length > 300) diagLog.splice(0, 100);
+      if (e.kind !== "turn") log.appendLine(`webview (${mode}): ${e.kind} ${e.text}`);
+      return;
+    }
     if (m.type === "ready") {
       ready.add(webview);
       void webview.postMessage({ type: "host", action: "defaults", defaults: defaults() });
@@ -327,6 +433,26 @@ async function handle(cmd: string, args: unknown): Promise<unknown> {
       case "demo":
         openPanel(undefined, true);
         return true;
+      case "demoChat":
+        openChatDemo();
+        return true;
+      case "session": {
+        // The chat says which session it shows: status bar, commands, the other view.
+        const id = typeof a.id === "string" && a.id ? a.id : null;
+        if ((chat?.id ?? null) === id) return true;
+        chat = id ? { id, repo: String(a.repo ?? repoFolder() ?? "") } : null;
+        chatStatus = null;
+        setChatStatus();
+        void vscode.commands.executeCommand("setContext", "throng.chat", !!chat);
+        pushDefaults();
+        if (id) void ensureClient().then((c) => c.call<{ status: ChatStatus }>("session.state", { id })).then((st) => {
+          chatStatus = st.status;
+          setChatStatus();
+        }).catch(() => {});
+        return true;
+      }
+      case "sessionDiff":
+        return showSessionDiff(String(a.id ?? chat?.id ?? ""), (a.verified as boolean | null | undefined) ?? null);
       default:
         throw new Error(`unknown host action ${cmd}`);
     }
@@ -335,12 +461,15 @@ async function handle(cmd: string, args: unknown): Promise<unknown> {
   return c.call(cmd, args);
 }
 
+/** The sidebar is the chat: casual users talk to the lead here; the panel keeps the swarm views. */
 class Sidebar implements vscode.WebviewViewProvider {
   resolveWebviewView(view: vscode.WebviewView) {
+    sidebar = view;
     const sub = wire(view.webview, "compact");
     view.onDidDispose(() => {
       sub.dispose();
       forget(view.webview);
+      if (sidebar === view) sidebar = null;
     });
     // Start the server as soon as the sidebar shows, so it is warm by the first goal.
     void ensureClient().catch((e) => log.appendLine(String(e)));
@@ -374,6 +503,27 @@ function openPanel(view?: string, demo = false) {
     });
   }
   if (!demo) void ensureClient().catch((e) => log.appendLine(String(e)));
+}
+
+/** A panel replaying the recorded chat: no binary, no model. */
+function openChatDemo() {
+  if (chatDemoPanel) {
+    chatDemoPanel.reveal();
+    return;
+  }
+  const p = vscode.window.createWebviewPanel("throng.chatDemo", "throng chat demo", vscode.ViewColumn.Active, { ...webviewOptions(ctx.extensionUri), retainContextWhenHidden: true });
+  p.iconPath = vscode.Uri.joinPath(ctx.extensionUri, "media", "icon.png");
+  p.webview.options = webviewOptions(ctx.extensionUri);
+  p.webview.html = html(p.webview, ctx.extensionUri, { mode: "full", demo: true, demoSession: true, defaults: defaults() });
+  chatDemoPanel = p;
+  p.onDidDispose(() => (chatDemoPanel = null));
+}
+
+/** Tell the chat in the sidebar to do something, opening the sidebar first. */
+async function toChat(msg: Record<string, unknown>) {
+  await vscode.commands.executeCommand("throng.sidebar.focus");
+  for (let i = 0; i < 50 && !(sidebar && ready.has(sidebar.webview)); i++) await new Promise((r) => setTimeout(r, 100));
+  if (sidebar) void sidebar.webview.postMessage({ type: "host", action: "chat", ...msg });
 }
 
 // ---------- actions ----------
@@ -425,9 +575,34 @@ async function showDiff(id?: string): Promise<boolean> {
     return false;
   }
   const repo = snap.spec?.repo ?? repoFolder() ?? "";
+  const verified = !!snap.result?.verified?.ok && !snap.result.applied;
+  const tag = verified ? "verified" : snap.result?.applied ? "applied" : "not verified";
+  await presentPatch("swarm", snap.swarm.id, repo, patch, verified, tag);
+  if (verified) {
+    const n = proposal?.files.length ?? 0;
+    const pick = await vscode.window.showInformationMessage(`throng: ${n} file${n === 1 ? "" : "s"}, verified by your tests. Apply to the workspace?`, "Apply", "Discard");
+    if (pick === "Apply") await applyChange(snap.swarm.id);
+    else if (pick === "Discard") await discard();
+  }
+  return true;
+}
+
+/** A chat's unapplied edits in the native diff editor; Apply and Discard sit in the editor title. */
+async function showSessionDiff(id: string, verified: boolean | null): Promise<boolean> {
+  if (!id) return false;
+  const c = await ensureClient();
+  const patch = (await c.call<{ diff: string }>("session.diff", { id })).diff;
+  if (!patch.trim()) {
+    void vscode.window.showInformationMessage("throng: this chat has no unapplied edits.");
+    return false;
+  }
+  await presentPatch("session", id, chat?.id === id ? chat.repo || repoFolder() || "" : repoFolder() ?? "", patch, true, verified === true ? "verified" : verified === false ? "tests fail" : "not checked yet");
+  return true;
+}
+
+async function presentPatch(kind: "swarm" | "session", sid: string, repo: string, patch: string, canApply: boolean, tag: string) {
   const files = parsePatch(patch);
-  const sid = snap.swarm.id;
-  proposal = { id: sid, repo, files, verified: !!snap.result?.verified?.ok && !snap.result.applied };
+  proposal = { kind, id: sid, repo, files, verified: canApply };
   proposed.clear();
   const rows: [vscode.Uri, vscode.Uri, vscode.Uri][] = [];
   let drift = 0;
@@ -449,7 +624,6 @@ async function showDiff(id?: string): Promise<boolean> {
   }
   void vscode.commands.executeCommand("setContext", "throng.hasProposal", true);
   void vscode.commands.executeCommand("setContext", "throng.canApply", proposal.verified);
-  const tag = proposal.verified ? "verified" : snap.result?.applied ? "applied" : "not verified";
   if (rows.length === 1) await vscode.commands.executeCommand("vscode.diff", rows[0][1], rows[0][2], `${basename(files[0].path)} ↔ throng (${tag})`);
   else {
     try {
@@ -458,13 +632,7 @@ async function showDiff(id?: string): Promise<boolean> {
       for (const r of rows) await vscode.commands.executeCommand("vscode.diff", r[1], r[2], `${basename(r[0].fsPath)} ↔ throng (${tag})`, { preview: false });
     }
   }
-  if (drift) void vscode.window.showWarningMessage(`throng: ${drift} file(s) changed since the swarm started; apply refuses those until they match.`);
-  if (proposal.verified) {
-    const pick = await vscode.window.showInformationMessage(`throng: ${files.length} file${files.length === 1 ? "" : "s"}, verified by your tests. Apply to the workspace?`, "Apply", "Discard");
-    if (pick === "Apply") await applyChange(sid);
-    else if (pick === "Discard") await discard();
-  }
-  return true;
+  if (drift) void vscode.window.showWarningMessage(`throng: ${drift} file(s) changed since ${kind === "swarm" ? "the swarm started" : "the chat read them"}; apply refuses those until they match.`);
 }
 
 async function closeProposalTabs() {
@@ -477,7 +645,7 @@ async function closeProposalTabs() {
   if (tabs.length) await vscode.window.tabGroups.close(tabs);
 }
 
-async function discard() {
+async function closeProposal() {
   await closeProposalTabs();
   proposal = null;
   proposed.clear();
@@ -485,15 +653,30 @@ async function discard() {
   void vscode.commands.executeCommand("setContext", "throng.canApply", false);
 }
 
+/** Discard: a chat's unapplied edits are dropped; a swarm's change is just closed (the swarm keeps it). */
+async function discard() {
+  const p = proposal;
+  if (p?.kind === "session" || (!p && chat && (chatStatus?.pending_files ?? 0) > 0)) {
+    const id = p?.id ?? chat!.id;
+    if (!p) {
+      const ok = await vscode.window.showWarningMessage(`throng: drop ${chatStatus?.pending_files} unapplied edit(s) from this chat?`, { modal: true }, "Discard");
+      if (ok !== "Discard") return;
+    }
+    const c = await ensureClient();
+    const r = await c.call<{ files: string[] }>("session.discard", { id });
+    broadcast({ type: "host", action: "toast", text: r.files.length ? `Discarded edits to ${r.files.join(", ")}.` : "Nothing to discard." });
+  }
+  await closeProposal();
+}
+
 async function applyChange(id?: string): Promise<string[]> {
   const c = await ensureClient();
-  const target = id ?? proposal?.id ?? null;
-  const r = await c.call<{ applied: string[] }>("apply", { id: target });
-  await closeProposalTabs();
-  proposal = null;
-  void vscode.commands.executeCommand("setContext", "throng.canApply", false);
-  void vscode.commands.executeCommand("setContext", "throng.hasProposal", false);
-  const files = r.applied;
+  // A chat's edits (its diff is open, or no swarm change is) go through the session.
+  const sessionId = !id && (proposal?.kind === "session" ? proposal.id : !proposal && chat && (chatStatus?.pending_files ?? 0) > 0 ? chat.id : null);
+  let files: string[];
+  if (sessionId) files = (await c.call<{ files: string[] }>("session.apply", { id: sessionId })).files;
+  else files = (await c.call<{ applied: string[] }>("apply", { id: id ?? proposal?.id ?? null })).applied;
+  await closeProposal();
   void vscode.window.showInformationMessage(`throng: applied to ${files.length} file${files.length === 1 ? "" : "s"}.`, ...(files.length ? ["Open first file"] : [])).then((pick) => {
     const repo = repoFolder();
     if (pick && repo) void vscode.window.showTextDocument(vscode.Uri.file(isAbsolute(files[0]) ? files[0] : join(repo, files[0])));
@@ -593,6 +776,10 @@ export function activate(context: vscode.ExtensionContext) {
   bar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
   bar.command = "throng.openPanel";
   setStatus();
+  chatBar = vscode.window.createStatusBarItem("throng.chat", vscode.StatusBarAlignment.Left, 49);
+  chatBar.name = "throng chat";
+  chatBar.command = "throng.mode";
+  context.subscriptions.push(chatBar);
   const reg = (id: string, fn: (...a: never[]) => unknown) =>
     context.subscriptions.push(
       vscode.commands.registerCommand(id, async (...a: never[]) => {
@@ -634,12 +821,12 @@ export function activate(context: vscode.ExtensionContext) {
     if (goal === undefined) return;
     const r = await startSwarm({ mode: mode.id as ModeRequest["mode"], goal });
     void vscode.window.setStatusBarMessage(`throng: swarm ${r.id} started`, 4000);
-    void vscode.commands.executeCommand("throng.sidebar.focus");
+    openPanel("field");
   });
   reg("throng.improve", async () => {
     const r = await startSwarm({ mode: "build", goal: "" }, { pattern: "improve", ambition: "both" });
     void vscode.window.setStatusBarMessage(`throng: making it better (swarm ${r.id})`, 4000);
-    void vscode.commands.executeCommand("throng.sidebar.focus");
+    openPanel("field");
   });
   reg("throng.verify", () => verify());
   reg("throng.apply", () => applyChange());
@@ -651,7 +838,45 @@ export function activate(context: vscode.ExtensionContext) {
     await c.call("stop", { id: swarm?.id ?? null });
     void vscode.window.setStatusBarMessage("throng: stopping. Verified work is kept.", 4000);
   });
-  reg("throng.showDiff", () => showDiff());
+  reg("throng.showDiff", () => (chat && (chatStatus?.pending_files ?? 0) > 0 ? showSessionDiff(chat.id, null) : showDiff()));
+  // The chat.
+  reg("throng.newChat", () => toChat({ op: "new" }));
+  reg("throng.focusChat", () => toChat({ op: "focus" }));
+  reg("throng.resume", async () => {
+    const repo = repoFolder();
+    const c = await ensureClient();
+    const list = await c.call<{ id: string; title: string; modified_ms: number; messages: number; model: string }[]>("session.list", { repo: repo ?? null });
+    if (!list.length) {
+      void vscode.window.showInformationMessage("throng: no earlier chats on this folder.");
+      return;
+    }
+    const pick = await vscode.window.showQuickPick(
+      list.map((s) => ({ label: s.title || "Untitled chat", description: `${new Date(s.modified_ms).toLocaleString()} · ${s.messages} messages`, detail: s.model, id: s.id })),
+      { title: "throng: resume a chat", matchOnDescription: true },
+    );
+    if (pick) await toChat({ op: "resume", id: pick.id });
+  });
+  reg("throng.mode", async () => {
+    const cur = chatStatus?.mode;
+    const pick = await vscode.window.showQuickPick(
+      CHAT_MODES.map((m) => ({ ...m, description: m.id === cur ? "current" : "" })),
+      { title: "throng: how should the lead's edits reach your files?" },
+    );
+    if (pick) await toChat({ op: "mode", mode: pick.id });
+  });
+  reg("throng.interrupt", async () => {
+    if (!chat) return;
+    const c = await ensureClient();
+    await c.call("session.interrupt", { id: chat.id });
+    void vscode.window.setStatusBarMessage("throng: interrupting the lead", 3000);
+  });
+  reg("throng.demoChat", () => openChatDemo());
+  // Internal (not in the palette): what the webviews reported, and a way to send a chat message.
+  // The editor test in CI (test/electron) drives the extension through these.
+  context.subscriptions.push(
+    vscode.commands.registerCommand("throng._diag", () => diagLog.slice()),
+    vscode.commands.registerCommand("throng._chatSend", (text: string) => toChat({ op: "send", text })),
+  );
   reg("throng.setApiKey", () => setApiKey());
   reg("throng.install", () => runInstall());
   reg("throng.restart", () => restartServer("restarted by you"));

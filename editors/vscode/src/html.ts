@@ -8,6 +8,9 @@ export interface BootConfig {
   mode: "full" | "compact";
   demo: boolean;
   demoUrl: string;
+  /** Replay the recorded chat (demo/session.json.gz) instead of the recorded swarm. */
+  demoSession?: boolean;
+  demoSessionUrl?: string;
   defaults: Record<string, unknown>;
 }
 

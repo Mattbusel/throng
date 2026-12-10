@@ -165,6 +165,10 @@ pub fn default_model(kind: &str) -> &'static str {
 impl Core {
     pub fn new(data_dir: Option<PathBuf>) -> Arc<Core> {
         let dir = data_dir.unwrap_or_else(throng_engine::default_data_dir);
+        // End-to-end tests of front ends (the extension's CI test) select a scripted model this way.
+        if let Some(kind) = throng_harness::session::mock::register_from_env() {
+            eprintln!("throng: scripted test provider '{kind}' registered (THRONG_TEST_SCRIPT)");
+        }
         let engine = Engine::new(EngineConfig::default_in(dir));
         let (hub, _) = broadcast::channel(4096);
         let core = Arc::new(Core {
