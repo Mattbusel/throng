@@ -11,23 +11,30 @@ pub struct OpenAi {
     key: Option<String>,
     price: Option<(f64, f64)>,
     http: reqwest::Client,
+    name: String,
+    headers: Vec<(String, String)>,
 }
 
 impl OpenAi {
+    /// Preset-style constructor: no OPENAI_API_KEY fallback, custom name and extra headers.
+    pub fn with_options(name: &str, base: String, key: Option<String>, price: Option<(f64, f64)>, headers: Vec<(String, String)>) -> OpenAi {
+        OpenAi { base: base.trim_end_matches('/').to_string(), key, price, http: http_client(), name: name.to_string(), headers }
+    }
+
     pub fn new(base: Option<String>, key: Option<String>, price: Option<(f64, f64)>) -> Result<OpenAi> {
         let base = base.unwrap_or_else(|| "https://api.openai.com/v1".into());
         let key = key.filter(|k| !k.is_empty()).or_else(|| std::env::var("OPENAI_API_KEY").ok());
-        Ok(OpenAi { base: base.trim_end_matches('/').to_string(), key, price, http: http_client() })
+        Ok(OpenAi { base: base.trim_end_matches('/').to_string(), key, price, http: http_client(), name: "openai".into(), headers: vec![] })
     }
 }
 
 #[async_trait::async_trait]
 impl Provider for OpenAi {
     fn id(&self) -> &str {
-        "openai"
+        &self.name
     }
     fn kind(&self) -> &str {
-        "openai"
+        &self.name
     }
     fn price(&self, _model: &str) -> Option<(f64, f64)> {
         self.price
@@ -74,6 +81,9 @@ impl Provider for OpenAi {
                 .collect::<Vec<_>>());
         }
         let mut rb = self.http.post(format!("{}/chat/completions", self.base)).json(&body);
+        for (n, v) in &self.headers {
+            rb = rb.header(n.as_str(), v.as_str());
+        }
         if let Some(k) = &self.key {
             rb = rb.bearer_auth(k);
         }
@@ -142,6 +152,9 @@ impl Provider for OpenAi {
 
     async fn list_models(&self) -> Result<Vec<String>> {
         let mut rb = self.http.get(format!("{}/models", self.base));
+        for (n, v) in &self.headers {
+            rb = rb.header(n.as_str(), v.as_str());
+        }
         if let Some(k) = &self.key {
             rb = rb.bearer_auth(k);
         }
