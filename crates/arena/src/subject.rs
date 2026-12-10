@@ -282,3 +282,43 @@ pub async fn run_hidden(prog: &str, args: &[String], cwd: &Path, env: &[(String,
         Err(e) => TestRun { passed: false, exit_code: -1, ms: t0.elapsed().as_millis() as u64, output_tail: format!("{e:#}") },
     }
 }
+
+/// Bring the arena's retained branches into the source repository for
+/// review: a local fetch from the arena's copy (a folder on this machine,
+/// never a network remote) plus a review note per branch. Nothing is merged
+/// or pushed; a person (or the lead agent) reviews and merges.
+pub fn promote(source: &Path, copy: &Path, arena_dir: &Path, generation: Option<u32>) -> Result<Vec<(String, PathBuf)>> {
+    if !copy.join(".git").exists() {
+        return Err(anyhow!("no arena copy at {}", copy.display()));
+    }
+    let s = Subject { copy: copy.to_path_buf(), spec: SubjectSpec::throng(arena_dir.join("target")), builds: arena_dir.join("builds") };
+    let mut branches = s.gen_branches();
+    if let Some(g) = generation {
+        branches.retain(|b| b == &format!("arena/gen-{g}"));
+    }
+    if branches.is_empty() {
+        return Err(anyhow!("no retained arena/gen-N branches{}", generation.map(|g| format!(" for generation {g}")).unwrap_or_default()));
+    }
+    let mut out = Vec::new();
+    for b in branches {
+        let refspec = format!("+refs/heads/{b}:refs/heads/{b}");
+        let mut c = std::process::Command::new("git");
+        c.args(["fetch", "-q", "--no-tags", &copy.to_string_lossy(), &refspec]).current_dir(source).env("GIT_TERMINAL_PROMPT", "0").env("GIT_ALLOW_PROTOCOL", "file");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            c.creation_flags(0x0800_0000);
+        }
+        let o = c.output().context("git fetch from the arena copy")?;
+        if !o.status.success() {
+            return Err(anyhow!("git fetch {b}: {}", String::from_utf8_lossy(&o.stderr).trim()));
+        }
+        let base = git(source, &["merge-base", "HEAD", &b]).unwrap_or_default();
+        let log = git(source, &["log", "--format=%h %s%n%b", &format!("{base}..{b}")]).unwrap_or_default();
+        let stat = git(source, &["diff", "--stat", &format!("{base}...{b}")]).unwrap_or_default();
+        let note = arena_dir.join(format!("promote-{}.md", b.replace('/', "-")));
+        std::fs::write(&note, format!("# Review {b}\n\nRetained by throng arena; merge after review.\n\n## Commits (metric deltas in each message)\n\n```\n{log}\n```\n\n## Diff stat against HEAD\n\n```\n{stat}\n```\n\nReview: `git diff HEAD...{b}`\n"))?;
+        out.push((b, note));
+    }
+    Ok(out)
+}

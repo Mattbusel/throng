@@ -4441,6 +4441,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-dialog",
  "tempfile",
+ "throng-arena",
  "throng-engine",
  "throng-harness",
  "tokio",

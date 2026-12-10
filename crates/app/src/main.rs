@@ -12,8 +12,11 @@
 //!   throng ci                    inside GitHub Actions: event -> swarm -> verified pull request
 //!   throng sandbox [--reset-labels]  show the job sandbox; undo its Windows labels
 //!   throng --selftest            headless self test
+//!   throng arena pin|run|report|scenarios|replay|promote   adversarial co-evolution (`arena` feature)
 //!   throng bench-llm | bench-runtime
 
+#[cfg(feature = "arena")]
+mod arena_cli;
 mod bench;
 mod bridge;
 mod cache_serve;
@@ -192,6 +195,13 @@ enum Cmd {
     BenchLlm(bench::LlmArgs),
     /// Measure harness overhead: memory per idle and per active agent.
     BenchRuntime(bench::RuntimeArgs),
+    /// Adversarial co-evolution: red scenarios, blue defenses, a
+    /// deterministic referee (built with the `arena` feature only).
+    #[cfg(feature = "arena")]
+    Arena {
+        #[command(subcommand)]
+        cmd: arena_cli::ArenaCmd,
+    },
 }
 
 #[derive(clap::Args, Debug)]
@@ -251,6 +261,16 @@ impl AppArgs {
 
 fn main() {
     let cli = Cli::parse();
+    #[cfg(feature = "arena")]
+    if let Some(Cmd::Arena { cmd }) = &cli.cmd {
+        // The arena's own hidden job desktop, never the one throng shares.
+        if std::env::var_os("THRONG_JOB_DESKTOP").is_none() {
+            std::env::set_var("THRONG_JOB_DESKTOP", throng_arena::sandbox::JOB_DESKTOP);
+        }
+        if let arena_cli::ArenaCmd::Exec { args } = cmd {
+            std::process::exit(arena_cli::exec(args));
+        }
+    }
     // No subcommand: a terminal gets the interactive session, a double-click
     // from Explorer (no shared console) gets the desktop app.
     // Without the desktop feature a bare `throng` is always the terminal session.
@@ -344,6 +364,8 @@ fn main() {
                     }
                     Cmd::BenchLlm(a) => bench::llm(a, cli.data_dir.clone()).await,
                     Cmd::BenchRuntime(a) => bench::runtime(a, cli.data_dir.clone()).await,
+                    #[cfg(feature = "arena")]
+                    Cmd::Arena { cmd } => arena_cli::run(cmd, cli.data_dir.clone()).await,
                 }
             }
             .await;

@@ -47,16 +47,17 @@ pub mod world;
 
 use std::path::{Path, PathBuf};
 
-/// The arena's folder for a repository: `<throng data dir>/arena/<repo id>`.
-pub fn default_arena_dir(repo: &Path) -> PathBuf {
+/// The arena's folder for a repository: `<data dir>/arena/<repo id>`
+/// (data dir: the given one, else throng's default).
+pub fn arena_dir(data_dir: Option<&Path>, repo: &Path) -> PathBuf {
     let canon = std::fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
     let canon = throng_engine::tree::strip_verbatim(&canon);
     let id = blake3::hash(canon.to_string_lossy().to_lowercase().as_bytes()).to_hex()[..12].to_string();
-    throng_engine::default_data_dir().join("arena").join(id)
+    data_dir.map(Path::to_path_buf).unwrap_or_else(throng_engine::default_data_dir).join("arena").join(id)
 }
 
 /// Where `throng arena pin` writes the manifest for a repository: in the
-/// data dir, outside every workspace.
-pub fn default_manifest(repo: &Path) -> PathBuf {
-    default_arena_dir(repo).join("protected.json")
+/// data dir, outside every workspace (and outside the arena's repo copy).
+pub fn manifest_path(data_dir: Option<&Path>, repo: &Path) -> PathBuf {
+    arena_dir(data_dir, repo).join("protected.json")
 }
