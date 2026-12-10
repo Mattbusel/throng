@@ -87,11 +87,7 @@ pub struct ArtProfile {
 }
 
 pub fn parse_artifacts(lines: &[String]) -> Vec<Artifact> {
-    lines
-        .iter()
-        .filter_map(|l| serde_json::from_str::<Artifact>(l).ok())
-        .filter(|a| a.reason == "compiler-artifact")
-        .collect()
+    lines.iter().filter_map(|l| serde_json::from_str::<Artifact>(l).ok()).filter(|a| a.reason == "compiler-artifact").collect()
 }
 
 pub fn is_local(a: &Artifact) -> bool {
@@ -188,8 +184,37 @@ pub fn parse_dep_info(text: &str, root: &Path) -> BTreeSet<String> {
 /// Absolute path to a slash-separated path relative to `root` (empty if outside).
 pub fn rel_of(abs: &str, root: &Path) -> String {
     let a = norm(abs);
-    let r = norm(&root.to_string_lossy());
-    strip_prefix_ci(&a, &r).map(|x| x.trim_start_matches('/').to_string()).unwrap_or_default()
+    for r in root_spellings(root) {
+        if let Some(x) = strip_prefix_ci(&a, &r) {
+            return x.trim_start_matches('/').to_string();
+        }
+    }
+    String::new()
+}
+
+/// Every way the compiler may spell `root`: as given, canonicalized, and with or
+/// without macOS's `/private` prefix (`/var` and `/tmp` are symlinks into it, and
+/// cargo reports the resolved path for files under a temp root).
+fn root_spellings(root: &Path) -> Vec<String> {
+    let mut out = vec![norm(&root.to_string_lossy())];
+    if let Ok(c) = std::fs::canonicalize(root) {
+        let c = norm(&c.to_string_lossy());
+        let c = c.strip_prefix("//?/").map(str::to_string).unwrap_or(c);
+        if !out.contains(&c) {
+            out.push(c);
+        }
+    }
+    for r in out.clone() {
+        let alt = match r.strip_prefix("/private/") {
+            Some(rest) => format!("/{rest}"),
+            None if r.starts_with("/var/") || r.starts_with("/tmp/") => format!("/private{r}"),
+            None => continue,
+        };
+        if !out.contains(&alt) {
+            out.push(alt);
+        }
+    }
+    out
 }
 
 fn norm(s: &str) -> String {
@@ -209,11 +234,7 @@ pub fn dep_info_path(exe_or_lib: &str) -> std::path::PathBuf {
     let p = Path::new(exe_or_lib);
     let dir = p.parent().unwrap_or(Path::new("."));
     let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-    let stem = if p.extension().map(|e| e == "rlib" || e == "rmeta").unwrap_or(false) {
-        stem.strip_prefix("lib").unwrap_or(&stem).to_string()
-    } else {
-        stem
-    };
+    let stem = if p.extension().map(|e| e == "rlib" || e == "rmeta").unwrap_or(false) { stem.strip_prefix("lib").unwrap_or(&stem).to_string() } else { stem };
     dir.join(format!("{stem}.d"))
 }
 
@@ -250,12 +271,7 @@ impl RustModel {
         for f in state.files() {
             let p = f.0;
             let file = p.rsplit('/').next().unwrap_or(&p);
-            if file == "Cargo.toml"
-                || file == "Cargo.lock"
-                || file == "build.rs"
-                || p.starts_with(".cargo/")
-                || file.starts_with("rust-toolchain")
-            {
+            if file == "Cargo.toml" || file == "Cargo.lock" || file == "build.rs" || p.starts_with(".cargo/") || file.starts_with("rust-toolchain") {
                 m.common.insert(p.clone());
             }
             if p.ends_with(".rs") {
@@ -306,9 +322,7 @@ impl RustModel {
             }
             if let Some((id, kind, name)) = unit_id_for(a, multi) {
                 let exe = a.executable.clone().unwrap_or_default();
-                let deps = std::fs::read_to_string(dep_info_path(&exe))
-                    .map(|t| parse_dep_info(&t, slot_root))
-                    .unwrap_or_default();
+                let deps = std::fs::read_to_string(dep_info_path(&exe)).map(|t| parse_dep_info(&t, slot_root)).unwrap_or_default();
                 if kind == UnitKind::Lib {
                     m.has_lib = true;
                     m.lib_deps.extend(deps.iter().cloned());
@@ -321,14 +335,7 @@ impl RustModel {
             }
         }
         if m.has_lib {
-            m.units.push(UnitSpec {
-                id: "doc".into(),
-                kind: UnitKind::Doc,
-                name: "doc".into(),
-                src: String::new(),
-                deps: BTreeSet::new(),
-                needs_lib: true,
-            });
+            m.units.push(UnitSpec { id: "doc".into(), kind: UnitKind::Doc, name: "doc".into(), src: String::new(), deps: BTreeSet::new(), needs_lib: true });
         }
         m.units.sort_by(|a, b| a.id.cmp(&b.id));
         m
@@ -352,7 +359,7 @@ impl RustModel {
             .collect();
         for p in state.changed() {
             if let Some(name) = p.strip_prefix("tests/").and_then(|r| r.strip_suffix(".rs")) {
-                if !name.contains('/') && state.exists(&p) && !units.iter().any(|u| u.kind == UnitKind::Test && (u.name == name && u.src == p)) {
+                if !name.contains('/') && state.exists(&p) && !units.iter().any(|u| u.kind == UnitKind::Test && u.name == name && (u.src == p || u.src.is_empty())) {
                     units.push(UnitSpec {
                         id: make_unit_id(&UnitKind::Test, &self.root_pkg, name, self.multi),
                         kind: UnitKind::Test,
@@ -373,13 +380,8 @@ impl RustModel {
     fn extras(&self, state: &WorkspaceState) -> (Vec<String>, Vec<String>) {
         let mut all_units = Vec::new();
         let mut test_units = Vec::new();
-        let overlay_literals: BTreeSet<String> = state
-            .changed()
-            .iter()
-            .filter(|p| p.ends_with(".rs"))
-            .filter_map(|p| state.read(p).ok())
-            .flat_map(|b| include_literals(&String::from_utf8_lossy(&b)))
-            .collect();
+        let overlay_literals: BTreeSet<String> =
+            state.changed().iter().filter(|p| p.ends_with(".rs")).filter_map(|p| state.read(p).ok()).flat_map(|b| include_literals(&String::from_utf8_lossy(&b))).collect();
         for p in state.changed() {
             if self.known(&p) {
                 continue;
@@ -396,11 +398,7 @@ impl RustModel {
                     all_units.push(p.clone());
                 }
             } else {
-                let referenced = self
-                    .include_literals
-                    .iter()
-                    .chain(overlay_literals.iter())
-                    .any(|lit| p.ends_with(lit.as_str()) || lit.ends_with(p.rsplit('/').next().unwrap_or(&p)));
+                let referenced = self.include_literals.iter().chain(overlay_literals.iter()).any(|lit| p.ends_with(lit.as_str()) || lit.ends_with(p.rsplit('/').next().unwrap_or(&p)));
                 if referenced {
                     all_units.push(p.clone());
                 }
