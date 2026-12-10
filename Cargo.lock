@@ -4369,7 +4369,7 @@ dependencies = [
 
 [[package]]
 name = "throng"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4399,7 +4399,7 @@ dependencies = [
 
 [[package]]
 name = "throng-engine"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -4420,7 +4420,7 @@ dependencies = [
 
 [[package]]
 name = "throng-harness"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "async-trait",

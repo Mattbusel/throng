@@ -1292,7 +1292,13 @@ impl Engine {
             let mut args: Vec<String> = ["test", "--no-run", "--message-format=json-render-diagnostics"].iter().map(|s| s.to_string()).collect();
             for (u, _) in &build_units {
                 match u.kind {
-                    UnitKind::Lib => args.push("--lib".into()),
+                    // One `--lib` covers every workspace member's library tests;
+                    // cargo rejects the flag twice (several packages, several lib units).
+                    UnitKind::Lib => {
+                        if !args.iter().any(|a| a == "--lib") {
+                            args.push("--lib".into());
+                        }
+                    }
                     UnitKind::Bin => {
                         args.push("--bin".into());
                         args.push(u.name.clone());

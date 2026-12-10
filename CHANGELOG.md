@@ -2,6 +2,12 @@
 
 Release notes come from this file: the release job publishes the section whose heading matches the tag (`## 0.2.0` for `v0.2.0`).
 
+## 0.2.1 (2026-12-10)
+
+- Fix checks in Rust workspaces with more than one library crate: the engine passed `--lib` once per crate and cargo refused the command. One `--lib` now covers every member.
+- Keep loopback reachable in offline mode (`NO_PROXY` covers localhost and 127.0.0.1), so test suites with local mock servers pass under throng.
+- Publish whatever platforms built when a CI runner never arrives; reruns add the rest.
+
 ## 0.2.0 (2026-12-10)
 
 - Talk to throng in a terminal: a lead agent reads, edits, runs your checks and hands back a change only when it passes. Modes: ask, verified, plan. `throng -p "goal" --json` for scripts and CI (exit 0 verified, 3 not verified).

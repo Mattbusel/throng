@@ -22,8 +22,8 @@ path = "src/main.rs"
 tauri-build = { version = "2", features = [], optional = true }
 
 [dependencies]
-throng-engine = { path = "../engine", version = "0.2.0" }
-throng-harness = { path = "../harness", version = "0.2.0" }
+throng-engine = { path = "../engine", version = "0.2.1" }
+throng-harness = { path = "../harness", version = "0.2.1" }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
