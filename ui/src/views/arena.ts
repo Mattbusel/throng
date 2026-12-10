@@ -66,8 +66,17 @@ function curve(title: string, pts: { g: number; v: number | null }[], fmt: (v: n
   const g1 = Math.max(...pts.map((p) => p.g));
   const X = (g: number) => L + (g1 === g0 ? (W - L - R) / 2 : ((g - g0) / (g1 - g0)) * (W - L - R));
   const Y = (v: number) => T + (1 - (v - lo) / (hi - lo)) * (H - T - B);
+  // A generation without a value breaks the line instead of bridging it.
   let d = "";
-  have.forEach((p, i) => (d += `${i ? "L" : "M"}${X(p.g).toFixed(1)},${Y(p.v).toFixed(1)}`));
+  let pen = false;
+  for (const p of pts) {
+    if (p.v === null) {
+      pen = false;
+      continue;
+    }
+    d += `${pen ? "L" : "M"}${X(p.g).toFixed(1)},${Y(p.v).toFixed(1)}`;
+    pen = true;
+  }
   const grid = [lo, (lo + hi) / 2, hi].map((v) => `<line class="ar-grid" x1="${L}" x2="${W - R}" y1="${Y(v).toFixed(1)}" y2="${Y(v).toFixed(1)}"/><text class="ar-ax" x="${L - 4}" y="${(Y(v) + 3).toFixed(1)}" text-anchor="end">${esc(fmt(v))}</text>`).join("");
   const xs = pts.map((p) => `<text class="ar-ax" x="${X(p.g).toFixed(1)}" y="${H - 6}" text-anchor="middle">${p.g}</text>`).join("");
   const dots = have
