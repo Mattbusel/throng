@@ -1,6 +1,7 @@
 //! Model providers behind one trait, plus the global request scheduler.
 
 pub mod anthropic;
+pub mod gemini;
 pub mod ollama;
 pub mod openai;
 pub mod sched;
@@ -180,8 +181,9 @@ pub fn build_provider(cfg: &ProviderConfig) -> Result<Arc<dyn Provider>> {
         "ollama" => Arc::new(ollama::Ollama::new(cfg.base_url.clone())),
         "openai" => Arc::new(openai::OpenAi::new(cfg.base_url.clone(), cfg.api_key.clone(), cfg.price_in.zip(cfg.price_out))?),
         "anthropic" => Arc::new(anthropic::Anthropic::new(cfg.base_url.clone(), cfg.api_key.clone())?),
+        "gemini" => Arc::new(gemini::Gemini::new(cfg.base_url.clone(), cfg.api_key.clone())?),
         "claude-code" => Arc::new(ClaudeCodeLane),
-        k => anyhow::bail!("unknown provider kind '{k}' (use ollama, openai, anthropic or claude-code)"),
+        k => anyhow::bail!("unknown provider kind '{k}' (use ollama, openai, anthropic, gemini or claude-code)"),
     })
 }
 
