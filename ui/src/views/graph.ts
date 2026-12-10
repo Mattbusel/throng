@@ -344,20 +344,33 @@ export class GraphView extends View {
       let ty = y;
       const taskIds: string[] = [];
       let ti = 0;
-      for (const [task, ws] of byTask) {
+      for (const [task, all] of byTask) {
         const tid = `t:${r}:${ti++}`;
-        const hgt = Math.max(54, ws.length * ROW - 4);
+        // Big swarms: draw the agents that matter (working, verified) and fold the rest into one node.
+        const CAP = 48;
+        const ws = all.length > CAP ? all.filter((a) => isActive(a.state) || a.state === "verified").slice(0, CAP - 1) : all;
+        const folded = all.length - ws.length;
+        const hgt = Math.max(54, (ws.length + (folded ? 1 : 0)) * ROW - 4);
         if (!sameAsGoal) {
-          const ver = ws.filter((a) => a.state === "verified").length;
-          const live = ws.filter((a) => isActive(a.state)).length;
-          nodes.push({ id: tid, col: "task", kind: "task", y: ty, h: hgt, label: task.split("\n")[0].slice(0, 160), sub: `${ws.length} agent${ws.length === 1 ? "" : "s"}${live ? ` · ${live} working` : ""}${ver ? ` · ${ver} verified` : ""}`, state: ver ? "verified" : live ? "thinking" : ws.every((a) => a.state === "failed") ? "failed" : "queued" });
+          const ver = all.filter((a) => a.state === "verified").length;
+          const live = all.filter((a) => isActive(a.state)).length;
+          nodes.push({ id: tid, col: "task", kind: "task", y: ty, h: hgt, label: task.split("\n")[0].slice(0, 160), sub: `${all.length} agent${all.length === 1 ? "" : "s"}${live ? ` · ${live} working` : ""}${ver ? ` · ${ver} verified` : ""}`, state: ver ? "verified" : live ? "thinking" : all.every((a) => a.state === "failed") ? "failed" : "queued" });
           taskIds.push(tid);
         }
+        const from = sameAsGoal ? (planners[0] ? `a:${planners[0].id}` : goalId) : tid;
         ws.forEach((a, i) => {
           const n = agentNode(a, ty + i * ROW);
           nodes.push(n);
-          edges.push({ id: `${sameAsGoal ? (planners[0] ? `a:${planners[0].id}` : goalId) : tid}>${n.id}`, from: sameAsGoal ? (planners[0] ? `a:${planners[0].id}` : goalId) : tid, to: n.id, cls: edgeCls(a) });
+          edges.push({ id: `${from}>${n.id}`, from, to: n.id, cls: edgeCls(a) });
         });
+        if (folded) {
+          const rest = all.filter((a) => !ws.includes(a));
+          const q = rest.filter((a) => a.state === "queued").length;
+          const f = rest.filter((a) => a.state === "failed").length;
+          const fid = `fold:${tid}`;
+          nodes.push({ id: fid, col: "agent", kind: "agent", y: ty + ws.length * ROW, h: 26, label: `+${folded}`, sub: `${q} queued · ${f} failed · ${folded - q - f} other`, state: "queued" });
+          edges.push({ id: `${from}>${fid}`, from, to: fid, cls: "idle" });
+        }
         ty += hgt + 14;
       }
       const bandH = Math.max(ty - bandTop - 14, 54);

@@ -310,8 +310,13 @@ i.del,
   grid-template-rows: 52px minmax(0, 1fr) 26px;
   transition: grid-template-columns 0.25s var(--ease);
 }
-.shell.no-insp {
+.shell.no-insp,
+.shell.idle {
   grid-template-columns: 68px minmax(0, 1fr) 0;
+}
+/* Nothing to inspect before the first swarm: give the welcome the room. */
+.shell.idle .insp-host {
+  visibility: hidden;
 }
 .top {
   grid-column: 1 / -1;
@@ -836,8 +841,8 @@ i.del,
 .shell.idle .dock {
   position: absolute;
   left: max(28px, 5%);
-  bottom: 18%;
-  width: min(620px, 50%);
+  bottom: 16%;
+  width: min(640px, max(54%, 480px));
   padding: 0;
 }
 .shell.idle .dock .composer {

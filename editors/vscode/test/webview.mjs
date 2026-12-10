@@ -48,6 +48,10 @@ const srv = createServer((req, res) => {
     res.writeHead(200, { "content-type": "text/html" });
     return res.end(html);
   }
+  if (u.pathname === "/favicon.ico") {
+    res.writeHead(204);
+    return res.end();
+  }
   const f = join(here, decodeURIComponent(u.pathname));
   if (!f.startsWith(web) || !existsSync(f) || statSync(f).isDirectory()) {
     res.writeHead(404);
@@ -123,8 +127,14 @@ async function open({ mode, theme = "dark", demo = false, w, h, defaults = {}, q
   });
   await p.addInitScript(({ cls, vars }) => {
     window.acquireVsCodeApi = () => ({ postMessage: (msg) => window.__vscodePost(JSON.stringify(msg)), getState: () => null, setState: () => {} });
-    for (const [k, v] of Object.entries(vars)) document.documentElement.style.setProperty(k, v);
-    document.addEventListener("readystatechange", () => document.body && document.body.classList.add(cls));
+    // VS Code puts its theme variables on <html> and the theme class on <body> before any script runs.
+    const apply = () => {
+      if (!document.documentElement || !document.body) return;
+      for (const [k, v] of Object.entries(vars)) document.documentElement.style.setProperty(k, v);
+      document.body.classList.add(cls);
+    };
+    document.addEventListener("readystatechange", apply);
+    document.addEventListener("DOMContentLoaded", apply);
   }, t);
   await p.goto(`http://127.0.0.1:${port}/page.html?mode=${mode}${demo ? "&demo=1" : ""}&defaults=${encodeURIComponent(JSON.stringify(defaults))}${query}`);
   return p;
@@ -158,6 +168,23 @@ try {
     await shot(side, "sidebar-done-dark");
     await view(full, "changes");
     await shot(full, "panel-changes-dark");
+  } else if (process.argv.includes("--no-model")) {
+    // The relay against a real server without spending GPU time: boot both
+    // layouts, then run "Verify the workspace" from the command bar.
+    const side = await open({ mode: "compact", w: 360, h: 860 });
+    const full = await open({ mode: "full", w: 1440, h: 860 });
+    await full.waitForFunction(() => window.throng?.store?.env, null, { timeout: 30_000 });
+    await shot(side, "live-sidebar-idle");
+    await shot(full, "live-panel-idle");
+    await full.keyboard.press("Control+K");
+    await full.keyboard.type("verify");
+    await full.keyboard.press("Enter");
+    await full.waitForFunction(() => /passed, \d+ failed/.test(document.querySelector("#toast")?.textContent ?? ""), null, { timeout: 180_000 });
+    const toast = await full.evaluate(() => document.querySelector("#toast").textContent);
+    console.log(`verify through the relay: ${toast}`);
+    await shot(full, "live-panel-verify");
+    await view(full, "resources");
+    await shot(full, "live-panel-resources");
   } else {
     // A real swarm, started from the sidebar's composer like a user would.
     const side = await open({ mode: "compact", w: 360, h: 860 });

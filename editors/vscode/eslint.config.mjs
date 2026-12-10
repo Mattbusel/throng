@@ -7,4 +7,6 @@ export default tseslint.config(
   js.configs.recommended,
   ...tseslint.configs.recommended,
   { languageOptions: { globals: { ...globals.node } } },
+  // Test harnesses run some functions inside the headless browser page.
+  { files: ["test/**"], languageOptions: { globals: { ...globals.node, ...globals.browser } } },
 );

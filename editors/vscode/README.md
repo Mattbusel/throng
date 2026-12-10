@@ -2,7 +2,7 @@
 
 Run a swarm of coding agents on your repo. You only see a change after your real tests pass it.
 
-![A 16-agent swarm in VS Code](https://raw.githubusercontent.com/Mattbusel/throng/main/docs/shots/vscode/panel-field-dark.png)
+![16 agents fixing four bugs in the throng panel](https://raw.githubusercontent.com/Mattbusel/throng/main/docs/shots/vscode/swarm.gif)
 
 - Type a goal, pick Fix, Build or Review, press Enter.
 - Watch every agent live: reasoning, tool calls, test results, cost.
