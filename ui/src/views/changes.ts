@@ -170,14 +170,27 @@ export class ChangesView extends View {
   }
 
   private renderDiff() {
-    const box = this.el.querySelector("#cdiff")!;
-    const f = this.files[this.file];
-    if (!f) {
+    const box = this.el.querySelector<HTMLElement>("#cdiff")!;
+    if (!this.files.length) {
       box.innerHTML = `<div class="quiet">${this.patch ? "This change has no file hunks." : "No change to show."}</div>`;
       return;
     }
+    // Every file stacked, like a review page; very large changes show the picked file only.
+    const lines = this.files.reduce((n, f) => n + f.hunks.reduce((m, h) => m + h.lines.length, 0), 0);
+    const all = this.files.length <= 60 && lines <= 6000;
+    const list = all ? this.files : [this.files[this.file]];
+    box.innerHTML = list.map((f) => this.fileHtml(f, this.files.indexOf(f))).join("");
+    box.querySelectorAll<HTMLButtonElement>("[data-open]").forEach((b) => (b.onclick = () => host.openFile(b.dataset.open!)));
+    if (all) {
+      const target = box.querySelector<HTMLElement>(`[data-fi="${this.file}"]`);
+      if (target && this.file > 0) box.scrollTop = target.offsetTop - 4;
+      else box.scrollTop = 0;
+    }
+  }
+
+  private fileHtml(f: FileDiff, i: number): string {
     const num = (l?: DiffLine, side?: "o" | "n") => (l ? (side === "o" ? l.o : l.n) ?? "" : "");
-    let html = `<div class="dfile"><div class="dhead"><b>${esc(f.path)}</b><span class="fs ${f.status}">${f.status}</span><span class="fn"><i class="add">+${f.add}</i> <i class="del">−${f.del}</i></span>${host.kind === "vscode" ? `<button class="ghost small" data-open="${esc(f.path)}">Open file</button>` : ""}</div>`;
+    let html = `<div class="dfile" data-fi="${i}"><div class="dhead"><b>${esc(f.path)}</b><span class="fs ${f.status}">${f.status}</span><span class="fn"><i class="add">+${f.add}</i> <i class="del">−${f.del}</i></span>${host.kind === "vscode" ? `<button class="ghost small" data-open="${esc(f.path)}">Open file</button>` : ""}</div>`;
     if (this.layout === "split") {
       html += `<table class="d split"><colgroup><col class="ln"><col><col class="ln"><col></colgroup>`;
       for (const r of splitRows(f)) {
@@ -199,9 +212,7 @@ export class ChangesView extends View {
         }
       }
     }
-    html += `</table></div>`;
-    box.innerHTML = html;
-    box.querySelectorAll<HTMLButtonElement>("[data-open]").forEach((b) => (b.onclick = () => host.openFile(b.dataset.open!)));
+    return `${html}</table></div>`;
   }
 }
 

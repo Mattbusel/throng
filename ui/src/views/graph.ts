@@ -12,7 +12,7 @@ const NS = "http://www.w3.org/2000/svg";
 
 type Col = "goal" | "plan" | "task" | "agent" | "merge" | "learn" | "result";
 const COLS: Col[] = ["goal", "plan", "task", "agent", "merge", "learn", "result"];
-const WIDTH: Record<Col, number> = { goal: 230, plan: 170, task: 250, agent: 168, merge: 160, learn: 160, result: 220 };
+const WIDTH: Record<Col, number> = { goal: 230, plan: 170, task: 250, agent: 204, merge: 160, learn: 160, result: 220 };
 const GAP = 56;
 const ROW = 30;
 

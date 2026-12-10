@@ -198,14 +198,16 @@ export class AgentsView extends View {
     const fin = workers.filter((a) => isTerminal(a.state));
     const ver = workers.filter((a) => a.state === "verified");
     const dur = (a: AgentModel) => (a.t1 ?? now) - a.t0;
+    // Time to verify: when the agent's first check passed (it may keep polishing after).
+    const toGreen = (a: AgentModel) => (a.checks.find((c) => c.ok)?.t ?? a.t1 ?? now) - a.t0;
     const tok = (a: AgentModel) => a.tokens || Math.round(a.streamed / 4);
     const checks = workers.reduce((s, a) => s + a.checks.length, 0);
     const hits = workers.reduce((s, a) => s + served(a), 0);
-    const firstV = ver.length ? Math.min(...ver.map((a) => a.t1 ?? now)) - (store.run?.t0 ?? now) : 0;
+    const firstV = ver.length ? Math.min(...ver.map((a) => a.t0 + toGreen(a))) - (store.run?.t0 ?? now) : 0;
     const strip = [
       ro("Success rate", fin.length ? fmtPct(ver.length / fin.length) : "–", `${ver.length} verified of ${fin.length} finished`, "", "big"),
       ro("Steps to verify", ver.length ? `${Math.round(median(ver.map((a) => a.steps)))}` : "–", "median, verified agents"),
-      ro("Time to verify", ver.length ? fmtClock(median(ver.map(dur))) : "–", ver.length ? `first at ${fmtClock(firstV)}` : "no verified agent yet"),
+      ro("Time to first green check", ver.length ? fmtClock(median(ver.map(toGreen))) : "–", ver.length ? `median of verified agents · first at ${fmtClock(firstV)}` : "no verified agent yet"),
       ro("Tokens per verified change", ver.length ? fmtInt(workers.reduce((s, a) => s + tok(a), 0) / ver.length) : "–", "all agents' tokens / verified"),
       ro("Checks", fmtInt(checks), `${hits} answered from cache or a running build · ${checks ? fmtPct(hits / checks) : "0%"}`),
     ].join("");
@@ -214,11 +216,12 @@ export class AgentsView extends View {
     const pts = workers.filter((a) => a.steps > 0);
     const W = 520;
     const H = 200;
-    const maxT = Math.max(1000, ...pts.map(dur));
+    const xOf = (a: AgentModel) => (a.state === "verified" ? toGreen(a) : dur(a));
+    const maxT = Math.max(1000, ...pts.map(xOf));
     const maxK = Math.max(1, ...pts.map(tok));
     const dots = pts
       .map((a) => {
-        const x = 34 + (dur(a) / maxT) * (W - 50);
+        const x = 34 + (xOf(a) / maxT) * (W - 50);
         const y = H - 24 - (tok(a) / maxK) * (H - 40);
         return `<circle data-agent="${esc(a.id)}" class="${a.id === store.selected ? "sel" : ""}${isActive(a.state) ? " live" : ""}" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${a.state === "verified" ? 6 : 4.5}" fill="${theme.stateCss(a.state, a.state === "verified" ? 0.95 : 0.7)}"><title>${esc(a.id)} · ${a.state} · ${fmtClock(dur(a))} · ${fmtInt(tok(a))} tokens</title></circle>`;
       })
@@ -250,7 +253,7 @@ export class AgentsView extends View {
       .join("");
     const th = (k: SortKey, label: string, n = false) => `<th data-sort="${k}" class="${n ? "n" : ""} ${this.sort === k ? "on" : ""}">${label}${this.sort === k ? (this.dir > 0 ? " ↑" : " ↓") : ""}</th>`;
     box.innerHTML = `<div class="strip">${strip}</div>
-      <div class="perf-mid"><div class="chart-block"><div class="cap">Time against tokens <span>each dot is an agent; bigger dots verified</span></div>${scatter}</div></div>
+      <div class="perf-mid"><div class="chart-block"><div class="cap">Time against tokens <span>each dot is an agent; verified agents sit at their first green check</span></div>${scatter}</div></div>
       <table class="tbl lb"><thead><tr>${th("id", "Agent")}${th("state", "Outcome")}${th("steps", "Steps", true)}${th("time", "Time", true)}${th("tokens", "Tokens", true)}${th("checks", "Checks", true)}${th("hits", "Cache", true)}${th("files", "Files", true)}<th>Summary</th></tr></thead><tbody>${rows}</tbody></table>`;
   }
 }

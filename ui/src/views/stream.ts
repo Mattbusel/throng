@@ -130,7 +130,8 @@ export class StreamList {
   private entry(e: StreamEntry, cont: boolean): HTMLElement {
     const a = e.agent ? store.agents.get(e.agent) : undefined;
     const c = a ? theme.stateCss(a.state) : "var(--muted)";
-    const who = e.agent && !this.opts.agent?.() ? `<a class="who" data-agent="${esc(e.agent)}" style="--c:${c}">${esc(e.agent)}</a>` : "";
+    // Always fill the who column, so entries without an agent keep the grid.
+    const who = e.agent && !this.opts.agent?.() ? `<a class="who" data-agent="${esc(e.agent)}" style="--c:${c}">${esc(e.agent)}</a>` : `<span class="who cont"></span>`;
     const head = `<time>${time(e.t)}</time>${cont ? `<span class="who cont"></span>` : who}`;
     let body = "";
     switch (e.kind) {

@@ -54,8 +54,7 @@ export class KnowledgeView extends View {
   }
 
   private lessons(k: K | null): string {
-    if (!store.run?.repo) return `<div class="quiet">Start a swarm on a project and what the agents learn about it appears here.</div>`;
-    if (!k) return `<div class="quiet">Loading…</div>`;
+    if (!k) return store.run?.repo ? `<div class="quiet">Loading…</div>` : `<div class="quiet">Start a swarm on a project and what the agents learn about it appears here.</div>`;
     const live = k.lessons.filter((l) => !l.retired);
     const rate = k.agents ? Math.round((100 * k.verified) / k.agents) : 0;
     const lesson = (l: K["lessons"][number]) => {

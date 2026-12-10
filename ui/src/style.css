@@ -109,6 +109,7 @@
 html,
 body {
   margin: 0;
+  padding: 0;
   height: 100%;
   background: var(--bg);
   color: var(--text);
@@ -931,7 +932,7 @@ i.del,
 .fbanner {
   position: absolute;
   left: 50%;
-  bottom: 16px;
+  bottom: 40px;
   transform: translateX(-50%);
   z-index: 3;
   background: var(--bg-2);
@@ -1628,6 +1629,12 @@ svg.graph.dragging {
 }
 .cdiff {
   min-width: 0;
+  position: relative;
+  padding-bottom: 40px;
+}
+.dfile + .dfile {
+  margin-top: 18px;
+  border-top: 1px solid var(--line);
 }
 .dhead {
   position: sticky;

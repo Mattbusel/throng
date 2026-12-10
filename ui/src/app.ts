@@ -325,5 +325,9 @@ export function mountApp(root: HTMLElement) {
     .catch((e) => toast(`Could not reach throng: ${e instanceof Error ? e.message : e}`, true));
   if (!fieldView.field.supported) toast("WebGL2 is unavailable, so the swarm field is off. Every other view works.", true);
 
-  (window as unknown as { throng: unknown }).throng = { setView, select: (id: string | null) => store.select(id), store, composer, theme, toast, setInsp };
+  const showKnowledge = (repo: string) => {
+    void store.loadKnowledge(repo);
+    setView("knowledge");
+  };
+  (window as unknown as { throng: unknown }).throng = { setView, select: (id: string | null) => store.select(id), store, composer, theme, toast, setInsp, showKnowledge };
 }

@@ -200,6 +200,15 @@ export class Composer {
     const go = this.el.querySelector<HTMLButtonElement>(".go")!;
     go.disabled = true;
     try {
+      // First run outside VS Code: ask for the repository instead of failing.
+      if (!host.defaults().repo && host.kind === "tauri") {
+        const p = await host.pickFolder();
+        if (p) setDefaults({ repo: p });
+      } else if (!host.defaults().repo && host.kind === "browser") {
+        if (this.el.querySelector<HTMLElement>(".cm-opts")!.hidden) this.toggleOpts();
+        this.el.querySelector<HTMLInputElement>(".cm-opts .repo")?.focus();
+        throw new Error("Which repository? Enter its path in Options, then press Enter again.");
+      }
       const d = host.defaults();
       let model = d.model;
       // Ollama with no model chosen: use one that is installed rather than a default that is not.

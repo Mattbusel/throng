@@ -3,11 +3,10 @@
 import { chromium } from "playwright-core";
 import { spawn } from "node:child_process";
 import { join, resolve } from "node:path";
-import { homedir } from "node:os";
 
 const repo = process.argv[2];
 if (!repo) throw new Error("usage: node e2e/knowledge.mjs <repo>");
-const exe = join(homedir(), ".cargo", "cargo-target", "release", "throng.exe");
+const exe = process.env.THRONG_EXE ?? "throng";
 const PORT = 7898;
 const TOKEN = "k-token";
 const shots = join(resolve(import.meta.dirname, "..", ".."), "docs", "shots");
@@ -30,7 +29,7 @@ try {
   await page.waitForTimeout(1200);
   await page.evaluate((r) => window.throng.showKnowledge(r), repo);
   await page.waitForTimeout(1500);
-  await page.screenshot({ path: join(shots, "06-knowledge.png") });
+  await page.screenshot({ path: join(shots, "ui", "knowledge.png") });
   console.log("shot 06-knowledge.png");
 } finally {
   await browser.close();
