@@ -269,7 +269,9 @@ def main() -> int:
     log = lambda m: print(f"{time.strftime('%H:%M:%S')} {a.arm} {a.instance}: {m}", flush=True)
     wait_for_ram(a.min_ram_gb, log)
     log("start")
+    started = time.time()
     rec = run_a(a.instance, out, a) if a.arm in ("A", "A2") else run_b(a.instance, out, a)
+    rec["started_at"] = started
     rec.update(settings={"model": a.model, "max_turns": a.max_turns, "minutes": a.minutes, "agents": a.agents if a.arm in ("B", "B2") else (6 if a.arm == "C" else 1),
                          "proof_gate": a.arm in ("A2", "B2")})
     (out / "record.json").write_text(json.dumps(rec, indent=1), encoding="utf-8")

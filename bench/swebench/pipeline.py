@@ -63,6 +63,36 @@ def limit_hit(rec_path: Path) -> bool:
     return any(k in blob for k in ("usage limit", "rate_limit_error", "you've hit your limit", "limit reached", "5-hour limit", "weekly limit"))
 
 
+def engine_ok(max_wait_s: int = 7200) -> bool:
+    """`throng --selftest` (the installed throng, own data dir) must pass before a throng arm runs.
+    Dec 10 2026: another lane's sandbox change broke throng's hidden job desktop for a while and every
+    engine job failed with "Access is denied (os error 5)"; those runs are not results."""
+    t0 = time.time()
+    while True:
+        try:
+            r = subprocess.run(["throng", "--data-dir", str(WORK / "st" / "selftest"), "--selftest"], capture_output=True,
+                               text=True, encoding="utf-8", errors="replace", timeout=600)
+            if r.returncode == 0 and "0 failed" in r.stdout:
+                return True
+            log(f"throng --selftest failed: {r.stdout.strip().splitlines()[-1:] if r.stdout.strip() else r.returncode}")
+        except Exception as e:
+            log(f"throng --selftest error: {e}")
+        if time.time() - t0 > max_wait_s:
+            return False
+        time.sleep(120)
+
+
+def engine_broken(out: Path) -> bool:
+    for f in list(out.glob("throng.log")) + list(out.glob("*.jsonl")):
+        try:
+            t = f.read_text(encoding="utf-8", errors="replace")
+        except Exception:
+            continue
+        if "Access is denied (os error 5)" in t:
+            return True
+    return False
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--run", required=True)
@@ -104,11 +134,21 @@ def main() -> int:
             g = json.loads(gold.read_text(encoding="utf-8")).get(iid, {})
             log(f"{iid}: gold resolved={g.get('resolved')}")
         for arm in a.arms:
-            subprocess.run([PY, str(HERE / "run_task.py"), "--arm", arm, "--run", a.run, "--max-turns", str(a.max_turns),
-                            "--minutes", str(a.minutes), iid])
-            if limit_hit(RESULTS / a.run / arm / iid / "record.json"):
-                log(f"STOP: Claude usage limit reached during {arm} {iid}")
-                return 4
+            throng_arm = arm in ("B", "B2", "C")
+            for attempt in range(3):
+                if throng_arm and not (RESULTS / a.run / arm / iid / "record.json").exists() and not engine_ok(max_wait_s=0):
+                    log(f"HELD: {arm} {iid} (throng --selftest fails); run the pipeline again later")
+                    break
+                subprocess.run([PY, str(HERE / "run_task.py"), "--arm", arm, "--run", a.run, "--max-turns", str(a.max_turns),
+                                "--minutes", str(a.minutes), iid])
+                if limit_hit(RESULTS / a.run / arm / iid / "record.json"):
+                    log(f"STOP: Claude usage limit reached during {arm} {iid}")
+                    return 4
+                if throng_arm and engine_broken(RESULTS / a.run / arm / iid):
+                    log(f"{arm} {iid}: engine job failed with Access is denied; result discarded, retrying")
+                    shutil.rmtree(RESULTS / a.run / arm / iid, ignore_errors=True)
+                    continue
+                break
         for arm in a.arms + [f"{b}-unverified" for b in ("B", "B2", "C") if b in a.arms]:
             r = subprocess.run([PY, str(HERE / "grade.py"), "--run", a.run, "--arm", arm, iid], capture_output=True, text=True, encoding="utf-8", errors="replace")
             line = [l for l in r.stdout.splitlines() if l.startswith(f"{arm} {iid}:")]

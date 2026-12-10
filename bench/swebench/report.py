@@ -123,8 +123,8 @@ def main() -> int:
             continue
         for i in S[x]["held_back"]:
             r = recs[x][i]
-            t1 = (root / x / i / "record.json").stat().st_mtime
-            t0 = t1 - r["wall_s"] - 30
+            t0 = r.get("started_at") or ((root / x / i / "record.json").stat().st_mtime - r["wall_s"] - 30)
+            t1 = t0 + r["wall_s"] + 60
             rejections.setdefault(x, {})[i] = {
                 "unverified_attempt_resolved": grades.get(f"{x}-unverified", {}).get(i, {}).get("resolved"),
                 "test_command_runs": gate_reasons(i, x, t0, t1),
