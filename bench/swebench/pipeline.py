@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common import RESULTS, task_ids, tdir  # noqa: E402
+from common import RESULTS, WORK, task_ids, tdir  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 PY = sys.executable
@@ -115,6 +115,14 @@ def main() -> int:
             log(line[0] if line else f"{arm} {iid}: (not graded) {r.stdout[-300:]} {r.stderr[-300:]}")
         if not a.keep_images:
             remove_image(iid)
+        # throng keeps a snapshot and slot copies of every worker's repo copy in THRONG_HOME and never
+        # deletes them (about 1 GB per Django task); drop them between tasks.
+        th = WORK / "th"
+        for sub in ["projects", "snapshots"] + [f"instances/{d.name}" for d in (th / "instances").glob("i*") if d.is_dir()]:
+            shutil.rmtree(th / sub, ignore_errors=True)
+        # Arm working copies (results and patches are already in bench/results); the base stays.
+        for arm in a.arms:
+            shutil.rmtree(tdir(iid) / arm.lower(), ignore_errors=True)
     log("all tasks done")
     return 0
 

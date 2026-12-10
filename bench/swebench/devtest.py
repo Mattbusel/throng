@@ -155,6 +155,17 @@ def _exec(task: dict, changed: dict, deleted: list, extra: list) -> tuple[str, b
         return (e.stdout or b"").decode("utf-8", errors="replace") + f"\n[timed out after {TIMEOUT}s]", True
 
 
+def dirty_marker(iid: str) -> dict[str, bytes]:
+    """A no-op edit (a newline at the end of the README) so the baseline runs on a modified git tree,
+    like every agent run. Some tests only pass on a clean tree (matplotlib's pickle subprocess test
+    compares setuptools_scm versions, which gain a .dYYYYMMDD suffix once the tree is dirty)."""
+    index = load_index(iid)
+    for rel in ("README.rst", "README.md", "README.txt", "README"):
+        if rel in index:
+            return {rel: (tdir(iid) / "base" / rel).read_bytes() + b"\n"}
+    return {}
+
+
 def extra_baseline(task: dict, directives: list[str]) -> dict[str, str]:
     """Statuses of extra (existing, outside the issue's area) test files on the untouched repo, cached."""
     if not directives:
@@ -170,7 +181,7 @@ def extra_baseline(task: dict, directives: list[str]) -> dict[str, str]:
     cache = load()
     missing = [d for d in directives if d not in cache["covered"]]
     if missing:
-        log, _ = _exec(task, {}, [], missing)
+        log, _ = _exec(task, dirty_marker(task["instance_id"]), [], missing)
         st = parse(task, log)
         cache = load()
         cache["covered"] = sorted(set(cache["covered"]) | set(missing))
@@ -185,7 +196,7 @@ def run(iid: str, work: Path | None, baseline: bool = False, proof: bool = False
     task = load_task(iid)
     t0 = time.time()
     if baseline:
-        changed, deleted = {}, []
+        changed, deleted = dirty_marker(iid), []
     else:
         changed, deleted = changes(work, iid)
         if len(deleted) > 0.5 * task["files"]:
