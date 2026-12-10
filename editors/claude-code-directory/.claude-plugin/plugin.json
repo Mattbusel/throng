@@ -22,5 +22,9 @@
     "mcp",
     "code review",
     "local models"
-  ]
+  ],
+  "privacyPolicyUrl": "https://throng.tensorust.com/privacy",
+  "supportUrl": "https://github.com/Mattbusel/throng/issues",
+  "documentationUrl": "https://github.com/Mattbusel/throng/blob/main/docs/DETAILS.md",
+  "termsOfServiceUrl": "https://throng.tensorust.com/terms"
 }
