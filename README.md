@@ -8,6 +8,18 @@ A swarm of coding agents. Only changes your tests passed reach you.
 - Run it in the terminal, the desktop app, VS Code, a GitHub Action, or over MCP.
 - One Rust binary for Windows, macOS and Linux.
 
+## vs the others
+
+| | throng | Claude Code | Codex | Copilot | Cursor | Cline |
+| --- | --- | --- | --- | --- | --- | --- |
+| Only hands back changes your tests passed | Yes | No | No | No | No | No |
+| Parallel agents on one shared build engine | Yes | No | No | No | No | No |
+| Any model, local models, no markup | Yes | No | Partly | No | No | Yes |
+| Open source | MIT | No | Yes | No | No | Yes |
+| Paid plan | $15/mo, optional | $20 to $200 | $8 to $500 | $10 to $100 + credits | up to $200 | none |
+
+Full comparison with sources: [docs/compare.md](docs/compare.md).
+
 ## Install
 
 ```sh

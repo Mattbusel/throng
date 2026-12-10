@@ -10,6 +10,17 @@ Chat with an AI coding agent. Only changes that pass your build and tests come b
 - Send big jobs to a swarm. Agents work in parallel on one shared build engine. Only the passing change comes back.
 - Use your own key (Anthropic, OpenAI, OpenRouter, Gemini) or a local model (Ollama, LM Studio). No markup on tokens.
 
+## vs the others
+
+| | throng | Claude Code | Codex | Copilot | Cursor | Cline |
+| --- | --- | --- | --- | --- | --- | --- |
+| Only hands back changes your tests passed | Yes | No | No | No | No | No |
+| Parallel agents on one shared build engine | Yes | No | No | No | No | No |
+| Any model, local models, no markup | Yes | No | Partly | No | No | Yes |
+| Open source | MIT | No | Yes | No | No | Yes |
+
+Sources: [compare.md](https://github.com/Mattbusel/throng/blob/main/docs/compare.md).
+
 ## Install
 
 1. Install this extension. The platform builds include the throng binary.
