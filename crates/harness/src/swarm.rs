@@ -619,6 +619,12 @@ impl Swarm {
         self.repo_maps.lock().entry(key).or_insert_with(|| Arc::from(crate::agent::repo_map_section(state, goal, crate::repomap::DEFAULT_PROMPT_TOKENS))).clone()
     }
 
+    /// Distinct strategies for `n` workers starting at worker index `first`,
+    /// weighted by what verified on this repo when there are stats.
+    pub(crate) fn assign_strategies(&self, first: usize, n: usize) -> Vec<crate::strategy::Strategy> {
+        crate::strategy::assign(first, n, &|name| self.knowledge.strategy_stats(name))
+    }
+
     fn spec_for(&self, idx: usize, role: Role, task: String, start: WorkspaceState, scope: Vec<String>, context: String) -> AgentSpec {
         let worker = role == Role::Worker;
         let n = self.spec.agents.max(1);
@@ -647,6 +653,7 @@ impl Swarm {
             writable: self.spec.writable.clone(),
             notes: String::new(),
             repo_map: None,
+            strategy: None,
         }
         .briefed(self)
     }
@@ -663,7 +670,9 @@ impl Swarm {
         }
         let rt = self.runtime(project, cancel, &spec.role, &pc);
         let (start, task, role) = (spec.start.clone(), spec.task.clone(), spec.role.clone());
-        let r = if pc.kind == "claude-code" { crate::claude_code::run(spec, rt, &self.run_dir.join("work")).await } else { run_agent(spec, rt).await };
+        let strategy = spec.strategy.map(|s| s.name.to_string());
+        let mut r = if pc.kind == "claude-code" { crate::claude_code::run(spec, rt, &self.run_dir.join("work")).await } else { run_agent(spec, rt).await };
+        r.strategy = strategy;
         if self.spec.learn && role != Role::Planner && role != Role::Reflector {
             self.learn_from(&r, &start, &task);
         }
@@ -671,7 +680,7 @@ impl Swarm {
         let _ = std::fs::write(
             path,
             serde_json::to_string_pretty(&serde_json::json!({
-                "id": r.id, "state": r.state, "summary": r.summary, "steps": r.steps, "tokens": r.tokens,
+                "id": r.id, "strategy": r.strategy, "state": r.state, "summary": r.summary, "steps": r.steps, "tokens": r.tokens,
                 "error": r.error, "wall_ms": r.wall_ms, "transcript": r.transcript,
                 "check": r.check.as_ref().map(|c| CheckBrief::from(c, &r.id)),
             }))
@@ -987,9 +996,11 @@ impl Swarm {
             let race = Token::default();
             let mut set = tokio::task::JoinSet::new();
             let first = next;
+            let strats = self.assign_strategies(first, *size);
             for i in first..first + size {
                 let task = format!("{}{}", self.spec.goal, note);
-                let spec = self.spec_for(i, Role::Worker, task, base.clone(), vec![], tree.to_string());
+                let mut spec = self.spec_for(i, Role::Worker, task, base.clone(), vec![], tree.to_string());
+                spec.strategy = Some(strats[i - first]);
                 if let Some(pc) = &forced {
                     self.forced_pc.lock().insert(spec.id.clone(), pc.clone());
                 }
@@ -1232,6 +1243,11 @@ impl Swarm {
         } else {
             r.error.clone().unwrap_or_else(|| format!("finished without a verified change: {}", r.summary.chars().take(200).collect::<String>()))
         };
+        if let Some(name) = &r.strategy {
+            if outcome != "stopped" {
+                self.knowledge.note_strategy(name, outcome == "verified");
+            }
+        }
         if let Some(pc) = self.used.lock().remove(&r.id) {
             if outcome == "failed" || outcome == "verified" {
                 let ok = outcome == "verified";

@@ -64,6 +64,8 @@ pub struct AgentSpec {
     /// The repository map rendered once for the whole swarm (focused on the
     /// goal) and reused by every worker. None: render it here.
     pub repo_map: Option<Arc<str>>,
+    /// The approach this worker is told to take (per-agent part of the prompt).
+    pub strategy: Option<crate::strategy::Strategy>,
 }
 
 /// A test-suite score: how many tests pass and which fail.
@@ -154,6 +156,8 @@ pub struct AgentResult {
     pub transcript: Vec<Message>,
     /// What the agent said it learned (finish.lessons).
     pub lessons: Vec<String>,
+    /// Name of the strategy the worker was given, if any.
+    pub strategy: Option<String>,
 }
 
 const TEXT_PROTOCOL: &str = r#"To use a tool, write a block exactly like this (JSON arguments, one block per call):
@@ -213,6 +217,9 @@ pub fn initial_messages(spec: &AgentSpec, rt: &Runtime) -> Vec<Message> {
     let mut own = format!("You are agent {}.\n\nYour task: {}", spec.id, spec.task);
     if !spec.scope.is_empty() {
         own.push_str(&format!("\n\nYour scope (files you own): {}", spec.scope.join(", ")));
+    }
+    if let Some(s) = &spec.strategy {
+        own.push_str(&format!("\n\n{}", s.text));
     }
     if !spec.notes.trim().is_empty() {
         own.push_str(&format!("\n\n{}", spec.notes.trim()));
@@ -806,7 +813,7 @@ pub async fn run_agent(spec: AgentSpec, rt: Runtime) -> AgentResult {
     let tokens = rt.budget.agent_tokens(&id);
     set_state(state, &summary);
     emit(SwarmEvent::AgentDone { agent: id.clone(), state, summary: summary.chars().take(600).collect(), files_changed, added, removed, steps, tokens });
-    AgentResult { id, role: spec.role, state, summary, final_state, check, steps, tokens, files_changed, added, removed, error, wall_ms: t0.elapsed().as_millis() as u64, transcript: msgs, lessons }
+    AgentResult { id, role: spec.role, state, summary, final_state, check, steps, tokens, files_changed, added, removed, error, wall_ms: t0.elapsed().as_millis() as u64, transcript: msgs, lessons, strategy: None }
 }
 
 #[cfg(test)]

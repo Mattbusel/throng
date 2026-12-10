@@ -190,9 +190,11 @@ impl Swarm {
             let forced = if esc == crate::swarm::Escalation::Adaptive { self.wave_pc(w, sizes.len()) } else { None };
             let (tok0, cost0) = (self.budget.tokens(), self.budget.cost_usd());
             let mut set = tokio::task::JoinSet::new();
+            let strats = self.assign_strategies(next, *size);
             for i in next..next + size {
                 let mut spec = self.spec_for(off + i, Role::Worker, format!("{task}{note}"), start.clone(), vec![], tree.to_string());
                 spec.id = format!("patch-{i}");
+                spec.strategy = Some(strats[i - next]);
                 if spec.temperature.is_some() && k_p > 1 {
                     spec.temperature = Some(0.2 + 0.7 * i as f32 / (k_p - 1) as f32);
                 }

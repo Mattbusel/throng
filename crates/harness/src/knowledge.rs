@@ -96,6 +96,16 @@ struct Stats {
     /// task kind -> model label -> counters, for cost ladder routing.
     #[serde(default)]
     ladder: BTreeMap<String, BTreeMap<String, ModelKindStats>>,
+    /// strategy name -> counters on this repo.
+    #[serde(default)]
+    strategies: BTreeMap<String, StrategyStats>,
+}
+
+/// What one worker strategy achieved on this repo.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct StrategyStats {
+    pub attempts: u64,
+    pub verified: u64,
 }
 
 /// What one model achieved on one kind of task in this repo.
@@ -459,6 +469,22 @@ impl Knowledge {
             }
         }
         self.save(&st);
+    }
+
+    /// Count one finished worker for a strategy.
+    pub fn note_strategy(&self, name: &str, verified: bool) {
+        let mut st = self.st.lock();
+        let e = st.stats.strategies.entry(name.to_string()).or_default();
+        e.attempts += 1;
+        if verified {
+            e.verified += 1;
+        }
+        self.save(&st);
+    }
+
+    /// (attempts, verified) of a strategy on this repo.
+    pub fn strategy_stats(&self, name: &str) -> (u64, u64) {
+        self.st.lock().stats.strategies.get(name).map(|s| (s.attempts, s.verified)).unwrap_or((0, 0))
     }
 
     pub fn model_stats(&self, kind: &str, model: &str) -> ModelKindStats {

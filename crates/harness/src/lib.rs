@@ -26,6 +26,7 @@ pub mod repo;
 pub mod repomap;
 pub mod requests;
 pub mod session;
+pub mod strategy;
 pub mod swarm;
 pub mod tools;
 pub mod traces;
