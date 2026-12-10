@@ -20,7 +20,7 @@ No binary yet? Run **throng: Watch a demo swarm**. It replays a recorded run.
 
 ## Example
 
-Open a repo with failing tests. Type `make the failing tests pass`, keep **Fix**, press Enter. The agents try in parallel. The first change your tests pass opens as a diff.
+Open a repo with failing tests. Type `make the failing tests pass`, keep **Fix**, press Enter. The agents try in parallel. When a change passes your tests, throng offers it as a diff to apply or discard.
 
 ![Diff review with the engine's verdict](https://raw.githubusercontent.com/Mattbusel/throng/main/docs/shots/vscode/panel-changes-dark.png)
 
