@@ -4282,6 +4282,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "axum",
+ "base64 0.22.1",
  "clap",
  "futures",
  "mime_guess",
@@ -4298,6 +4299,7 @@ dependencies = [
  "throng-engine",
  "throng-harness",
  "tokio",
+ "toml 0.8.2",
  "tracing",
  "windows-sys 0.59.0",
 ]
