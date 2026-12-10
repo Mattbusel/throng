@@ -7,6 +7,7 @@
 //! * `bus`     agent-to-agent and agent-to-coordinator messages
 //! * `swarm`   fan-out, map, pipeline and continuous patterns
 //! * `repo`    snapshots, patches and local result branches
+//! * `repomap` ranked outline of a repository's important symbols
 
 pub mod agent;
 pub mod bus;
@@ -18,6 +19,7 @@ pub mod knowledge;
 pub mod llm;
 pub mod ollama_mgr;
 pub mod repo;
+pub mod repomap;
 pub mod requests;
 pub mod swarm;
 pub mod tools;
