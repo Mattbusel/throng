@@ -209,7 +209,7 @@ pub async fn run(spec: AgentSpec, rt: Runtime, work_root: &Path) -> AgentResult 
                         let Ok(Some(line)) = line else { break };
                         if let Some(f) = transcript.as_mut() {
                             use std::io::Write;
-                            let _ = writeln!(f, "{line}");
+                            let _ = writeln!(f, "{}", crate::redact::redact(&line));
                         }
                         let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
                         match v["type"].as_str().unwrap_or("") {

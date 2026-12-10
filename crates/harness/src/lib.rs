@@ -20,6 +20,7 @@ pub mod guard;
 pub mod knowledge;
 pub mod llm;
 pub mod ollama_mgr;
+pub mod redact;
 pub mod repo;
 pub mod repomap;
 pub mod requests;

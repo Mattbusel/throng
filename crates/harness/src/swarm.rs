@@ -443,7 +443,8 @@ impl Swarm {
         *self.start_from.lock() = Some((project, state));
     }
 
-    pub fn emit(&self, e: SwarmEvent) {
+    pub fn emit(&self, mut e: SwarmEvent) {
+        crate::redact::redact_event(&mut e);
         apply_to_snapshot(&mut self.snapshot.lock(), &e);
         let _ = self.tx.send(e);
     }
@@ -674,6 +675,12 @@ impl Swarm {
         let mut branch = None;
         let mut patch = None;
         let mut applied = false;
+        let mut summary = summary;
+        if let Some(w) = crate::redact::patch_warning(&repo::patch_text(&final_state)) {
+            self.log(w.clone());
+            summary = format!("{summary}
+{w}");
+        }
         if external.is_some() {
             if !unchanged {
                 *self.final_state.lock() = Some(final_state.clone());

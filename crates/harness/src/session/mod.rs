@@ -1236,6 +1236,7 @@ impl Session {
                 let label = tools::label(&c.name, &c.args);
                 self.emit(SessionEvent::Tool { phase: "start".into(), call_id: c.id.clone(), name: c.name.clone(), label: label.clone(), ok: None, output: String::new(), ms: 0 });
                 let (ok, content) = self.call_tool(c, mode, cancel).await;
+                let content = crate::redact::redact(&content).into_owned();
                 if c.name == "check" {
                     self.note_lead_check(ok);
                 }

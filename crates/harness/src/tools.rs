@@ -146,7 +146,21 @@ impl ToolCtx {
         }
     }
 
+    /// Run a tool call. Output is redacted before it can enter a transcript or event.
     pub async fn execute(&self, call: &ToolCall) -> ToolOut {
+        let mut out = self.execute_raw(call).await;
+        if let std::borrow::Cow::Owned(c) = crate::redact::redact(&out.content) {
+            out.content = c;
+        }
+        if let Some(f) = out.finish.as_mut() {
+            if let std::borrow::Cow::Owned(c) = crate::redact::redact(f) {
+                *f = c;
+            }
+        }
+        out
+    }
+
+    async fn execute_raw(&self, call: &ToolCall) -> ToolOut {
         let a = &call.args;
         match call.name.as_str() {
             "list_files" => {

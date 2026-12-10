@@ -73,7 +73,15 @@ impl Store {
             let _ = std::fs::create_dir_all(d);
         }
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&self.path) {
-            let _ = writeln!(f, "{}", serde_json::to_string(e).unwrap_or_default());
+            // Unapplied edits are the user's file contents; everything else is redacted.
+            let line = match (e, serde_json::to_value(e)) {
+                (Entry::Pending { .. }, _) | (_, Err(_)) => serde_json::to_string(e).unwrap_or_default(),
+                (_, Ok(mut v)) => {
+                    crate::redact::redact_json(&mut v);
+                    v.to_string()
+                }
+            };
+            let _ = writeln!(f, "{line}");
         }
     }
 
