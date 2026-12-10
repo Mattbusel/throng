@@ -9,15 +9,17 @@
 //!
 //! Children are started with `CREATE_NO_WINDOW` on a hidden desktop, so
 //! nothing ever flashes a console or opens a window on the user's screen.
+//!
+//! On Unix a job is a set of process groups instead; see `proc_unix.rs`.
 
+#[cfg(windows)]
 use anyhow::{anyhow, Result};
 use std::path::Path;
-#[cfg(not(windows))]
-use std::process::Stdio;
+#[cfg(windows)]
 use std::sync::Arc;
-use std::time::{Duration, Instant};
-#[cfg(not(windows))]
-use tokio::io::{AsyncBufReadExt, BufReader};
+use std::time::Duration;
+#[cfg(windows)]
+use std::time::Instant;
 
 #[derive(Clone, Debug, Default)]
 pub struct Captured {
@@ -126,52 +128,6 @@ pub async fn run_in_job(job: &Arc<JobObject>, spec: Spawn<'_>, cancel: &tokio_ut
     let _ = tokio::time::timeout(Duration::from_secs(5), reader).await;
     let (output, truncated) = std::mem::replace(&mut *clip.lock(), Clip::new(0, 0)).finish();
     let exit_code = if killed || timed_out { -1 } else { code };
-    Ok(Captured { exit_code, output, truncated, wall: start.elapsed(), killed, timed_out })
-}
-
-#[cfg(not(windows))]
-pub async fn run_in_job(job: &Arc<JobObject>, spec: Spawn<'_>, cancel: &tokio_util_cancel::Token) -> Result<Captured> {
-    let mut cmd = tokio::process::Command::new(spec.program);
-    cmd.args(spec.args)
-        .current_dir(spec.cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    for (k, v) in spec.env {
-        cmd.env(k, v);
-    }
-    let start = Instant::now();
-    let mut child = cmd.spawn().map_err(|e| anyhow!("spawn {}: {e}", spec.program))?;
-    job.adopt(&child)?;
-    let clip = Arc::new(parking_lot::Mutex::new(Clip::new(16 * 1024, 1024 * 1024)));
-    let out = child.stdout.take().unwrap();
-    let err = child.stderr.take().unwrap();
-    let c1 = clip.clone();
-    let t1 = tokio::spawn(async move {
-        let mut r = BufReader::new(out).lines();
-        while let Ok(Some(l)) = r.next_line().await {
-            c1.lock().push(&l);
-        }
-    });
-    let c2 = clip.clone();
-    let t2 = tokio::spawn(async move {
-        let mut r = BufReader::new(err).lines();
-        while let Ok(Some(l)) = r.next_line().await {
-            c2.lock().push(&l);
-        }
-    });
-    let mut killed = false;
-    let mut timed_out = false;
-    let status = tokio::select! {
-        s = child.wait() => s.ok(),
-        _ = tokio::time::sleep(spec.timeout) => { timed_out = true; job.terminate(); child.wait().await.ok() }
-        _ = cancel.cancelled() => { killed = true; job.terminate(); child.wait().await.ok() }
-    };
-    let _ = tokio::time::timeout(Duration::from_secs(5), t1).await;
-    let _ = tokio::time::timeout(Duration::from_secs(5), t2).await;
-    let (output, truncated) = std::mem::replace(&mut *clip.lock(), Clip::new(0, 0)).finish();
-    let exit_code = status.and_then(|s| s.code()).unwrap_or(-1);
     Ok(Captured { exit_code, output, truncated, wall: start.elapsed(), killed, timed_out })
 }
 
@@ -403,43 +359,11 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
-mod imp {
-    use super::*;
-    pub struct JobObject {
-        pids: parking_lot::Mutex<Vec<u32>>,
-        affinity: parking_lot::Mutex<usize>,
-    }
-    impl JobObject {
-        pub fn new(affinity: usize, _below_normal: bool) -> Result<JobObject> {
-            Ok(JobObject { pids: Default::default(), affinity: parking_lot::Mutex::new(affinity) })
-        }
-        pub fn set_affinity(&self, mask: usize) -> Result<()> {
-            *self.affinity.lock() = mask;
-            Ok(())
-        }
-        pub fn affinity(&self) -> usize {
-            *self.affinity.lock()
-        }
-        pub fn adopt(&self, child: &tokio::process::Child) -> Result<()> {
-            if let Some(p) = child.id() {
-                self.pids.lock().push(p);
-            }
-            Ok(())
-        }
-        pub fn terminate(&self) {
-            for p in self.pids.lock().iter() {
-                let _ = std::process::Command::new("kill").arg("-9").arg(p.to_string()).status();
-            }
-        }
-        pub fn cpu_time(&self) -> Duration {
-            Duration::ZERO
-        }
-        pub fn peak_memory(&self) -> u64 {
-            0
-        }
-    }
-}
+#[cfg(unix)]
+#[path = "proc_unix.rs"]
+mod imp;
+#[cfg(unix)]
+pub use imp::run_in_job;
 
 pub use imp::JobObject;
 
@@ -447,9 +371,21 @@ pub fn mask_of(lanes: &[usize]) -> usize {
     lanes.iter().fold(0usize, |m, &i| if i < usize::BITS as usize { m | (1usize << i) } else { m })
 }
 
+/// Start `cmd` as the leader of its own process group (Unix), so that
+/// `JobObject::adopt` followed by `terminate`, or dropping the job, stops
+/// everything it started. On Windows, start the child suspended instead and
+/// let `adopt` resume it inside the job.
+pub fn own_group(cmd: &mut tokio::process::Command) {
+    #[cfg(unix)]
+    cmd.process_group(0);
+    #[cfg(not(unix))]
+    let _ = cmd;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     #[tokio::test]
     async fn runs_captures_and_accounts() {
@@ -496,6 +432,7 @@ mod tests {
 #[cfg(all(test, windows))]
 mod desktop_tests {
     use super::*;
+    use std::sync::Arc;
 
     /// The child reports the desktop it was started on; it must be throng's.
     #[tokio::test]
@@ -512,6 +449,7 @@ mod desktop_tests {
 #[cfg(all(test, windows))]
 mod isolation_probe {
     use super::*;
+    use std::sync::Arc;
 
     /// Manual probe (`cargo test -- --ignored isolation`): what EOT's web
     /// server does on start. Must not reach the user's browser.

@@ -32,6 +32,7 @@ impl ManagedOllama {
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true);
+        throng_engine::proc::own_group(&mut cmd);
         #[cfg(windows)]
         cmd.creation_flags(0x0800_0000 | 0x0000_0004);
         let child = cmd.spawn().map_err(|e| anyhow!("could not start `ollama serve` (is Ollama installed?): {e}"))?;

@@ -7,6 +7,8 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 authors = ["Matthew Busel"]
+repository = "https://github.com/Mattbusel/throng"
+readme = "README.md"
 
 [workspace.dependencies]
 anyhow = "1"

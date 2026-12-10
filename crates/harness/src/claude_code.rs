@@ -39,8 +39,13 @@ pub fn claude_exe() -> Option<PathBuf> {
             }
         }
     }
-    let npm = std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("npm").join("node_modules").join("@anthropic-ai").join("claude-code").join("bin").join("claude.exe"));
-    npm.filter(|p| p.is_file())
+    if cfg!(windows) {
+        let npm = std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("npm").join("node_modules").join("@anthropic-ai").join("claude-code").join("bin").join("claude.exe"));
+        return npm.filter(|p| p.is_file());
+    }
+    // The native installer and `claude migrate-installer` put it here.
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    [home.join(".local").join("bin").join("claude"), home.join(".claude").join("local").join("claude")].into_iter().find(|p| p.is_file())
 }
 
 /// Write every file of `state` under `dir`.
@@ -160,6 +165,8 @@ pub async fn run(spec: AgentSpec, rt: Runtime, work_root: &Path) -> AgentResult 
             // killed when throng exits, so a closed or crashed throng never
             // leaves Claude Code sessions running on the user's quota.
             let job = throng_engine::proc::JobObject::new(0, false).ok();
+            // Unix: its own process group, so the job can stop everything it starts.
+            throng_engine::proc::own_group(&mut cmd);
             #[cfg(windows)]
             {
                 // No console window; start suspended so it enters the job first.

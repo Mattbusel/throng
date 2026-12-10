@@ -5,3 +5,4 @@
 /ui/dist
 /.throng
 *.log
+/crates/app/ui-dist
