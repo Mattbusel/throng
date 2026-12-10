@@ -247,6 +247,7 @@ struct Inner {
     store: Store,
     guard: Arc<Guard>,
     bus: Arc<crate::bus::Bus>,
+    mcp: crate::mcp_client::McpHub,
     requests: Arc<crate::requests::ToolRequests>,
     knowledge: Arc<crate::knowledge::Knowledge>,
     stats: Mutex<RouteStats>,
@@ -479,6 +480,7 @@ impl Session {
             store,
             guard: Arc::new(Guard::new(policy)),
             bus: Arc::new(crate::bus::Bus::default()),
+            mcp: crate::mcp_client::McpHub::load(&repo),
             requests: crate::requests::ToolRequests::open(&opts.data_dir),
             knowledge: crate::knowledge::Knowledge::open(&opts.data_dir, &repo),
             stats: Mutex::new(RouteStats::open(&opts.data_dir, &repo)),
@@ -513,6 +515,16 @@ impl Session {
         };
         s.emit(SessionEvent::Started { session: id, repo: repo.display().to_string(), model, mode, resumed, messages: n });
         Ok(s)
+    }
+
+    /// MCP servers configured for this session and their state.
+    pub fn mcp_servers(&self) -> Vec<crate::mcp_client::ServerInfo> {
+        self.inner.mcp.list()
+    }
+
+    /// Stop all started MCP servers.
+    pub async fn close_mcp(&self) {
+        self.inner.mcp.shutdown().await;
     }
 
     pub fn id(&self) -> &str {
@@ -1120,7 +1132,8 @@ impl Session {
             self.maybe_compact(&lead, cancel).await;
             let mode = self.mode();
             let native = self.native_for(&lead);
-            let specs = tools::lead_specs(mode);
+            let mcp_specs = self.inner.mcp.specs().await;
+            let specs = tools::lead_specs_with(mode, mcp_specs);
             let system = {
                 let st = self.inner.st.lock();
                 let knowledge = self.knowledge_brief(text);
@@ -1412,6 +1425,15 @@ impl Session {
                 let q = s("query");
                 let g = s("glob");
                 (true, context::find_code(&self.workspace(), &q, if g.is_empty() { None } else { Some(&g) }, 8))
+            }
+            name if crate::mcp_client::is_mcp_tool(name) => {
+                if mode == Mode::Plan {
+                    return (false, "Plan mode is read-only: MCP tools are not available. Describe the step in the plan instead.".into());
+                }
+                if mode == Mode::Ask && !self.permit("mcp", &format!("{} {}", name, clip(&a.to_string(), 300)), name, cancel).await {
+                    return (false, format!("The user declined to call {name}. Do not retry it; do the task another way or ask the user why."));
+                }
+                self.inner.mcp.call(name, a.clone()).await
             }
             "todo" => self.tool_todo(a),
             "ask_user" => self.tool_ask(a, cancel).await,

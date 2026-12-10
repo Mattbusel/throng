@@ -13,6 +13,11 @@ fn t(name: &str, desc: &str, params: Value) -> ToolSpec {
 pub const WRITE_TOOLS: &[&str] = &["edit_file", "write_file", "swarm", "git_commit", "git_branch", "git_pr"];
 
 pub fn lead_specs(mode: Mode) -> Vec<ToolSpec> {
+    lead_specs_with(mode, Vec::new())
+}
+
+/// Lead tools plus extra (MCP) tools; MCP tools are hidden in plan mode.
+pub fn lead_specs_with(mode: Mode, extra: Vec<ToolSpec>) -> Vec<ToolSpec> {
     let base = crate::tools::specs();
     let pick = |n: &str| base.iter().find(|s| s.name == n).cloned();
     let mut v: Vec<ToolSpec> = Vec::new();
@@ -77,6 +82,8 @@ pub fn lead_specs(mode: Mode) -> Vec<ToolSpec> {
     ));
     if mode == Mode::Plan {
         v.retain(|s| !WRITE_TOOLS.contains(&s.name.as_str()));
+    } else {
+        v.extend(extra);
     }
     v
 }
@@ -111,6 +118,7 @@ pub fn label(name: &str, a: &Value) -> String {
         "git_commit" => format!("git commit {:?}", s("message")),
         "git_branch" => format!("git branch {}", s("name")),
         "git_pr" => format!("git pr {:?}", s("title")),
+        other if crate::mcp_client::is_mcp_tool(other) => format!("mcp {}", other.trim_start_matches("mcp__").replacen("__", " ", 1)),
         other => other.to_string(),
     }
 }
