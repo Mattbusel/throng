@@ -222,6 +222,9 @@ async fn call(core: &Arc<Core>, name: &str, a: &Value) -> Result<Value> {
                     args[k] = json!(v);
                 }
             }
+            if let Some(b) = a.get("batch").and_then(|v| v.as_bool()) {
+                args["batch"] = json!(b);
+            }
             for k in ["rounds", "budget_tokens"] {
                 if let Some(v) = a.get(k).and_then(|v| v.as_u64()) {
                     args[k] = json!(v);

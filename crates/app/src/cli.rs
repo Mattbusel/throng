@@ -92,6 +92,15 @@ pub struct RunArgs {
     /// Provider for the reflector role (default: --provider).
     #[arg(long)]
     pub reflector_provider: Option<String>,
+    /// Send requests through the Anthropic Message Batches / OpenAI Batch API
+    /// (50% price, slower) when the provider has one.
+    #[arg(long)]
+    pub batch: bool,
+    /// Cost ladder candidate as provider/model (repeatable). Workers start on
+    /// the cheapest with a verified success for this repo and task kind and
+    /// move up a rung per failed verification. Default: [models] pool in the repo config.
+    #[arg(long)]
+    pub ladder: Vec<String>,
 }
 
 fn stamp(t0: Instant) -> String {
@@ -112,6 +121,7 @@ pub async fn run(a: RunArgs, data_dir: Option<PathBuf>) -> anyhow::Result<i32> {
         "worker_model": a.worker_model, "worker_provider": a.worker_provider,
         "reviewer_model": a.reviewer_model, "reviewer_provider": a.reviewer_provider,
         "reflector_model": a.reflector_model, "reflector_provider": a.reflector_provider,
+        "batch": a.batch, "ladder": a.ladder,
     });
     let id = core.start(args).await?;
     let swarm = core.swarm(Some(&id)).expect("swarm");
@@ -199,6 +209,39 @@ pub async fn check(repo: PathBuf, profile: Option<String>, data_dir: Option<Path
     }
     println!("{}", r.summary);
     Ok(if r.ok { 0 } else { 2 })
+}
+
+/// `throng stats`: how the cost of verified changes on this repo trends.
+pub fn stats(repo: PathBuf, json_out: bool, data_dir: Option<PathBuf>) -> anyhow::Result<i32> {
+    let dir = data_dir.unwrap_or_else(throng_engine::default_data_dir);
+    let k = throng_harness::knowledge::Knowledge::open(&dir, &repo);
+    let view = k.cost_curve_view();
+    if json_out {
+        println!("{}", serde_json::to_string_pretty(&view)?);
+        return Ok(0);
+    }
+    let c = k.cost_curve();
+    println!("repo {}", repo.display());
+    println!("verified changes  {}   total ${:.4}  {} tokens", c.verified, c.total_usd, c.total_tokens);
+    if c.verified == 0 {
+        println!("no verified changes recorded yet");
+        return Ok(0);
+    }
+    let n = c.verified.min(10);
+    println!("first {n:<2} median   ${:.4}", c.first_median_usd);
+    println!("last  {n:<2} median   ${:.4}", c.last_median_usd);
+    match c.ratio {
+        Some(r) if c.verified >= 2 => println!("ratio last/first  {r:.2}  ({})", if r < 1.0 { format!("{:.0}% cheaper", (1.0 - r) * 100.0) } else { format!("{:.0}% costlier", (r - 1.0) * 100.0) }),
+        _ => println!("ratio last/first  n/a (needs verified changes with a cost)"),
+    }
+    if let Some(models) = view["models"].as_object() {
+        for (kind, ms) in models {
+            for (m, st) in ms.as_object().into_iter().flatten() {
+                println!("  {kind:<9} {m:<40} {} attempts {} verified  {} tokens  ${:.4}", st["attempts"], st["verified"], st["tokens"], st["cost_usd"].as_f64().unwrap_or(0.0));
+            }
+        }
+    }
+    Ok(0)
 }
 
 /// `throng grade`: score, failure groups, and progress against a baseline.

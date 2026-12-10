@@ -137,6 +137,8 @@ pub struct ModelsSection {
     pub reviewer: Option<String>,
     /// "auto" (default when more than one model is configured) or "fixed".
     pub routing: Option<String>,
+    /// Worker cost ladder: "auto" (default unless a worker model is pinned) or "fixed".
+    pub route: Option<String>,
     #[serde(default)]
     pub pool: Vec<String>,
 }

@@ -45,6 +45,15 @@ pub fn price_for(provider_kind: &str, model: &str) -> Option<ModelPrice> {
     llm_prices::lookup(model).and_then(convert)
 }
 
+/// Batch API price (half price where the price table lists it). `None` when the
+/// model has no batch price listed.
+pub fn batch_price_for(provider_kind: &str, model: &str) -> Option<ModelPrice> {
+    let model = model.trim().trim_start_matches("models/");
+    let row = provider_id(provider_kind).and_then(|id| llm_prices::lookup_provider(id, model)).or_else(|| llm_prices::lookup(model))?;
+    let base = convert(row)?;
+    Some(ModelPrice { input: row.batch_input?, output: row.batch_output?, cache_read: base.cache_read.map(|c| c / 2.0), cache_write: base.cache_write.map(|c| c / 2.0) })
+}
+
 /// Cost in USD. `input_tokens` excludes cached tokens; cache tokens are billed at their own rates
 /// (falling back to the input rate when a cache rate is unlisted).
 pub fn cost_usd(price: &ModelPrice, input_tokens: u64, output_tokens: u64, cache_read_tokens: u64, cache_write_tokens: u64) -> f64 {

@@ -109,6 +109,15 @@ enum Cmd {
         #[arg(long, default_value = "grade")]
         agent: String,
     },
+    /// Cost trend of verified changes on a repo: first 10 vs last 10 (median
+    /// cost, ratio) and per-model counters.
+    Stats {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
     /// Forge a tool: a swarm builds a Rust CLI from a JSON request (name,
     /// description, usage, examples) until its acceptance tests pass, then
     /// installs it in ~/throng-tools/bin.
@@ -259,6 +268,7 @@ fn main() {
                     Cmd::Ci(a) => ci::run(a, cli.data_dir.clone()).await,
                     Cmd::Check { repo, profile } => cli::check(repo, profile, cli.data_dir.clone()).await,
                     Cmd::Grade { repo, baseline, save, groups, json, agent } => cli::grade(repo, baseline, save, groups, json, agent, cli.data_dir.clone()).await,
+                    Cmd::Stats { repo, json } => cli::stats(repo, json, cli.data_dir.clone()),
                     Cmd::Forge { request } => cli::forge(request, cli.data_dir.clone()).await,
                     Cmd::Forged => {
                         println!("{}", serde_json::to_string_pretty(&forge::listing())?);

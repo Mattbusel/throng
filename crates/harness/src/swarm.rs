@@ -6,7 +6,7 @@ use crate::events::{AgentState, CheckBrief, SwarmEvent};
 use crate::guard::{Guard, GuardPolicy};
 use crate::knowledge::{Attempt, Briefing, Knowledge};
 use crate::llm::sched::{Budget, BudgetState, LlmScheduler};
-use crate::llm::{build_provider, ProviderConfig};
+use crate::llm::ProviderConfig;
 use crate::repo;
 use anyhow::{anyhow, Result};
 use parking_lot::Mutex;
@@ -138,6 +138,15 @@ pub struct SwarmSpec {
     pub reviewer: Option<ProviderConfig>,
     #[serde(default)]
     pub reflector: Option<ProviderConfig>,
+    /// Cost ladder (route = "auto"): candidate worker models. Workers start
+    /// on the cheapest rung with a verified success for this repo and task
+    /// kind, else the cheapest, and move up a rung per failed verification.
+    /// Empty = off (the worker/provider model is used as is).
+    #[serde(default)]
+    pub ladder: Vec<ProviderConfig>,
+    /// Send requests through the provider's batch API (50% price) where it has one.
+    #[serde(default)]
+    pub batch: bool,
     /// Solve: reproduction agents (default 2) and patch candidates (default 4).
     #[serde(default)]
     pub solve_repro: Option<usize>,
@@ -179,6 +188,8 @@ impl SwarmSpec {
             worker: None,
             reviewer: None,
             reflector: None,
+            ladder: vec![],
+            batch: false,
             solve_repro: None,
             solve_patch: None,
         }
@@ -202,18 +213,23 @@ pub fn lane_id(p: &ProviderConfig) -> String {
     format!("{}:{}:{}", p.kind, p.base_url.clone().unwrap_or_default(), p.model)
 }
 
-fn ensure_lane(sched: &LlmScheduler, p: &ProviderConfig) -> Result<String> {
+fn ensure_lane(sched: &LlmScheduler, p: &ProviderConfig, batch: bool) -> Result<String> {
     let lane = lane_id(p);
+    let batch = batch && crate::llm::batch::supports_batch(&p.kind);
     let default_conc = match p.kind.as_str() {
         "ollama" => 8,
         "anthropic" => 8,
         _ => 16,
     };
-    let conc = p.concurrency.unwrap_or(default_conc);
+    let mut conc = p.concurrency.unwrap_or(default_conc);
+    if batch {
+        // Requests wait in a batch, not on the wire: allow many in flight.
+        conc = conc.max(64);
+    }
     match sched.lane(&lane) {
         Some(l) if l.concurrency == conc => {}
         _ => {
-            sched.add_lane(&lane, build_provider(p)?, conc, p.rpm);
+            sched.add_lane(&lane, crate::llm::batch::build_provider_batch(p, batch)?, conc, p.rpm);
         }
     }
     Ok(lane)
@@ -295,6 +311,9 @@ pub struct Swarm {
     /// Tools agents asked the user to install (shared by all swarms).
     pub requests: Arc<crate::requests::ToolRequests>,
     briefs: Mutex<HashMap<String, Briefing>>,
+    /// Failed verifications per task, and the model each agent ran on (cost ladder).
+    rung_fails: Mutex<HashMap<String, usize>>,
+    used: Mutex<HashMap<String, ProviderConfig>>,
     repo_maps: Mutex<HashMap<String, Arc<str>>>,
     cycle: std::sync::atomic::AtomicUsize,
     lane: String,
@@ -413,14 +432,15 @@ pub fn changed_between(a: &WorkspaceState, b: &WorkspaceState) -> Vec<String> {
 }
 
 impl Swarm {
-    pub async fn prepare(spec: SwarmSpec, engine: Engine, sched: Arc<LlmScheduler>) -> Result<Arc<Swarm>> {
+    pub async fn prepare(mut spec: SwarmSpec, engine: Engine, sched: Arc<LlmScheduler>) -> Result<Arc<Swarm>> {
         if !spec.repo.is_dir() {
             return Err(anyhow!("repo folder not found: {}", spec.repo.display()));
         }
         let id = format!("s{}", now_ms() % 100_000_000);
-        let lane = ensure_lane(&sched, &spec.provider)?;
-        for p in [&spec.planner, &spec.worker, &spec.reviewer, &spec.reflector].into_iter().flatten() {
-            ensure_lane(&sched, p)?;
+        spec.ladder = crate::session::routing::ladder_pc(&spec.ladder);
+        let lane = ensure_lane(&sched, &spec.provider, spec.batch)?;
+        for p in [&spec.planner, &spec.worker, &spec.reviewer, &spec.reflector].into_iter().flatten().chain(spec.ladder.iter()) {
+            ensure_lane(&sched, p, spec.batch)?;
         }
         let run_dir = engine.config().data_dir.join("runs").join(&id);
         let engine_data_dir = engine.config().data_dir.clone();
@@ -446,6 +466,8 @@ impl Swarm {
             knowledge: Knowledge::open(&engine_data_dir, &repo_for_knowledge),
             requests: crate::requests::ToolRequests::open(&engine_data_dir),
             briefs: Mutex::new(HashMap::new()),
+            rung_fails: Mutex::new(HashMap::new()),
+            used: Mutex::new(HashMap::new()),
             repo_maps: Mutex::new(HashMap::new()),
             cycle: std::sync::atomic::AtomicUsize::new(0),
             lane,
@@ -480,9 +502,20 @@ impl Swarm {
         self.emit(SwarmEvent::Log { level: "info".into(), text: text.into() });
     }
 
-    fn runtime(self: &Arc<Self>, project: Arc<throng_engine::Project>, cancel: Token, role: &Role) -> Runtime {
+    /// The model an agent runs on: the cost ladder for workers when it is on.
+    fn pc_for(&self, role: &Role, task: &str) -> ProviderConfig {
+        if *role == Role::Worker && !self.spec.ladder.is_empty() {
+            let kind = crate::knowledge::task_kind(&self.spec.goal);
+            let fails = self.rung_fails.lock().get(task).copied().unwrap_or(0);
+            if let Some(pc) = crate::session::routing::pick_pc(&self.spec.ladder, kind, &self.knowledge, fails) {
+                return pc;
+            }
+        }
+        self.spec.provider_for(role).clone()
+    }
+
+    fn runtime(self: &Arc<Self>, project: Arc<throng_engine::Project>, cancel: Token, _role: &Role, pc: &ProviderConfig) -> Runtime {
         let me = self.clone();
-        let pc = self.spec.provider_for(role);
         let native = self.spec.native_tools.unwrap_or(pc.kind != "ollama");
         Runtime {
             sched: self.sched.clone(),
@@ -554,9 +587,16 @@ impl Swarm {
 
     async fn run_one(self: &Arc<Self>, spec: AgentSpec, project: Arc<throng_engine::Project>, cancel: Token) -> AgentResult {
         self.emit(SwarmEvent::AgentSpawned { agent: spec.id.clone(), idx: spec.idx, role: spec.role.as_str().into(), task: spec.task.clone() });
-        let rt = self.runtime(project, cancel, &spec.role);
+        let pc = self.pc_for(&spec.role, &spec.task);
+        if spec.role == Role::Worker {
+            if !self.spec.ladder.is_empty() {
+                self.log(format!("{} runs on {}", spec.id, crate::session::routing::label_pc(&pc)));
+            }
+            self.used.lock().insert(spec.id.clone(), pc.clone());
+        }
+        let rt = self.runtime(project, cancel, &spec.role, &pc);
         let (start, task, role) = (spec.start.clone(), spec.task.clone(), spec.role.clone());
-        let r = if self.spec.provider_for(&role).kind == "claude-code" { crate::claude_code::run(spec, rt, &self.run_dir.join("work")).await } else { run_agent(spec, rt).await };
+        let r = if pc.kind == "claude-code" { crate::claude_code::run(spec, rt, &self.run_dir.join("work")).await } else { run_agent(spec, rt).await };
         if self.spec.learn && role != Role::Planner && role != Role::Reflector {
             self.learn_from(&r, &start, &task);
         }
@@ -966,6 +1006,23 @@ impl Swarm {
     }
 }
 
+/// Cost of an agent from its total token count (input and output are not
+/// split in the result: assume 4 input tokens per output token). At batch
+/// prices when the run is a batch run.
+pub fn blended_cost(pc: &ProviderConfig, tokens: u64, batch: bool) -> f64 {
+    let price = if batch { crate::llm::pricing::batch_price_for(&pc.kind, &pc.model) } else { None }.or_else(|| match (pc.price_in, pc.price_out) {
+        (Some(i), Some(o)) => Some(crate::llm::pricing::ModelPrice { input: i, output: o, cache_read: None, cache_write: None }),
+        _ => crate::llm::pricing::price_for(&pc.kind, &pc.model),
+    });
+    match price {
+        Some(p) => {
+            let t = tokens as f64;
+            (t * 0.8 * p.input + t * 0.2 * p.output) / 1_000_000.0
+        }
+        None => 0.0,
+    }
+}
+
 impl Swarm {
     /// Credit the lessons this agent saw, record its attempt, keep its lessons.
     fn learn_from(self: &Arc<Self>, r: &AgentResult, start: &WorkspaceState, task: &str) {
@@ -998,6 +1055,21 @@ impl Swarm {
         } else {
             r.error.clone().unwrap_or_else(|| format!("finished without a verified change: {}", r.summary.chars().take(200).collect::<String>()))
         };
+        if let Some(pc) = self.used.lock().remove(&r.id) {
+            if outcome == "failed" || outcome == "verified" {
+                let ok = outcome == "verified";
+                {
+                    let mut f = self.rung_fails.lock();
+                    if ok {
+                        f.remove(task);
+                    } else {
+                        *f.entry(task.to_string()).or_default() += 1;
+                    }
+                }
+                let cost = blended_cost(&pc, r.tokens, self.spec.batch);
+                self.knowledge.note_model(crate::knowledge::task_kind(&self.spec.goal), &crate::session::routing::label_pc(&pc), ok, r.tokens, cost);
+            }
+        }
         // A race loser that was stopped says nothing about the lessons it saw.
         if outcome != "stopped" {
             let credit = if outcome == "verified" || outcome == "failed" { briefing } else { Briefing::default() };

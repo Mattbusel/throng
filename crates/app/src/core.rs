@@ -159,6 +159,12 @@ struct StartArgs {
     reflector_model: Option<String>,
     #[serde(default)]
     reflector_provider: Option<String>,
+    /// Send requests through the provider batch APIs (50% price).
+    #[serde(default)]
+    batch: bool,
+    /// Cost ladder candidates as provider/model; default: the repo config's pool.
+    #[serde(default)]
+    ladder: Vec<String>,
 }
 
 fn d_pattern() -> String {
@@ -513,6 +519,34 @@ impl Core {
                 _ => spec.reflector = Some(pc),
             }
         }
+        spec.batch = a.batch;
+        // route = "auto": unless the user pinned a worker model, workers climb a
+        // cost ladder built from --ladder or the repo config's model pool.
+        if spec.worker.is_none() {
+            let cfg = throng_harness::session::config::Config::load(&PathBuf::from(&a.repo));
+            let mut specs: Vec<throng_harness::session::config::ModelSpec> = a.ladder.iter().filter_map(|m| throng_harness::session::config::ModelSpec::parse(m)).collect();
+            if specs.is_empty() && throng_harness::session::routing::Router::route_auto(&cfg) {
+                let r = throng_harness::session::routing::Router::new(&cfg, throng_harness::session::config::ModelSpec::new(&spec.provider.kind, &spec.provider.model));
+                if !cfg.models.pool.is_empty() {
+                    specs = r.pool;
+                }
+            }
+            if specs.len() > 1 {
+                spec.ladder = specs
+                    .iter()
+                    .map(|m| {
+                        let mut pc = spec.provider.clone();
+                        if m.provider != pc.kind {
+                            pc.base_url = None;
+                            pc.api_key = self.keys.lock().get(&m.provider).cloned();
+                            pc.kind = m.provider.clone();
+                        }
+                        pc.model = m.model.clone();
+                        pc
+                    })
+                    .collect();
+            }
+        }
         spec.apply = a.apply;
         spec.items = a.items.filter(|s| !s.is_empty());
         spec.num_ctx = a.num_ctx;
@@ -681,6 +715,10 @@ impl Core {
             "knowledge" => {
                 let repo = PathBuf::from(s("repo").ok_or_else(|| anyhow!("repo required"))?);
                 Ok(self.knowledge(&repo).view())
+            }
+            "knowledge.cost_curve" => {
+                let repo = PathBuf::from(s("repo").ok_or_else(|| anyhow!("repo required"))?);
+                Ok(self.knowledge(&repo).cost_curve_view())
             }
             "forget" => {
                 let repo = PathBuf::from(s("repo").ok_or_else(|| anyhow!("repo required"))?);

@@ -1,6 +1,7 @@
 //! Model providers behind one trait, plus the global request scheduler.
 
 pub mod anthropic;
+pub mod batch;
 pub mod gemini;
 pub mod ollama;
 pub mod openai;
