@@ -22,6 +22,7 @@ pub fn specs() -> Vec<ToolSpec> {
         t("list_files", "List files in the workspace. Optional glob such as \"src/**/*.rs\".", json!({"type":"object","properties":{"glob":{"type":"string"}},"required":[]})),
         t("read_file", "Read a text file with line numbers. Optional 1-based start and end lines.", json!({"type":"object","properties":{"path":{"type":"string"},"start":{"type":"integer"},"end":{"type":"integer"}},"required":["path"]})),
         t("search", "Regex search across the workspace (ripgrep style). Optional glob to limit files.", json!({"type":"object","properties":{"pattern":{"type":"string"},"glob":{"type":"string"}},"required":["pattern"]})),
+        t("repo_map", "A ranked outline of the workspace's important symbols (functions, methods, types, traits, consts): file paths with `line: signature` lines, the most referenced code first. Use it to find where things live before reading files.", json!({"type":"object","properties":{"focus":{"type":"string","description":"Optional free text or file paths to boost, e.g. your task or \"src/engine.rs parse_config\""},"max_tokens":{"type":"integer","description":"Size of the map in tokens (default 2000)"}},"required":[]})),
         t("edit_file", "Replace an exact snippet in a file. `old` must match exactly once. Returns a diff.", json!({"type":"object","properties":{"path":{"type":"string"},"old":{"type":"string"},"new":{"type":"string"}},"required":["path","old","new"]})),
         t("write_file", "Create or overwrite a whole file. Returns a diff.", json!({"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]})),
         t("check", "Run the project's verified check (test by default; or check, clippy, fmt, build). Results are real runs, cached by content.", json!({"type":"object","properties":{"profile":{"type":"string"}},"required":[]})),
@@ -238,6 +239,27 @@ impl ToolCtx {
                 }
                 ToolOut::ok(if n == 0 { format!("no matches for /{pat}/ in {} files", files.len()) } else { s })
             }
+            "repo_map" => {
+                let focus = arg(a, "focus").or_else(|| arg(a, "query")).or_else(|| arg(a, "path")).unwrap_or("");
+                let max_tokens = a
+                    .get("max_tokens")
+                    .and_then(|x| x.as_u64().or_else(|| x.as_str().and_then(|s| s.trim().parse().ok())))
+                    .map(|x| x as usize)
+                    .unwrap_or(crate::repomap::DEFAULT_TOOL_TOKENS)
+                    .clamp(100, 32_000);
+                let map = crate::repomap::RepoMap::from_state(&self.state());
+                let header = format!(
+                    "Repository map ({} files, {} symbols; most important first; `line: signature`, members indented under their impl/class):\n",
+                    map.files().len(),
+                    map.symbol_count()
+                );
+                let body = map.render(focus, max_tokens.saturating_sub(header.len().div_ceil(crate::repomap::CHARS_PER_TOKEN)));
+                if body.is_empty() {
+                    ToolOut::ok("no symbols found: the workspace has no source files the map understands (use list_files and search instead)")
+                } else {
+                    ToolOut::ok(format!("{header}{body}"))
+                }
+            }
             "edit_file" | "write_file" => {
                 let p = match self.guard_path(arg(a, "path").unwrap_or(""), "write") {
                     Ok(p) => p,
@@ -389,7 +411,8 @@ impl ToolCtx {
                 }
             }
             "finish" => ToolOut { ok: true, content: "finished".into(), finish: Some(arg(a, "summary").unwrap_or("done").to_string()), diff: None },
-            other => ToolOut::err(format!("unknown tool '{other}'. Available: list_files, read_file, search, edit_file, write_file, check, run, note, post, read_messages, finish")),
+            other => ToolOut::err(format!("unknown tool '{other}'. Available: list_files, read_file, search, repo_map, edit_file, write_file, check, run, note, post, read_messages, finish")),
         }
     }
 }
+

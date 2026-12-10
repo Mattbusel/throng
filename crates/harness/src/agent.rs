@@ -144,7 +144,7 @@ fn system_prompt(spec: &AgentSpec, rt: &Runtime) -> String {
         Role::Reviewer => "You are the reviewer. The workers' changes are already applied to your workspace. Run `check`, read the diffs of changed files, fix any problems with small edits, and make sure the check passes before you finish.",
     };
     let mut s = format!(
-        "{role}\nYou are agent {} in a throng swarm. You work in your own isolated copy of the repository; other agents cannot see your edits until the swarm merges verified work.\n\nRules:\n- Explore with list_files, search and read_file before editing. Keep edits minimal and on task.\n- `check` runs the project's real build and tests through the verification engine (results are cached by content, so repeating it is cheap). Never claim tests pass unless `check` said PASS.\n- Commands run offline. git push, the GitHub CLI, network tools and secret files are blocked by the guard; do not try to work around it.\n- If an open-source tool you know of would make the task much easier and it is not installed, call request_tool once with its name, why, and install command; the user decides. Do not wait for it.\n- When you are done, call finish with a short summary of what you changed and why.\n",
+        "{role}\nYou are agent {} in a throng swarm. You work in your own isolated copy of the repository; other agents cannot see your edits until the swarm merges verified work.\n\nRules:\n- Explore with repo_map, list_files, search and read_file before editing. Keep edits minimal and on task.\n- `check` runs the project's real build and tests through the verification engine (results are cached by content, so repeating it is cheap). Never claim tests pass unless `check` said PASS.\n- Commands run offline. git push, the GitHub CLI, network tools and secret files are blocked by the guard; do not try to work around it.\n- If an open-source tool you know of would make the task much easier and it is not installed, call request_tool once with its name, why, and install command; the user decides. Do not wait for it.\n- When you are done, call finish with a short summary of what you changed and why.\n",
         spec.id
     );
     if !rt.native_tools {
@@ -156,10 +156,23 @@ fn system_prompt(spec: &AgentSpec, rt: &Runtime) -> String {
         }
     }
     s.push_str(&format!("\nRepository: {} ({:?} project). Check profiles: {}.\n", rt.project.name, rt.project.kind, rt.project.profiles.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ")));
+    if spec.role == Role::Worker {
+        s.push_str(&repo_map_section(&spec.start, &format!("{}\n{}", spec.task, spec.goal), crate::repomap::DEFAULT_PROMPT_TOKENS));
+    }
     if !spec.context.is_empty() {
         s.push_str(&format!("\n{}\n", spec.context));
     }
     s
+}
+
+/// A short repository map for a system prompt, focused on the task: the
+/// files and identifiers it names rank first. Empty if nothing maps.
+pub fn repo_map_section(state: &WorkspaceState, focus: &str, max_tokens: usize) -> String {
+    let map = crate::repomap::RepoMap::from_state(state).render(focus, max_tokens);
+    if map.is_empty() {
+        return String::new();
+    }
+    format!("\nRepository map (most important symbols first, `line: signature`; call repo_map with a focus for more):\n{map}")
 }
 
 fn tool_block_re() -> &'static Regex {
@@ -217,7 +230,7 @@ fn parse_json_lenient(s: &str) -> Option<Value> {
 /// JSON a model broke, most often with an unescaped quote inside a string
 /// (`"new": "format!(\"a {}", x)"`): a value is taken to run up to where the
 /// next known key starts, not up to the first bare quote.
-const ARG_KEYS: &[&str] = &["path", "old", "new", "content", "pattern", "glob", "command", "summary", "text", "to", "profile", "query", "lessons", "start", "end", "limit"];
+const ARG_KEYS: &[&str] = &["path", "old", "new", "content", "pattern", "glob", "command", "summary", "text", "to", "profile", "query", "lessons", "start", "end", "limit", "focus", "max_tokens"];
 
 fn salvage_args(s: &str) -> Option<Value> {
     static KEY: OnceLock<Regex> = OnceLock::new();
@@ -753,5 +766,7 @@ mod tests {
         assert_eq!(c[0].args["glob"], "src/**/*.rs");
         let e = "<tool name=\"edit_file\">{\"path\": \"a.rs\", \"old\": \"fn a() {}\", \"new\": \"fn a() { b() }\"}\nthen I will check";
         assert_eq!(parse_text_calls(e, 0)[0].args["new"], "fn a() { b() }");
+        let m = parse_text_calls("<tool name=\"repo_map\">{\"focus\": \"src/lib.rs\", \"max_tokens\": 500}</tool>", 0);
+        assert_eq!((m[0].name.as_str(), m[0].args["max_tokens"].as_u64()), ("repo_map", Some(500)));
     }
 }
