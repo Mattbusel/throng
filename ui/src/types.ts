@@ -201,6 +201,7 @@ export type SwarmEvent = { swarm: string } & (
   | { type: "merge"; agents: string[]; ok: boolean; detail: string }
   | { type: "learned"; agent: string; lessons: string[]; added: number }
   | { type: "tool_requested"; agent: string; name: string; why: string; install: string; votes: number }
+  | { type: "compacted"; agent: string; before_chars: number; after_chars: number }
   | { type: "log"; level: string; text: string }
   | { type: "swarm_done"; status: string; winner: string | null; branch: string | null; summary: string; verified: CheckBrief | null; wall_ms: number }
 );

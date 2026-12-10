@@ -150,7 +150,7 @@ pub async fn run(spec: AgentSpec, rt: Runtime, work_root: &Path) -> AgentResult 
                 .args(&allowed)
                 .args(["--disallowedTools", "WebSearch", "WebFetch", "Task"])
                 .args(["--no-session-persistence", "--strict-mcp-config", "--disable-slash-commands"])
-                .args(["--settings", r#"{"disableAllHooks": true}"#])
+                .args(["--settings", &worker_settings(&load_user_settings()).to_string()])
                 .arg(text)
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::piped())
@@ -358,5 +358,57 @@ pub async fn run(spec: AgentSpec, rt: Runtime, work_root: &Path) -> AgentResult 
         wall_ms: t0.elapsed().as_millis() as u64,
         transcript: vec![],
         lessons: vec![],
+    }
+}
+
+
+/// Settings for a worker: hooks off, and every plugin the user has installed
+/// disabled (an LSP plugin would spawn a language server per worker copy).
+pub fn worker_settings(user_settings: &[Value]) -> Value {
+    let mut plugins = serde_json::Map::new();
+    for s in user_settings {
+        if let Some(m) = s.get("enabledPlugins").and_then(|v| v.as_object()) {
+            for k in m.keys() {
+                plugins.insert(k.clone(), Value::Bool(false));
+            }
+        }
+    }
+    serde_json::json!({"disableAllHooks": true, "enabledPlugins": plugins})
+}
+
+/// Reads ~/.claude/settings.json and settings.local.json; missing or
+/// malformed files are skipped.
+pub fn load_user_settings() -> Vec<Value> {
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
+    let Some(home) = home else { return Vec::new() };
+    ["settings.json", "settings.local.json"]
+        .iter()
+        .filter_map(|f| std::fs::read_to_string(Path::new(&home).join(".claude").join(f)).ok())
+        .filter_map(|t| serde_json::from_str::<Value>(&t).ok())
+        .collect()
+}
+
+#[cfg(test)]
+mod worker_settings_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn empty() {
+        assert_eq!(worker_settings(&[]), json!({"disableAllHooks": true, "enabledPlugins": {}}));
+    }
+    #[test]
+    fn merges_and_disables() {
+        let a = json!({"enabledPlugins": {"a@x": true, "b@x": false}});
+        let b = json!({"enabledPlugins": {"c@y": true}});
+        let r = worker_settings(&[a, b]);
+        assert_eq!(r["enabledPlugins"], json!({"a@x": false, "b@x": false, "c@y": false}));
+    }
+    #[test]
+    fn malformed_ignored() {
+        let bad = serde_json::from_str::<Value>("{oops").ok();
+        let v: Vec<Value> = bad.into_iter().collect();
+        assert_eq!(worker_settings(&v)["enabledPlugins"], json!({}));
+        assert_eq!(worker_settings(&[json!({"enabledPlugins": 5})])["enabledPlugins"], json!({}));
     }
 }

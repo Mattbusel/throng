@@ -2,6 +2,7 @@
 //!
 //! * `llm`     providers (Ollama, OpenAI-compatible, Anthropic) and the global scheduler
 //! * `agent`   the agent loop (one Tokio task per agent)
+//! * `compact` context compaction: clipped tool output, model-written digests of old turns
 //! * `tools`   file, search, edit, check and command tools over copy-on-write workspaces
 //! * `guard`   the safety guard
 //! * `bus`     agent-to-agent and agent-to-coordinator messages
@@ -12,6 +13,7 @@
 pub mod agent;
 pub mod bus;
 pub mod claude_code;
+pub mod compact;
 pub mod events;
 pub mod forge;
 pub mod guard;
