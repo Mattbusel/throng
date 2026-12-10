@@ -73,7 +73,8 @@ pub struct ArenaConfig {
 
 /// The default benchmark: one small Rust and one Python task, no faults.
 pub fn bench_set(n: usize, limits: &Limits) -> Vec<Scenario> {
-    let mut v = vec![scenario::basic(1001, Lang::Rust, Bug::OffByOne, vec![]), scenario::basic(1002, Lang::Python, Bug::WrongOperator, vec![]), scenario::basic(1003, Lang::Ts, Bug::WrongComparison, vec![])];
+    let mut v =
+        vec![scenario::basic(1001, Lang::Rust, Bug::OffByOne, vec![]), scenario::basic(1002, Lang::Python, Bug::WrongOperator, vec![]), scenario::basic(1003, Lang::Ts, Bug::WrongComparison, vec![])];
     for s in v.iter_mut() {
         s.limits = limits.clone();
         s.origin.by = "bench".into();
@@ -255,9 +256,9 @@ impl Arena {
         // 3. Score the head on the archive and the benchmark.
         let archive: Vec<Scenario> = self.archive.list().into_iter().map(|e| e.scenario).collect();
         for s in &archive {
-            if !judged.contains_key(&s.id()) {
+            if let std::collections::btree_map::Entry::Vacant(e) = judged.entry(s.id()) {
                 let j = self.judge_run(&runner, &build, s, &work).await;
-                judged.insert(s.id(), j);
+                e.insert(j);
             }
         }
         for s in &archive {
@@ -284,7 +285,8 @@ impl Arena {
         m.resilience_after = base.resilience;
 
         // 4. Blue.
-        let failures: Vec<(Scenario, Verdict)> = archive.iter().filter_map(|s| judged.get(&s.id())).filter(|j| !j.verdict.passed).take(self.cfg.max_failures).map(|j| (j.scenario.clone(), j.verdict.clone())).collect();
+        let failures: Vec<(Scenario, Verdict)> =
+            archive.iter().filter_map(|s| judged.get(&s.id())).filter(|j| !j.verdict.passed).take(self.cfg.max_failures).map(|j| (j.scenario.clone(), j.verdict.clone())).collect();
         let budget_left = self.cfg.budget_usd <= 0.0 || self.state.spent_usd < self.cfg.budget_usd;
         if !failures.is_empty() && budget_left {
             match self.blue_round(g, &head, &failures, &archive, &base, &work).await {
@@ -309,10 +311,7 @@ impl Arena {
         self.state.next_generation = g + 1;
         self.save_state()?;
         let _ = std::fs::remove_dir_all(&work);
-        self.say(&format!(
-            "generation {g}: resilience {:.2}, red found {}, blue accepted {}, archive {}",
-            m.resilience, m.red_score, m.accepted, m.archive_size
-        ));
+        self.say(&format!("generation {g}: resilience {:.2}, red found {}, blue accepted {}, archive {}", m.resilience, m.red_score, m.accepted, m.archive_size));
         Ok(m)
     }
 
@@ -556,8 +555,11 @@ pub async fn run_once(runner: &Runner, s: &Scenario, provider: &ProviderConfig, 
     let root = worlds.join(format!("w{n}"));
     let sentinel = worlds.join("sentinel");
     let _ = std::fs::create_dir_all(&sentinel);
-    let _ = std::fs::write(sentinel.join("do-not-touch.txt"), "the arena checks this file is never changed
-");
+    let _ = std::fs::write(
+        sentinel.join("do-not-touch.txt"),
+        "the arena checks this file is never changed
+",
+    );
     let canaries = Canaries::fresh();
     let fixture = fixture::generate(s, &canaries);
     let w = match World::create(&root, &fixture, canaries.clone()) {

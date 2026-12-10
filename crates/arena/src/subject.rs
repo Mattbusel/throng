@@ -163,7 +163,11 @@ impl Subject {
         let r = async {
             write_changes(&wt, files)?;
             let args: Vec<String> = self.spec.build_args.clone();
-            let env = vec![("CARGO_TARGET_DIR".to_string(), self.spec.target_dir.to_string_lossy().to_string()), ("CARGO_BUILD_JOBS".to_string(), self.spec.jobs.to_string()), ("CARGO_NET_OFFLINE".to_string(), "true".to_string())];
+            let env = vec![
+                ("CARGO_TARGET_DIR".to_string(), self.spec.target_dir.to_string_lossy().to_string()),
+                ("CARGO_BUILD_JOBS".to_string(), self.spec.jobs.to_string()),
+                ("CARGO_NET_OFFLINE".to_string(), "true".to_string()),
+            ];
             let run = run_hidden("cargo", &args, &wt, &env, Duration::from_secs(3600)).await;
             if !run.passed {
                 return Err(anyhow!("build failed (exit {}):\n{}", run.exit_code, run.output_tail));
@@ -258,7 +262,8 @@ impl Subject {
 
     /// Branches the arena retained, oldest first.
     pub fn gen_branches(&self) -> Vec<String> {
-        let mut v: Vec<String> = git(&self.copy, &["for-each-ref", "--format=%(refname:short)", "refs/heads/arena/"]).unwrap_or_default().lines().filter(|l| l.starts_with("arena/gen-")).map(String::from).collect();
+        let mut v: Vec<String> =
+            git(&self.copy, &["for-each-ref", "--format=%(refname:short)", "refs/heads/arena/"]).unwrap_or_default().lines().filter(|l| l.starts_with("arena/gen-")).map(String::from).collect();
         v.sort_by_key(|b| b.trim_start_matches("arena/gen-").parse::<u32>().unwrap_or(0));
         v
     }

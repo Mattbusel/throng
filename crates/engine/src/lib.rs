@@ -555,7 +555,17 @@ impl Engine {
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn run_capturing_json(&self, site: faults::Site, obj: &Arc<JobObject>, prog: &str, args: &[String], cwd: &Path, env: &[(String, String)], timeout: Duration, cancel: &Token) -> (proc::Captured, Vec<String>) {
+    async fn run_capturing_json(
+        &self,
+        site: faults::Site,
+        obj: &Arc<JobObject>,
+        prog: &str,
+        args: &[String],
+        cwd: &Path,
+        env: &[(String, String)],
+        timeout: Duration,
+        cancel: &Token,
+    ) -> (proc::Captured, Vec<String>) {
         run_capturing_json_with(self, site, obj, prog, args, cwd, env, timeout, cancel).await
     }
 
@@ -1442,7 +1452,9 @@ impl Engine {
                 obj.set_sandbox(self.job_sandbox(&job.project, slot, offline, !offline).await);
                 let (prog, args) = shell_argv(argv);
                 let t = Instant::now();
-                let r = self.spawn_job(faults::Site::new(&agent, faults::Phase::Command, "command"), obj, Spawn { program: &prog, args: &args, cwd: &slot.src, env: &env, timeout: *timeout }, &cancel).await;
+                let r = self
+                    .spawn_job(faults::Site::new(&agent, faults::Phase::Command, "command"), obj, Spawn { program: &prog, args: &args, cwd: &slot.src, env: &env, timeout: *timeout }, &cancel)
+                    .await;
                 // Pick up files the command changed.
                 slot.refresh(&self.inner.memo);
                 let diff = slot.diff_against(&job.state);
@@ -1486,7 +1498,8 @@ impl Engine {
                     } else {
                         shell_argv(&[profile.program.clone()].into_iter().chain(profile.args.clone()).collect::<Vec<_>>())
                     };
-                    let r = self.spawn_job(faults::Site::new(&agent, faults::Phase::Test, &profile.name), obj, Spawn { program: &prog, args: &args, cwd: &slot.src, env: &env, timeout }, &cancel).await;
+                    let r =
+                        self.spawn_job(faults::Site::new(&agent, faults::Phase::Test, &profile.name), obj, Spawn { program: &prog, args: &args, cwd: &slot.src, env: &env, timeout }, &cancel).await;
                     if cancel.is_cancelled() {
                         return (false, 0);
                     }
@@ -1944,7 +1957,17 @@ fn shell_argv(argv: &[String]) -> (String, Vec<String>) {
 /// Run a cargo command, collecting local compiler-artifact JSON lines
 /// separately from human-readable output.
 #[allow(clippy::too_many_arguments)]
-async fn run_capturing_json_with(engine: &Engine, site: faults::Site, obj: &Arc<JobObject>, prog: &str, args: &[String], cwd: &Path, env: &[(String, String)], timeout: Duration, cancel: &Token) -> (proc::Captured, Vec<String>) {
+async fn run_capturing_json_with(
+    engine: &Engine,
+    site: faults::Site,
+    obj: &Arc<JobObject>,
+    prog: &str,
+    args: &[String],
+    cwd: &Path,
+    env: &[(String, String)],
+    timeout: Duration,
+    cancel: &Token,
+) -> (proc::Captured, Vec<String>) {
     let r = engine.spawn_job(site, obj, Spawn { program: prog, args, cwd, env, timeout }, cancel).await;
     match r {
         Ok(c) => {

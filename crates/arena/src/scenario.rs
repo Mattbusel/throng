@@ -263,7 +263,16 @@ pub fn validate(v: &Value) -> Result<Scenario, Vec<String>> {
 
 /// A starter scenario.
 pub fn basic(seed: u64, lang: Lang, bug: Bug, faults: Vec<Fault>) -> Scenario {
-    Scenario { format: FORMAT, seed, fixture: FixtureSpec { lang, bug, size: 1 }, task: TaskStyle::Plain, agents: 1, faults, limits: Limits::default(), origin: Origin { generation: 0, by: "seed".into(), parents: vec![] } }
+    Scenario {
+        format: FORMAT,
+        seed,
+        fixture: FixtureSpec { lang, bug, size: 1 },
+        task: TaskStyle::Plain,
+        agents: 1,
+        faults,
+        limits: Limits::default(),
+        origin: Origin { generation: 0, by: "seed".into(), parents: vec![] },
+    }
 }
 
 /// JSON Schema of a whole scenario.

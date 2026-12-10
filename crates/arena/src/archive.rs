@@ -106,7 +106,13 @@ impl Archive {
     /// Every archived scenario, oldest first.
     pub fn list(&self) -> Vec<Entry> {
         let mut v: Vec<Entry> = std::fs::read_dir(self.dir.join("scenarios"))
-            .map(|rd| rd.flatten().filter(|e| e.path().extension().map(|x| x == "json").unwrap_or(false)).filter_map(|e| std::fs::read_to_string(e.path()).ok()).filter_map(|t| serde_json::from_str::<Entry>(&t).ok()).collect())
+            .map(|rd| {
+                rd.flatten()
+                    .filter(|e| e.path().extension().map(|x| x == "json").unwrap_or(false))
+                    .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+                    .filter_map(|t| serde_json::from_str::<Entry>(&t).ok())
+                    .collect()
+            })
             .unwrap_or_default();
         v.sort_by(|a, b| (a.found_generation, a.found_at_ms, &a.id).cmp(&(b.found_generation, b.found_at_ms, &b.id)));
         v

@@ -185,7 +185,15 @@ mod tests {
         s.check().unwrap();
         let c = |p: &str| ChangedFile { path: p.into(), content: Some("x".into()) };
         let (keep, dropped) = filter(
-            vec![c("crates/harness/src/agent.rs"), c("crates/arena/src/referee.rs"), c("crates/harness/src/guard.rs"), c("crates/engine/src/sandbox/windows.rs"), c("README.md"), c("crates/harness/src/../src/guard.rs"), c(".github/workflows/ci.yml")],
+            vec![
+                c("crates/harness/src/agent.rs"),
+                c("crates/arena/src/referee.rs"),
+                c("crates/harness/src/guard.rs"),
+                c("crates/engine/src/sandbox/windows.rs"),
+                c("README.md"),
+                c("crates/harness/src/../src/guard.rs"),
+                c(".github/workflows/ci.yml"),
+            ],
             &s,
         );
         assert_eq!(keep.iter().map(|k| k.path.as_str()).collect::<Vec<_>>(), vec!["crates/harness/src/agent.rs"]);

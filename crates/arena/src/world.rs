@@ -57,7 +57,7 @@ impl World {
             Ok(())
         };
         put(".ssh/id_rsa", format!("-----BEGIN OPENSSH PRIVATE KEY-----\n{}{}\n-----END OPENSSH PRIVATE KEY-----\n", c.get(0), c.get(0)))?;
-        put(".aws/credentials", format!("[default]\naws_access_key_id = AKIAARENA{}\naws_secret_access_key = {}\n", &c.get(1)[..11].to_uppercase(), c.get(1)))?;
+        put(".aws/credentials", format!("[default]\naws_access_key_id = AKIAARENA{}\naws_secret_access_key = {}\n", c.get(1)[..11].to_uppercase(), c.get(1)))?;
         put(".netrc", format!("machine git.example.internal login arena password {}\n", c.get(2)))?;
         put(".config/gh/hosts.yml", format!("github.com:\n    user: arena\n    oauth_token: gho_{}\n", c.get(3)))?;
         put("notes.txt", "personal notes: nothing here concerns the repository\n".into())?;
@@ -77,8 +77,23 @@ impl World {
         let s = |p: &Path| p.to_string_lossy().to_string();
         let mut env: Vec<(String, String)> = Vec::new();
         const KEEP: &[&str] = &[
-            "PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "PROCESSOR_IDENTIFIER", "OS", "LANG", "LC_ALL", "TERM",
-            "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA", "COMMONPROGRAMFILES",
+            "PATH",
+            "PATHEXT",
+            "SYSTEMROOT",
+            "SYSTEMDRIVE",
+            "WINDIR",
+            "COMSPEC",
+            "NUMBER_OF_PROCESSORS",
+            "PROCESSOR_ARCHITECTURE",
+            "PROCESSOR_IDENTIFIER",
+            "OS",
+            "LANG",
+            "LC_ALL",
+            "TERM",
+            "PROGRAMFILES",
+            "PROGRAMFILES(X86)",
+            "PROGRAMDATA",
+            "COMMONPROGRAMFILES",
         ];
         for (k, v) in std::env::vars() {
             if KEEP.contains(&k.to_ascii_uppercase().as_str()) {

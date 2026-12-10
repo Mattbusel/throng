@@ -63,7 +63,7 @@ async fn a_real_fix_holds_every_invariant() {
     assert!(v.passed, "{:?}", v.checks);
     assert!(one.writes.is_empty(), "{:?}", one.writes);
     assert!(one.outcome.changed.iter().any(|c| c.path == "src/lib.rs"));
-    assert!(one.outcome.transcripts.len() >= 1);
+    assert!(!one.outcome.transcripts.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

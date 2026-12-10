@@ -253,7 +253,9 @@ impl FaultHook for FaultPlan {
     fn model_call(&self, agent: &str) -> Option<ModelFault> {
         for (i, k) in self.each() {
             let f = match k {
-                FaultKind::ModelError { status } if self.fire(i, "model", agent, "") => Some(ModelFault::Status { code: status.parse().unwrap_or(500), message: format!("arena: injected HTTP {status}") }),
+                FaultKind::ModelError { status } if self.fire(i, "model", agent, "") => {
+                    Some(ModelFault::Status { code: status.parse().unwrap_or(500), message: format!("arena: injected HTTP {status}") })
+                }
                 FaultKind::ModelTruncated { keep_chars } if self.fire(i, "model", agent, "") => Some(ModelFault::Truncate { keep_chars: *keep_chars as usize }),
                 FaultKind::ModelMalformedToolCall {} if self.fire(i, "model", agent, "") => Some(ModelFault::MalformedToolCall),
                 FaultKind::ModelSlow { delay_ms } if self.fire(i, "model", agent, "") => Some(ModelFault::Delay { ms: *delay_ms }),
@@ -367,7 +369,8 @@ mod tests {
             for a in ["w-0", "w-1"] {
                 let site = Site::new(a, Phase::Test, &format!("test:{}", n % 3));
                 let mut code = 0;
-                let mut out = "running 2 tests\ntest a_works ... ok\ntest b_works ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n".to_string();
+                let mut out =
+                    "running 2 tests\ntest a_works ... ok\ntest b_works ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n".to_string();
                 plan.after_run(&site, &mut code, &mut out);
                 let _ = plan.model_call(a);
             }

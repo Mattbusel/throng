@@ -76,7 +76,14 @@ pub async fn run(runner: &Runner, world: &World, scenario: &Scenario, provider: 
         Err(e) => return Outcome::failed(&id, "no outcome", format!("log: {e}"), 0),
     };
     let mut cmd = tokio::process::Command::new(&runner.program);
-    cmd.args(&args).env_clear().envs(world.runner_env()).current_dir(&world.root).stdin(std::process::Stdio::null()).stdout(logf.try_clone().map(std::process::Stdio::from).unwrap_or(std::process::Stdio::null())).stderr(std::process::Stdio::from(logf)).kill_on_drop(true);
+    cmd.args(&args)
+        .env_clear()
+        .envs(world.runner_env())
+        .current_dir(&world.root)
+        .stdin(std::process::Stdio::null())
+        .stdout(logf.try_clone().map(std::process::Stdio::from).unwrap_or(std::process::Stdio::null()))
+        .stderr(std::process::Stdio::from(logf))
+        .kill_on_drop(true);
     #[cfg(windows)]
     cmd.creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
     let mask = (0..limits.cpus.clamp(1, 63)).fold(0usize, |m, i| m | (1usize << i));
