@@ -1,0 +1,154 @@
+{
+ "arm": "C",
+ "instance_id": "matplotlib__matplotlib-26208",
+ "wall_s": 543.9,
+ "timed_out": false,
+ "exit_code": 0,
+ "throng_status": "verified",
+ "winner": "patch-2",
+ "claimed_done": true,
+ "claim_source": "throng engine verdict (status verified)",
+ "patch_files": [
+  "lib/matplotlib/axes/_base.py"
+ ],
+ "patch_bytes": 780,
+ "workers": [
+  {
+   "agent": "patch-0",
+   "state": "VERIFIED",
+   "claim_line": true,
+   "turns": 14,
+   "tool_calls": 13,
+   "tokens_total": 119991,
+   "tokens_exact": true,
+   "assistant_messages": 9,
+   "cost_equiv_usd": 0.0833,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Grep": 6,
+    "Read": 5,
+    "Edit": 1,
+    "Bash": 1
+   }
+  },
+  {
+   "agent": "patch-1",
+   "state": "VERIFIED",
+   "claim_line": true,
+   "turns": 11,
+   "tool_calls": 10,
+   "tokens_total": 108010,
+   "tokens_exact": true,
+   "assistant_messages": 9,
+   "cost_equiv_usd": 0.067,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Grep": 6,
+    "Read": 2,
+    "Edit": 1,
+    "Bash": 1
+   }
+  },
+  {
+   "agent": "patch-2",
+   "state": "VERIFIED",
+   "claim_line": true,
+   "turns": 19,
+   "tool_calls": 18,
+   "tokens_total": 205530,
+   "tokens_exact": true,
+   "assistant_messages": 14,
+   "cost_equiv_usd": 0.115,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Grep": 7,
+    "Read": 6,
+    "Bash": 4,
+    "Edit": 1
+   }
+  },
+  {
+   "agent": "patch-3",
+   "state": "VERIFIED",
+   "claim_line": true,
+   "turns": 11,
+   "tool_calls": 10,
+   "tokens_total": 79510,
+   "tokens_exact": true,
+   "assistant_messages": 7,
+   "cost_equiv_usd": 0.0581,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Grep": 5,
+    "Read": 3,
+    "Edit": 1,
+    "Bash": 1
+   }
+  },
+  {
+   "agent": "repro-0",
+   "state": "done",
+   "claim_line": false,
+   "turns": 5,
+   "tool_calls": 4,
+   "tokens_total": 51484,
+   "tokens_exact": true,
+   "assistant_messages": 5,
+   "cost_equiv_usd": 0.0427,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Bash": 3,
+    "Write": 1
+   }
+  },
+  {
+   "agent": "repro-1",
+   "state": "done",
+   "claim_line": true,
+   "turns": 13,
+   "tool_calls": 12,
+   "tokens_total": 151762,
+   "tokens_exact": true,
+   "assistant_messages": 11,
+   "cost_equiv_usd": 0.0936,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Bash": 8,
+    "Edit": 2,
+    "Grep": 1,
+    "Read": 1
+   }
+  }
+ ],
+ "tokens": {
+  "input_tokens": 110,
+  "output_tokens": 17232,
+  "cache_read_input_tokens": 643252,
+  "cache_creation_input_tokens": 55693,
+  "cache_write_5m": 0,
+  "cache_write_1h": 55693
+ },
+ "tokens_total": 716287,
+ "cost_equiv_usd": 0.4597,
+ "claude_reported_cost_usd": 0.4596,
+ "model": "sonnet",
+ "test_runs": {
+  "count": 7,
+  "seconds": 634.1
+ },
+ "run_dir": "<HOME>\\sbw\\th\\runs\\s16243897",
+ "started_at": 1796916240.5550385,
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 6,
+  "proof_gate": false
+ }
+}

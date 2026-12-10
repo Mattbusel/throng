@@ -1,0 +1,50 @@
+{
+ "arm": "A2",
+ "instance_id": "django__django-14404",
+ "wall_s": 129.9,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "django/contrib/admin/sites.py",
+  "tests/admin_views/tests.py"
+ ],
+ "patch_bytes": 1727,
+ "turns": 12,
+ "tool_calls": 11,
+ "tokens": {
+  "input_tokens": 16,
+  "output_tokens": 3055,
+  "cache_read_input_tokens": 96668,
+  "cache_creation_input_tokens": 9925,
+  "cache_write_5m": 0,
+  "cache_write_1h": 9925
+ },
+ "tokens_total": 109664,
+ "cost_equiv_usd": 0.0799,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.0799488,
+ "model": "claude-sonnet-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 2,
+  "Edit": 4,
+  "Bash": 4,
+  "Read": 1
+ },
+ "test_runs": {
+  "count": 4,
+  "seconds": 100.5
+ },
+ "final_text": "`catch_all_view()` now keeps the script name when it redirects to the slash-appended URL, so `FORCE_SCRIPT_NAME` works. `swebench-test` ends with 339 passed and 0 failed.\n\nIn `django/contrib/admin/sites.py`, the view still resolves the slash-appended URL using `request.path_info`, which has no script name. It now builds the redirect from `request.path`, which does include it.\n\nI added `test_missing_slash_append_slash_true_force_script_name` to `tests/admin_views/tests.py`. It sets `FORCE_SCRIPT_NAME='/prefix'` and checks that the redirect goes to `/prefix/test_admin/admin/admin_views/article/`. The harness confirmed it fails without the fix and passes with it.\n\nMy first edit changed both the resolve and the redirect to `request.path`. That made the request return 404, so I put the resolve back on `path_info`.\n\nDONE",
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": true
+ }
+}

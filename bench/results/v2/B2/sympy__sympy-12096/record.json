@@ -1,0 +1,96 @@
+{
+ "arm": "B2",
+ "instance_id": "sympy__sympy-12096",
+ "wall_s": 175.2,
+ "timed_out": false,
+ "exit_code": 2,
+ "throng_status": "unverified",
+ "winner": null,
+ "claimed_done": false,
+ "claim_source": "throng engine verdict (status verified)",
+ "patch_files": [],
+ "patch_bytes": 0,
+ "workers": [
+  {
+   "agent": "w-0",
+   "state": "FAILED",
+   "claim_line": false,
+   "turns": 33,
+   "tool_calls": 32,
+   "tokens_total": 366801,
+   "tokens_exact": true,
+   "assistant_messages": 26,
+   "cost_equiv_usd": 0.1661,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Grep": 2,
+    "Read": 3,
+    "Edit": 6,
+    "Bash": 21
+   }
+  },
+  {
+   "agent": "w-1",
+   "state": "FAILED",
+   "claim_line": false,
+   "turns": 12,
+   "tool_calls": 11,
+   "tokens_total": 109629,
+   "tokens_exact": true,
+   "assistant_messages": 11,
+   "cost_equiv_usd": 0.0516,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Grep": 1,
+    "Edit": 3,
+    "Read": 1,
+    "Bash": 6
+   }
+  },
+  {
+   "agent": "w-2",
+   "state": "FAILED",
+   "claim_line": false,
+   "turns": 13,
+   "tool_calls": 12,
+   "tokens_total": 122890,
+   "tokens_exact": true,
+   "assistant_messages": 12,
+   "cost_equiv_usd": 0.0582,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Grep": 2,
+    "Read": 2,
+    "Edit": 1,
+    "Bash": 7
+   }
+  }
+ ],
+ "tokens": {
+  "input_tokens": 98,
+  "output_tokens": 12148,
+  "cache_read_input_tokens": 562576,
+  "cache_creation_input_tokens": 24498,
+  "cache_write_5m": 0,
+  "cache_write_1h": 24498
+ },
+ "tokens_total": 599320,
+ "cost_equiv_usd": 0.2759,
+ "claude_reported_cost_usd": 0.2759,
+ "model": "sonnet",
+ "test_runs": {
+  "count": 12,
+  "seconds": 128.5
+ },
+ "run_dir": "<HOME>\\sbw\\th\\runs\\s15468001",
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 3,
+  "proof_gate": true
+ }
+}

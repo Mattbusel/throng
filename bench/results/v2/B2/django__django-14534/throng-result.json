@@ -1,0 +1,38 @@
+{
+  "id": "s10731899",
+  "status": "verified",
+  "winner": "w-0",
+  "branch": null,
+  "patch": "<HOME>\\sbw\\th\\runs\\s10731899\\result.patch",
+  "applied": true,
+  "verified": {
+    "profile": "test",
+    "ok": true,
+    "outcome": "hit",
+    "summary": "PASS test, 120 passed, 0 failed (1 unit(s): 1 cached, 0 ran; Hit) in 1 ms",
+    "wait_ms": 1,
+    "state_id": "b1061a8580ced084",
+    "units": [
+      {
+        "unit": "test",
+        "ok": true,
+        "exit_code": 0,
+        "passed": 120,
+        "failed": 0,
+        "cached": true,
+        "ran_for": "grade",
+        "ran_at_ms": 1796910831172,
+        "failing": [],
+        "flaky": [],
+        "output_tail": "RESULT: PASS. 120 tests pass; no test that passed before fails.\nProof: 1 test(s) fail without your change and pass with it: test_boundwidget_id_for_label_custom_auto_id (forms_tests.tests.test_forms.FormsTestCase)\n\nfailures:\n\ntest result: ok. 120 passed; 0 failed; 0 ignored"
+      }
+    ]
+  },
+  "agents": 3,
+  "verified_agents": 1,
+  "wall_ms": 107336,
+  "tokens": 401174,
+  "cost_usd": 0.112503,
+  "summary": "winner w-0 (1 of 3 agents verified): `BoundWidget.id_for_label` in `django/forms/boundfield.py` now returns `self.data['attrs'].get('id')`. Before, it rebuilt the id as `id_<name>_<index>`, which ignored a custom `auto_id`. `throng grade --repo .` now shows 120 of 120 tests passing. I didn't see the PROGRESS line in that output.\n\n- **Behaviour change:** when a form has no id (for example `auto_id=False`), `id_for_label` now returns `None` instead of `id_name_0`. I updated `test_iterable_boundfield_select` to expect `None`.\n- **New test:** `test_boundwidget_id_for_label_custom_auto_id` renders a `CheckboxSelectMultiple` with `auto_id='prefix_%s'` and checks for `prefix_name_0` and `prefix_name_1`. The grader first rejected my change for lacking a test that fails without it, and this is the test I added to fix that. I didn't re-run it against the old code myself.\n\nDONE",
+  "run_dir": "<HOME>\\sbw\\th\\runs\\s10731899"
+}

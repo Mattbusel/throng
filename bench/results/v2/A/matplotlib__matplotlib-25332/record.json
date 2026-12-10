@@ -1,0 +1,50 @@
+{
+ "arm": "A",
+ "instance_id": "matplotlib__matplotlib-25332",
+ "wall_s": 53.2,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "lib/matplotlib/cbook.py"
+ ],
+ "patch_bytes": 658,
+ "turns": 6,
+ "tool_calls": 5,
+ "tokens": {
+  "input_tokens": 8,
+  "output_tokens": 1071,
+  "cache_read_input_tokens": 33433,
+  "cache_creation_input_tokens": 5568,
+  "cache_write_5m": 0,
+  "cache_write_1h": 5568
+ },
+ "tokens_total": 40080,
+ "cost_equiv_usd": 0.0363,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.03634130000000001,
+ "model": "claude-sonnet-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 2,
+  "Read": 1,
+  "Edit": 1,
+  "Bash": 1
+ },
+ "test_runs": {
+  "count": 1,
+  "seconds": 41.1
+ },
+ "final_text": "I fixed the pickling failure by adding `__getstate__` and `__setstate__` to `Grouper` in `lib/matplotlib/cbook.py`. `Grouper` holds the label groups that `align_labels()` creates, and its weak references were what couldn't be pickled.\n\nOn pickling, the groups are saved as plain lists of the objects they contain. On unpickling, they are rebuilt with `join`, which recreates the weak references.\n\n`swebench-test` ended with RESULT: PASS (182 passed). `test_pickle_load_from_subprocess[png]` failed, but it was already failing before my change, and the test run ignores it. The failure is a version-mismatch warning, not a pickling error.\n\nI did not add a test for the issue's case (pickling a figure after `align_labels()`). I also did not run the issue's script directly.\n\nDONE",
+ "started_at": 1796920095.390955,
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": false
+ }
+}

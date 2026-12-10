@@ -1,0 +1,50 @@
+{
+ "arm": "A2",
+ "instance_id": "django__django-14534",
+ "wall_s": 43.6,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "django/forms/boundfield.py",
+  "tests/forms_tests/tests/test_forms.py"
+ ],
+ "patch_bytes": 1709,
+ "turns": 10,
+ "tool_calls": 9,
+ "tokens": {
+  "input_tokens": 14,
+  "output_tokens": 1788,
+  "cache_read_input_tokens": 67731,
+  "cache_creation_input_tokens": 4382,
+  "cache_write_5m": 0,
+  "cache_write_1h": 4382
+ },
+ "tokens_total": 73915,
+ "cost_equiv_usd": 0.0422,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.0422091,
+ "model": "claude-sonnet-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 2,
+  "Edit": 3,
+  "Bash": 3,
+  "Read": 1
+ },
+ "test_runs": {
+  "count": 3,
+  "seconds": 24.3
+ },
+ "final_text": "`BoundWidget.id_for_label` now returns the id that `ChoiceWidget.options` set, so a custom `auto_id` format is respected. `swebench-test` passes, including a new test that fails without the fix.\n\n- **Fix:** in `django/forms/boundfield.py`, the method returns `self.data['attrs'].get('id')` instead of rebuilding `'id_%s_%s'`. I used `.get` so that a form with `auto_id=False` gives `None` instead of raising a `KeyError`.\n- **New test:** `test_boundwidget_id_for_label_uses_auto_id` renders a `CheckboxSelectMultiple` with `auto_id='prefix_%s'`. It expects `prefix_name_0` and `prefix_name_1`.\n- **Changed test:** `test_iterable_boundfield_select` asserted `'id_name_0'` for a form built with `auto_id=False`. With no id set, `None` is now the right answer, so I changed it to `assertIsNone`.\n\nDONE",
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": true
+ }
+}

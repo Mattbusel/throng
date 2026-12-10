@@ -1,0 +1,38 @@
+{
+  "id": "s6453665",
+  "status": "verified",
+  "winner": "w-1",
+  "branch": null,
+  "patch": "<HOME>\\sbw\\th\\runs\\s6453665\\result.patch",
+  "applied": true,
+  "verified": {
+    "profile": "test",
+    "ok": true,
+    "outcome": "hit",
+    "summary": "PASS test, 338 passed, 0 failed (1 unit(s): 1 cached, 0 ran; Hit) in 1 ms",
+    "wait_ms": 1,
+    "state_id": "22eedc5cdb7bcf2f",
+    "units": [
+      {
+        "unit": "test",
+        "ok": true,
+        "exit_code": 0,
+        "passed": 338,
+        "failed": 0,
+        "cached": true,
+        "ran_for": "grade",
+        "ran_at_ms": 1796906529097,
+        "failing": [],
+        "flaky": [],
+        "output_tail": "\nRESULT: PASS. 338 tests pass; no test that passed before fails.\n\nfailures:\n\ntest result: ok. 338 passed; 0 failed; 0 ignored"
+      }
+    ]
+  },
+  "agents": 3,
+  "verified_agents": 3,
+  "wall_ms": 84191,
+  "tokens": 160398,
+  "cost_usd": 0.057989,
+  "summary": "winner w-1 (3 of 3 agents verified): I changed `catch_all_view()` in `django/contrib/admin/sites.py` so its redirect uses `request.path` instead of `request.path_info`. The redirect now keeps the script name, so it works with `FORCE_SCRIPT_NAME`.\n\n`throng grade --repo .` reports 338 of 338 tests passing. It printed no PROGRESS line, so I can't confirm the \"more tests pass than before\" check. I didn't add a test for the `FORCE_SCRIPT_NAME` case.\n\nDONE",
+  "run_dir": "<HOME>\\sbw\\th\\runs\\s6453665"
+}

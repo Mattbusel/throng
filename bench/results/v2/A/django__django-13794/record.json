@@ -1,0 +1,48 @@
+{
+ "arm": "A",
+ "instance_id": "django__django-13794",
+ "wall_s": 13.6,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "django/template/defaultfilters.py"
+ ],
+ "patch_bytes": 705,
+ "turns": 5,
+ "tool_calls": 4,
+ "tokens": {
+  "input_tokens": 8,
+  "output_tokens": 752,
+  "cache_read_input_tokens": 31248,
+  "cache_creation_input_tokens": 2323,
+  "cache_write_5m": 0,
+  "cache_write_1h": 2323
+ },
+ "tokens_total": 34331,
+ "cost_equiv_usd": 0.02,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.0199528,
+ "model": "claude-sonnet-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 2,
+  "Edit": 1,
+  "Bash": 1
+ },
+ "test_runs": {
+  "count": 1,
+  "seconds": 3.7
+ },
+ "final_text": "I fixed the `add` filter in `django/template/defaultfilters.py` so it can concatenate a string with a lazy string. Before concatenating, it now converts either operand to `str` if it is a lazy string (`Promise`). I didn't add a test for the lazy-string case. `swebench-test` ends with RESULT: PASS (24 tests pass, none that passed before now fail).\n\nDONE",
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": false
+ }
+}

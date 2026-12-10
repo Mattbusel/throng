@@ -1,0 +1,50 @@
+{
+ "arm": "A2",
+ "instance_id": "django__django-16950",
+ "wall_s": 84.7,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "django/forms/models.py",
+  "tests/model_formsets/test_uuid.py"
+ ],
+ "patch_bytes": 1970,
+ "turns": 15,
+ "tool_calls": 14,
+ "tokens": {
+  "input_tokens": 20,
+  "output_tokens": 3780,
+  "cache_read_input_tokens": 121590,
+  "cache_creation_input_tokens": 9066,
+  "cache_write_5m": 0,
+  "cache_write_1h": 9066
+ },
+ "tokens_total": 134456,
+ "cost_equiv_usd": 0.0863,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.086263,
+ "model": "claude-sonnet-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 2,
+  "Edit": 4,
+  "Bash": 6,
+  "Read": 2
+ },
+ "test_runs": {
+  "count": 5,
+  "seconds": 49.6
+ },
+ "final_text": "I fixed the bug in `django/forms/models.py` (`BaseInlineFormSet.add_fields`). `swebench-test` now passes, and the new test fails without the change.\n\n**Cause:** When the parent object is new, `add_fields` reset the parent's default-valued key to `None`. That is correct for the parent's primary key, which gets regenerated on save. It was also applied to a non-pk field that the inline's foreign key points to through `to_field`. In the issue, that field is the UUID `id`. On a submitted form, the parent's `id` became null before the inline row was saved.\n\n**Fix:** Reset the key only if it is the parent's primary key, or if no form data was submitted. For a submitted form, a `to_field` key that isn't the pk keeps its default value.\n\n**Test:** I added `test_inlineformset_factory_bound_keeps_alternate_key_default` to `tests/model_formsets/test_uuid.py`. It checks that a new parent's UUID alternate key isn't wiped when the inline formset is bound to submitted data.\n\nDONE",
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": true
+ }
+}

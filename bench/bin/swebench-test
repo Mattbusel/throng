@@ -1,0 +1,4 @@
+#!/bin/bash
+# Runs the task's tests in its real environment (see bench/swebench/devtest.py). Takes no arguments.
+# Always tests the repository root (SWEB_ROOT), whatever directory the shell is in.
+exec "${SWEB_PYTHON:-python}" "$(dirname "$0")/../swebench/devtest.py" --dir "${SWEB_ROOT:-$PWD}"

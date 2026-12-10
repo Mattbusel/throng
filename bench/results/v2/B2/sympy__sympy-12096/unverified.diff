@@ -1,0 +1,31 @@
+diff --git a/sympy/core/function.py b/sympy/core/function.py
+index 1b8005e..46e1cbb 100644
+--- a/sympy/core/function.py
++++ b/sympy/core/function.py
+@@ -507,7 +507,10 @@ class Function(Application, Expr):
+             func = getattr(mpmath, fname)
+         except (AttributeError, KeyError):
+             try:
+-                return Float(self._imp_(*self.args), prec)
++                from mpmath.libmp import prec_to_dps
++                dps = prec_to_dps(prec)
++                return Float(self._imp_(*[a.evalf(dps) for a in self.args]),
++                             dps)
+             except (AttributeError, TypeError, ValueError):
+                 return
+ 
+diff --git a/sympy/core/tests/test_evalf.py b/sympy/core/tests/test_evalf.py
+index 1d63f9e..0b19545 100644
+--- a/sympy/core/tests/test_evalf.py
++++ b/sympy/core/tests/test_evalf.py
+@@ -507,3 +507,10 @@ def test_issue_10395():
+     eq = x*Max(y, -1.1)
+     assert nfloat(eq) == eq
+     assert Max(y, 4).n() == Max(4.0, y)
++
++
++def test_implemented_function_evalf():
++    from sympy.utilities.lambdify import implemented_function
++    f = implemented_function('f', lambda x: x ** 2 if x.is_Float else None)
++    g = implemented_function('g', lambda x: x + x)
++    assert str(f(g(2)).evalf()) == '16.0000000000000'

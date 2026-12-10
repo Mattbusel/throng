@@ -1,0 +1,96 @@
+{
+ "arm": "B",
+ "instance_id": "scikit-learn__scikit-learn-10908",
+ "wall_s": 30.0,
+ "timed_out": false,
+ "exit_code": 0,
+ "throng_status": "verified",
+ "winner": "w-1",
+ "claimed_done": true,
+ "claim_source": "throng engine verdict (status verified)",
+ "patch_files": [
+  "sklearn/feature_extraction/text.py"
+ ],
+ "patch_bytes": 551,
+ "workers": [
+  {
+   "agent": "w-0",
+   "state": "stopped",
+   "claim_line": null,
+   "turns": null,
+   "tool_calls": 5,
+   "tokens_total": 38423,
+   "tokens_exact": false,
+   "assistant_messages": 4,
+   "cost_equiv_usd": 0.0216,
+   "has_result": false,
+   "result_subtype": null,
+   "tool_names": {
+    "Grep": 2,
+    "Bash": 2,
+    "Edit": 1
+   }
+  },
+  {
+   "agent": "w-1",
+   "state": "VERIFIED",
+   "claim_line": true,
+   "turns": 4,
+   "tool_calls": 3,
+   "tokens_total": 28573,
+   "tokens_exact": true,
+   "assistant_messages": 3,
+   "cost_equiv_usd": 0.0238,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Grep": 1,
+    "Edit": 1,
+    "Bash": 1
+   }
+  },
+  {
+   "agent": "w-2",
+   "state": "stopped",
+   "claim_line": null,
+   "turns": null,
+   "tool_calls": 5,
+   "tokens_total": 36197,
+   "tokens_exact": false,
+   "assistant_messages": 4,
+   "cost_equiv_usd": 0.0173,
+   "has_result": false,
+   "result_subtype": null,
+   "tool_names": {
+    "Grep": 1,
+    "Read": 2,
+    "Edit": 1,
+    "Bash": 1
+   }
+  }
+ ],
+ "tokens": {
+  "input_tokens": 22,
+  "output_tokens": 880,
+  "cache_read_input_tokens": 91078,
+  "cache_creation_input_tokens": 11213,
+  "cache_write_5m": 0,
+  "cache_write_1h": 11213
+ },
+ "tokens_total": 103193,
+ "cost_equiv_usd": 0.0627,
+ "claude_reported_cost_usd": 0.0238,
+ "model": "sonnet",
+ "test_runs": {
+  "count": 2,
+  "seconds": 33.0
+ },
+ "run_dir": "<HOME>\\sbw\\th\\runs\\s9262544",
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 3,
+  "proof_gate": false
+ }
+}

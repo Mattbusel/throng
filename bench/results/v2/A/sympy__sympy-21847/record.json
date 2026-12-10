@@ -1,0 +1,49 @@
+{
+ "arm": "A",
+ "instance_id": "sympy__sympy-21847",
+ "wall_s": 12.6,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "sympy/polys/monomials.py"
+ ],
+ "patch_bytes": 1091,
+ "turns": 4,
+ "tool_calls": 3,
+ "tokens": {
+  "input_tokens": 8,
+  "output_tokens": 603,
+  "cache_read_input_tokens": 33069,
+  "cache_creation_input_tokens": 3121,
+  "cache_write_5m": 0,
+  "cache_write_1h": 3121
+ },
+ "tokens_total": 36801,
+ "cost_equiv_usd": 0.0218,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.0218369,
+ "model": "claude-sonnet-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 1,
+  "Read": 1,
+  "Bash": 1
+ },
+ "test_runs": {
+  "count": 1,
+  "seconds": 2.7
+ },
+ "final_text": "I fixed `itermonomials` in `sympy/polys/monomials.py`. With an integer `min_degrees`, it now filters on the total degree of each monomial. Before, it checked only the largest single-variable exponent, so it dropped mixed monomials like `x1*x2**2`. I replaced that check in both the commutative and non-commutative branches. I didn't add a new test for the `min_degrees=3` case from the issue, and I didn't run the issue's example. `swebench-test` passed, with 10 tests passing and no previously passing test failing.\n\nDONE",
+ "started_at": 1796921614.295493,
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": false
+ }
+}

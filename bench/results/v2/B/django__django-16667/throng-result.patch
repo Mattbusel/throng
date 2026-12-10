@@ -1,0 +1,9 @@
+--- a/django/forms/widgets.py
++++ b/django/forms/widgets.py
+@@ -1158,5 +1158,5 @@
+             try:
+                 date_value = datetime.date(int(y), int(m), int(d))
+-            except ValueError:
++            except (ValueError, OverflowError):
+                 # Return pseudo-ISO dates with zeros for any unselected values,
+                 # e.g. '2017-0-23'.

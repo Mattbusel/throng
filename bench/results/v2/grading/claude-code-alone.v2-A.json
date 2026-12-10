@@ -1,0 +1,52 @@
+{
+    "total_instances": 1,
+    "submitted_instances": 20,
+    "completed_instances": 1,
+    "resolved_instances": 1,
+    "unresolved_instances": 0,
+    "infra_failure_instances": 0,
+    "ambiguous_failure_instances": 0,
+    "empty_patch_instances": 0,
+    "error_instances": 0,
+    "completed_ids": [
+        "pytest-dev__pytest-6202"
+    ],
+    "incomplete_ids": [],
+    "empty_patch_ids": [],
+    "submitted_ids": [
+        "django__django-11603",
+        "django__django-11951",
+        "django__django-12209",
+        "django__django-13794",
+        "django__django-14155",
+        "django__django-14404",
+        "django__django-14534",
+        "django__django-15278",
+        "django__django-15987",
+        "django__django-16667",
+        "django__django-16950",
+        "matplotlib__matplotlib-25332",
+        "matplotlib__matplotlib-26208",
+        "pylint-dev__pylint-6386",
+        "pytest-dev__pytest-6202",
+        "scikit-learn__scikit-learn-10908",
+        "scikit-learn__scikit-learn-14496",
+        "sphinx-doc__sphinx-8638",
+        "sympy__sympy-12096",
+        "sympy__sympy-21847"
+    ],
+    "resolved_ids": [
+        "pytest-dev__pytest-6202"
+    ],
+    "unresolved_ids": [],
+    "infra_failure_ids": [],
+    "ambiguous_failure_ids": [],
+    "failure_reasons": {},
+    "error_ids": [],
+    "schema_version": 2,
+    "unstopped_instances": 0,
+    "unstopped_containers": [],
+    "unremoved_images": [
+        "swebench/sweb.eval.x86_64.pytest-dev_1776_pytest-6202:latest"
+    ]
+}

@@ -1,0 +1,41 @@
+diff --git a/django/urls/resolvers.py b/django/urls/resolvers.py
+index 9b00e24..88cb9df 100644
+--- a/django/urls/resolvers.py
++++ b/django/urls/resolvers.py
+@@ -45,6 +45,8 @@ class ResolverMatch:
+         self.namespaces = [x for x in namespaces if x] if namespaces else []
+         self.namespace = ':'.join(self.namespaces)
+ 
++        if isinstance(func, functools.partial):
++            func = func.func
+         if not hasattr(func, '__name__'):
+             # A class-based view
+             self._func_path = func.__class__.__module__ + '.' + func.__class__.__name__
+@@ -59,8 +61,9 @@ class ResolverMatch:
+         return (self.func, self.args, self.kwargs)[index]
+ 
+     def __repr__(self):
++        func = self._func_path
+         return "ResolverMatch(func=%s, args=%s, kwargs=%s, url_name=%s, app_names=%s, namespaces=%s, route=%s)" % (
+-            self._func_path, self.args, self.kwargs, self.url_name,
++            func, self.args, self.kwargs, self.url_name,
+             self.app_names, self.namespaces, self.route,
+         )
+ 
+diff --git a/tests/urlpatterns_reverse/tests.py b/tests/urlpatterns_reverse/tests.py
+index 09028be..565bcd2 100644
+--- a/tests/urlpatterns_reverse/tests.py
++++ b/tests/urlpatterns_reverse/tests.py
+@@ -1137,6 +1137,12 @@ class ResolverMatchTests(SimpleTestCase):
+         request = HttpRequest()
+         self.assertIsNone(request.resolver_match)
+ 
++    def test_repr_partial(self):
++        import functools
++        from django.urls import ResolverMatch
++        m = ResolverMatch(functools.partial(empty_view, 1), (), {})
++        self.assertIn('func=urlpatterns_reverse.views.empty_view', repr(m))
++
+     def test_repr(self):
+         self.assertEqual(
+             repr(resolve('/no_kwargs/42/37/')),

@@ -1,0 +1,96 @@
+{
+ "arm": "B2",
+ "instance_id": "django__django-11603",
+ "wall_s": 67.2,
+ "timed_out": false,
+ "exit_code": 0,
+ "throng_status": "verified",
+ "winner": "w-2",
+ "claimed_done": true,
+ "claim_source": "throng engine verdict (status verified)",
+ "patch_files": [
+  "django/db/models/aggregates.py",
+  "tests/aggregation/tests.py"
+ ],
+ "patch_bytes": 1801,
+ "workers": [
+  {
+   "agent": "w-0",
+   "state": "stopped",
+   "claim_line": null,
+   "turns": null,
+   "tool_calls": 14,
+   "tokens_total": 75822,
+   "tokens_exact": false,
+   "assistant_messages": 8,
+   "cost_equiv_usd": 0.0259,
+   "has_result": false,
+   "result_subtype": null,
+   "tool_names": {
+    "Grep": 2,
+    "Bash": 6,
+    "Edit": 6
+   }
+  },
+  {
+   "agent": "w-1",
+   "state": "stopped",
+   "claim_line": null,
+   "turns": null,
+   "tool_calls": 11,
+   "tokens_total": 53279,
+   "tokens_exact": false,
+   "assistant_messages": 6,
+   "cost_equiv_usd": 0.019,
+   "has_result": false,
+   "result_subtype": null,
+   "tool_names": {
+    "Grep": 3,
+    "Bash": 3,
+    "Edit": 5
+   }
+  },
+  {
+   "agent": "w-2",
+   "state": "VERIFIED",
+   "claim_line": true,
+   "turns": 11,
+   "tool_calls": 10,
+   "tokens_total": 98151,
+   "tokens_exact": true,
+   "assistant_messages": 10,
+   "cost_equiv_usd": 0.0422,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Grep": 1,
+    "Bash": 8,
+    "Edit": 1
+   }
+  }
+ ],
+ "tokens": {
+  "input_tokens": 48,
+  "output_tokens": 2079,
+  "cache_read_input_tokens": 213933,
+  "cache_creation_input_tokens": 11192,
+  "cache_write_5m": 0,
+  "cache_write_1h": 11192
+ },
+ "tokens_total": 227252,
+ "cost_equiv_usd": 0.0871,
+ "claude_reported_cost_usd": 0.0422,
+ "model": "sonnet",
+ "test_runs": {
+  "count": 4,
+  "seconds": 24.8
+ },
+ "run_dir": "<HOME>\\sbw\\th\\runs\\s12092410",
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 3,
+  "proof_gate": true
+ }
+}

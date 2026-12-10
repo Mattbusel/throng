@@ -1,0 +1,518 @@
+{
+ "source": "llm-prices 1.8.1 (crates.io), prices.json",
+ "generated": "2026-12-07",
+ "unit": "USD per 1M tokens",
+ "models": [
+  {
+   "provider": "anthropic",
+   "model": "claude-fable-5-2",
+   "name": "Claude Fable 5.2",
+   "aliases": [],
+   "status": "listed",
+   "unit": "USD per 1M tokens",
+   "input": 8,
+   "output": 40,
+   "cache_write": {
+    "5m": 10,
+    "1h": 16
+   },
+   "cache_read": 0.2,
+   "batch_input": 4,
+   "batch_output": 20,
+   "long_context": null,
+   "other_tiers": {
+    "fast": {
+     "input": 16,
+     "output": 80
+    }
+   },
+   "inference_geo": {
+    "us": 1.1
+   },
+   "scheduled": null,
+   "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
+   "checked": "2026-12-07",
+   "note": "fast mode (other_tiers.fast) is a separate premium tier; cache multipliers apply on top; page footnote: Cache hits and refreshes on Claude Fable 5.2, Claude Mythos 5.2, Claude Fable 5.1, and Claude Mythos 5.1 are priced at 0.025x the base input price; US-only inference (inference_geo \"us\") is 1.1x on every price (inference_geo field)"
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-fable-5-1",
+   "name": "Claude Fable 5.1",
+   "aliases": [],
+   "status": "listed",
+   "unit": "USD per 1M tokens",
+   "input": 10,
+   "output": 50,
+   "cache_write": {
+    "5m": 12.5,
+    "1h": 20
+   },
+   "cache_read": 0.25,
+   "batch_input": 5,
+   "batch_output": 25,
+   "long_context": null,
+   "other_tiers": null,
+   "inference_geo": {
+    "us": 1.1
+   },
+   "scheduled": null,
+   "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
+   "checked": "2026-12-07",
+   "note": "page footnote: Cache hits and refreshes on Claude Fable 5.2, Claude Mythos 5.2, Claude Fable 5.1, and Claude Mythos 5.1 are priced at 0.025x the base input price; US-only inference (inference_geo \"us\") is 1.1x on every price (inference_geo field)"
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-fable-5",
+   "name": "Claude Fable 5",
+   "aliases": [],
+   "status": "listed",
+   "unit": "USD per 1M tokens",
+   "input": 10,
+   "output": 50,
+   "cache_write": {
+    "5m": 12.5,
+    "1h": 20
+   },
+   "cache_read": 1,
+   "batch_input": 5,
+   "batch_output": 25,
+   "long_context": null,
+   "other_tiers": null,
+   "inference_geo": {
+    "us": 1.1
+   },
+   "scheduled": null,
+   "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
+   "checked": "2026-12-07",
+   "note": "US-only inference (inference_geo \"us\") is 1.1x on every price (inference_geo field)"
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-opus-5-5",
+   "name": "Claude Opus 5.5",
+   "aliases": [],
+   "status": "listed",
+   "unit": "USD per 1M tokens",
+   "input": 4,
+   "output": 20,
+   "cache_write": {
+    "5m": 5,
+    "1h": 8
+   },
+   "cache_read": 0.2,
+   "batch_input": 2,
+   "batch_output": 10,
+   "long_context": null,
+   "other_tiers": {
+    "fast": {
+     "input": 8,
+     "output": 40
+    }
+   },
+   "inference_geo": {
+    "us": 1.1
+   },
+   "scheduled": null,
+   "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
+   "checked": "2026-12-07",
+   "note": "fast mode (other_tiers.fast) is a separate premium tier; cache multipliers apply on top; page footnote: Cache hits and refreshes on Claude Opus 5.5 and Claude Sonnet 5.5 are priced at 0.05x the base input price; US-only inference (inference_geo \"us\") is 1.1x on every price (inference_geo field)"
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-opus-5",
+   "name": "Claude Opus 5",
+   "aliases": [],
+   "status": "listed",
+   "unit": "USD per 1M tokens",
+   "input": 5,
+   "output": 25,
+   "cache_write": {
+    "5m": 6.25,
+    "1h": 10
+   },
+   "cache_read": 0.5,
+   "batch_input": 2.5,
+   "batch_output": 12.5,
+   "long_context": null,
+   "other_tiers": {
+    "fast": {
+     "input": 10,
+     "output": 50
+    }
+   },
+   "inference_geo": {
+    "us": 1.1
+   },
+   "scheduled": null,
+   "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
+   "checked": "2026-12-07",
+   "note": "fast mode (other_tiers.fast) is a separate premium tier; cache multipliers apply on top; US-only inference (inference_geo \"us\") is 1.1x on every price (inference_geo field)"
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-opus-4-8",
+   "name": "Claude Opus 4.8",
+   "aliases": [],
+   "status": "listed",
+   "unit": "USD per 1M tokens",
+   "input": 5,
+   "output": 25,
+   "cache_write": {
+    "5m": 6.25,
+    "1h": 10
+   },
+   "cache_read": 0.5,
+   "batch_input": 2.5,
+   "batch_output": 12.5,
+   "long_context": null,
+   "other_tiers": null,
+   "inference_geo": {
+    "us": 1.1
+   },
+   "scheduled": null,
+   "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
+   "checked": "2026-12-07",
+   "note": "US-only inference (inference_geo \"us\") is 1.1x on every price (inference_geo field)"
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-opus-4-7",
+   "name": "Claude Opus 4.7",
+   "aliases": [],
+   "status": "listed",
+   "unit": "USD per 1M tokens",
+   "input": 5,
+   "output": 25,
+   "cache_write": {
+    "5m": 6.25,
+    "1h": 10
+   },
+   "cache_read": 0.5,
+   "batch_input": 2.5,
+   "batch_output": 12.5,
+   "long_context": null,
+   "other_tiers": null,
+   "inference_geo": {
+    "us": 1.1
+   },
+   "scheduled": null,
+   "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
+   "checked": "2026-12-07",
+   "note": "US-only inference (inference_geo \"us\") is 1.1x on every price (inference_geo field)"
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-opus-4-6",
+   "name": "Claude Opus 4.6",
+   "aliases": [],
+   "status": "listed",
+   "unit": "USD per 1M tokens",
+   "input": 5,
+   "output": 25,
+   "cache_write": {
+    "5m": 6.25,
+    "1h": 10
+   },
+   "cache_read": 0.5,
+   "batch_input": 2.5,
+   "batch_output": 12.5,
+   "long_context": null,
+   "other_tiers": null,
+   "inference_geo": {
+    "us": 1.1
+   },
+   "scheduled": null,
+   "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
+   "checked": "2026-12-07",
+   "note": "US-only inference (inference_geo \"us\") is 1.1x on every price (inference_geo field)"
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-opus-4-5",
+   "name": "Claude Opus 4.5",
+   "aliases": [
+    "claude-opus-4-5-20251101"
+   ],
+   "status": "listed",
+   "unit": "USD per 1M tokens",
+   "input": 5,
+   "output": 25,
+   "cache_write": {
+    "5m": 6.25,
+    "1h": 10
+   },
+   "cache_read": 0.5,
+   "batch_input": 2.5,
+   "batch_output": 12.5,
+   "long_context": null,
+   "other_tiers": null,
+   "inference_geo": null,
+   "scheduled": null,
+   "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
+   "checked": "2026-12-07",
+   "note": "the page says this model does not take the inference_geo parameter (data residency) and always uses standard pricing"
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-opus-4-1-20250805",
+   "name": "Claude Opus 4.1",
+   "aliases": [],
+   "status": "retired",
+   "unit": "USD per 1M tokens",
+   "input": 15,
+   "output": 75,
+   "cache_write": {
+    "5m": 18.75,
+    "1h": 30
+   },
+   "cache_read": 1.5,
+   "batch_input": 7.5,
+   "batch_output": 37.5,
+   "long_context": null,
+   "other_tiers": null,
+   "inference_geo": null,
+   "scheduled": null,
+   "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
+   "checked": "2026-12-07",
+   "note": "page marks this model retired on the Claude API; still sold on some cloud platforms; the page says this model does not take the inference_geo parameter (data residency) and always uses standard pricing"
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-opus-4-20250514",
+   "name": "Claude Opus 4",
+   "aliases": [],
+   "status": "retired",
+   "unit": "USD per 1M tokens",
+   "input": 15,
+   "output": 75,
+   "cache_write": {
+    "5m": 18.75,
+    "1h": 30
+   },
+   "cache_read": 1.5,
+   "batch_input": 7.5,
+   "batch_output": 37.5,
+   "long_context": null,
+   "other_tiers": null,
+   "inference_geo": null,
+   "scheduled": null,
+   "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
+   "checked": "2026-12-07",
+   "note": "page marks this model retired on the Claude API; still sold on some cloud platforms; the page says this model does not take the inference_geo parameter (data residency) and always uses standard pricing"
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-sonnet-5-5",
+   "name": "Claude Sonnet 5.5",
+   "aliases": [],
+   "status": "listed",
+   "unit": "USD per 1M tokens",
+   "input": 2,
+   "output": 10,
+   "cache_write": {
+    "5m": 2.5,
+    "1h": 4
+   },
+   "cache_read": 0.1,
+   "batch_input": 1,
+   "batch_output": 5,
+   "long_context": null,
+   "other_tiers": null,
+   "inference_geo": {
+    "us": 1.1
+   },
+   "scheduled": null,
+   "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
+   "checked": "2026-12-07",
+   "note": "page footnote: Cache hits and refreshes on Claude Opus 5.5 and Claude Sonnet 5.5 are priced at 0.05x the base input price; US-only inference (inference_geo \"us\") is 1.1x on every price (inference_geo field)"
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-sonnet-5",
+   "name": "Claude Sonnet 5",
+   "aliases": [],
+   "status": "listed",
+   "unit": "USD per 1M tokens",
+   "input": 2,
+   "output": 10,
+   "cache_write": {
+    "5m": 2.5,
+    "1h": 4
+   },
+   "cache_read": 0.2,
+   "batch_input": 1,
+   "batch_output": 5,
+   "long_context": null,
+   "other_tiers": null,
+   "inference_geo": {
+    "us": 1.1
+   },
+   "scheduled": null,
+   "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
+   "checked": "2026-12-07",
+   "note": "page footnote: The $2/$10 per million input/output token pricing for Claude Sonnet 5, announced at launch as introductory pricing through August 31, 2026, is now the standard price. The previously scheduled increase to $3/$15 per million input/output tokens on September 1, 2026 will not occur; US-only inference (inference_geo \"us\") is 1.1x on every price (inference_geo field)"
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-sonnet-4-6",
+   "name": "Claude Sonnet 4.6",
+   "aliases": [],
+   "status": "listed",
+   "unit": "USD per 1M tokens",
+   "input": 3,
+   "output": 15,
+   "cache_write": {
+    "5m": 3.75,
+    "1h": 6
+   },
+   "cache_read": 0.3,
+   "batch_input": 1.5,
+   "batch_output": 7.5,
+   "long_context": null,
+   "other_tiers": null,
+   "inference_geo": {
+    "us": 1.1
+   },
+   "scheduled": null,
+   "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
+   "checked": "2026-12-07",
+   "note": "US-only inference (inference_geo \"us\") is 1.1x on every price (inference_geo field)"
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-sonnet-4-5-20250929",
+   "name": "Claude Sonnet 4.5",
+   "aliases": [],
+   "status": "retired",
+   "unit": "USD per 1M tokens",
+   "input": 3,
+   "output": 15,
+   "cache_write": {
+    "5m": 3.75,
+    "1h": 6
+   },
+   "cache_read": 0.3,
+   "batch_input": 1.5,
+   "batch_output": 7.5,
+   "long_context": null,
+   "other_tiers": null,
+   "inference_geo": null,
+   "scheduled": null,
+   "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
+   "checked": "2026-12-07",
+   "note": "page marks this model retired on the Claude API; still sold on some cloud platforms; the page says this model does not take the inference_geo parameter (data residency) and always uses standard pricing"
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-sonnet-4-20250514",
+   "name": "Claude Sonnet 4",
+   "aliases": [],
+   "status": "retired",
+   "unit": "USD per 1M tokens",
+   "input": 3,
+   "output": 15,
+   "cache_write": {
+    "5m": 3.75,
+    "1h": 6
+   },
+   "cache_read": 0.3,
+   "batch_input": 1.5,
+   "batch_output": 7.5,
+   "long_context": null,
+   "other_tiers": null,
+   "inference_geo": null,
+   "scheduled": null,
+   "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
+   "checked": "2026-12-07",
+   "note": "page marks this model retired on the Claude API; still sold on some cloud platforms; the page says this model does not take the inference_geo parameter (data residency) and always uses standard pricing"
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-haiku-5-5",
+   "name": "Claude Haiku 5.5",
+   "aliases": [],
+   "status": "listed",
+   "unit": "USD per 1M tokens",
+   "input": 0.1,
+   "output": 0.5,
+   "cache_write": {
+    "5m": 0.125,
+    "1h": 0.2
+   },
+   "cache_read": 0.01,
+   "batch_input": 0.05,
+   "batch_output": 0.25,
+   "long_context": {
+    "threshold_tokens": 100000,
+    "applies_when": "prompt (all input tokens incl. cache reads and writes) is over threshold_tokens",
+    "input": 0.5,
+    "output": 2.5,
+    "cache_write": {
+     "5m": 0.625,
+     "1h": 1
+    },
+    "cache_read": 0.05,
+    "batch_input": 0.25,
+    "batch_output": 1.25
+   },
+   "other_tiers": null,
+   "inference_geo": {
+    "us": 1.1
+   },
+   "scheduled": null,
+   "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
+   "checked": "2026-12-07",
+   "note": "US-only inference (inference_geo \"us\") is 1.1x on every price (inference_geo field)"
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-haiku-4-5",
+   "name": "Claude Haiku 4.5",
+   "aliases": [
+    "claude-haiku-4-5-20251001"
+   ],
+   "status": "listed",
+   "unit": "USD per 1M tokens",
+   "input": 1,
+   "output": 5,
+   "cache_write": {
+    "5m": 1.25,
+    "1h": 2
+   },
+   "cache_read": 0.1,
+   "batch_input": 0.5,
+   "batch_output": 2.5,
+   "long_context": null,
+   "other_tiers": null,
+   "inference_geo": null,
+   "scheduled": null,
+   "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
+   "checked": "2026-12-07",
+   "note": "the page says this model does not take the inference_geo parameter (data residency) and always uses standard pricing"
+  },
+  {
+   "provider": "anthropic",
+   "model": "claude-3-5-haiku-20241022",
+   "name": "Claude Haiku 3.5",
+   "aliases": [],
+   "status": "retired",
+   "unit": "USD per 1M tokens",
+   "input": 0.8,
+   "output": 4,
+   "cache_write": {
+    "5m": 1,
+    "1h": 1.6
+   },
+   "cache_read": 0.08,
+   "batch_input": 0.4,
+   "batch_output": 2,
+   "long_context": null,
+   "other_tiers": null,
+   "inference_geo": null,
+   "scheduled": null,
+   "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
+   "checked": "2026-10-23",
+   "note": "no longer on the pricing page since 2026-11-15; prices as last listed (checked 2026-10-23); page marks this model retired on the Claude API; still sold on some cloud platforms; US-only inference (inference_geo \"us\") is 1.1x on Claude 4.6 and later"
+  }
+ ]
+}

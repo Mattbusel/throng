@@ -1,0 +1,98 @@
+{
+ "arm": "B",
+ "instance_id": "sphinx-doc__sphinx-8638",
+ "wall_s": 45.9,
+ "timed_out": false,
+ "exit_code": 0,
+ "throng_status": "verified",
+ "winner": "w-0",
+ "claimed_done": true,
+ "claim_source": "throng engine verdict (status verified)",
+ "patch_files": [
+  "sphinx/domains/python.py"
+ ],
+ "patch_bytes": 683,
+ "workers": [
+  {
+   "agent": "w-0",
+   "state": "VERIFIED",
+   "claim_line": true,
+   "turns": 9,
+   "tool_calls": 8,
+   "tokens_total": 80977,
+   "tokens_exact": true,
+   "assistant_messages": 7,
+   "cost_equiv_usd": 0.0545,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Grep": 4,
+    "Read": 2,
+    "Edit": 1,
+    "Bash": 1
+   }
+  },
+  {
+   "agent": "w-1",
+   "state": "VERIFIED",
+   "claim_line": true,
+   "turns": 7,
+   "tool_calls": 6,
+   "tokens_total": 61806,
+   "tokens_exact": true,
+   "assistant_messages": 6,
+   "cost_equiv_usd": 0.0373,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Grep": 2,
+    "Read": 2,
+    "Edit": 1,
+    "Bash": 1
+   }
+  },
+  {
+   "agent": "w-2",
+   "state": "VERIFIED",
+   "claim_line": true,
+   "turns": 10,
+   "tool_calls": 9,
+   "tokens_total": 91734,
+   "tokens_exact": true,
+   "assistant_messages": 8,
+   "cost_equiv_usd": 0.0576,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Grep": 3,
+    "Read": 4,
+    "Edit": 1,
+    "Bash": 1
+   }
+  }
+ ],
+ "tokens": {
+  "input_tokens": 42,
+  "output_tokens": 5136,
+  "cache_read_input_tokens": 210078,
+  "cache_creation_input_tokens": 19261,
+  "cache_write_5m": 0,
+  "cache_write_1h": 19261
+ },
+ "tokens_total": 234517,
+ "cost_equiv_usd": 0.1494,
+ "claude_reported_cost_usd": 0.1495,
+ "model": "sonnet",
+ "test_runs": {
+  "count": 3,
+  "seconds": 12.2
+ },
+ "run_dir": "<HOME>\\sbw\\th\\runs\\s12362097",
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 3,
+  "proof_gate": false
+ }
+}

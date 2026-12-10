@@ -1,0 +1,41 @@
+{
+  "id": "s17587572",
+  "status": "verified",
+  "winner": "patch-0",
+  "branch": null,
+  "patch": "<HOME>\\sbw\\th\\runs\\s17587572\\result.patch",
+  "applied": true,
+  "verified": {
+    "profile": "test",
+    "ok": true,
+    "outcome": "hit",
+    "summary": "PASS test, 48 passed, 0 failed (1 unit(s): 1 cached, 0 ran; Hit) in 0 ms",
+    "wait_ms": 0,
+    "state_id": "815783b54865e738",
+    "units": [
+      {
+        "unit": "test",
+        "ok": true,
+        "exit_code": 0,
+        "passed": 48,
+        "failed": 0,
+        "cached": true,
+        "ran_for": "grade",
+        "ran_at_ms": 1796917656273,
+        "failing": [],
+        "flaky": [],
+        "output_tail": "\nRESULT: PASS. 48 tests pass; no test that passed before fails.\n\nfailures:\n\ntest result: ok. 48 passed; 0 failed; 0 ignored"
+      }
+    ]
+  },
+  "agents": 6,
+  "verified_agents": 4,
+  "wall_ms": 89802,
+  "tokens": 331983,
+  "cost_usd": 0.16428,
+  "input_tokens": 0,
+  "cache_read_tokens": 0,
+  "prefix_cache_hit_ratio": 0.0,
+  "summary": "solve: selected patch-0 of 4 candidates (no reproduction test was kept; selected on the existing test profile)\ntests/repro_1.rs: discarded (no test target)\nselection matrix (candidate x test; . = pass, X = fail):\n           [0]\npatch-0     .   0/0 repro, 0 newly failing, 2 changed lines, agreement 2.33; tests passing 48 -> 48\npatch-1     .   0/0 repro, 0 newly failing, 3 changed lines, agreement 2.33; tests passing 48 -> 48\npatch-2     .   0/0 repro, 0 newly failing, 3 changed lines, agreement 2.33; tests passing 48 -> 48\npatch-3     .   0/0 repro, 0 newly failing, 2 changed lines, agreement 2.33; tests passing 48 -> 48\n[0] existing:test\n",
+  "run_dir": "<HOME>\\sbw\\th\\runs\\s17587572"
+}

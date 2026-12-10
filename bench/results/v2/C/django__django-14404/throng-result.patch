@@ -1,0 +1,9 @@
+--- a/django/contrib/admin/sites.py
++++ b/django/contrib/admin/sites.py
+@@ -428,5 +428,5 @@
+             else:
+                 if getattr(match.func, 'should_append_slash', True):
+-                    return HttpResponsePermanentRedirect(path)
++                    return HttpResponsePermanentRedirect('%s/' % request.path)
+         raise Http404
+ 

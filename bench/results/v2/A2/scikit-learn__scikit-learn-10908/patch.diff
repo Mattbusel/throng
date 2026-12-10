@@ -1,0 +1,26 @@
+diff --git a/sklearn/feature_extraction/tests/test_text.py b/sklearn/feature_extraction/tests/test_text.py
+index 22fbd3f..7b7a141 100644
+--- a/sklearn/feature_extraction/tests/test_text.py
++++ b/sklearn/feature_extraction/tests/test_text.py
+@@ -1019,3 +1019,8 @@ def test_vectorizers_invalid_ngram_range(vec):
+     if isinstance(vec, HashingVectorizer):
+         assert_raise_message(
+             ValueError, message, vec.transform, ["good news everyone"])
++
++
++def test_get_feature_names_with_vocabulary_unfitted():
++    v = CountVectorizer(vocabulary=['a', 'b', 'c'])
++    assert_equal(v.get_feature_names(), ['a', 'b', 'c'])
+diff --git a/sklearn/feature_extraction/text.py b/sklearn/feature_extraction/text.py
+index 9b1ebd6..9e2464d 100644
+--- a/sklearn/feature_extraction/text.py
++++ b/sklearn/feature_extraction/text.py
+@@ -300,6 +300,8 @@ class VectorizerMixin(object):
+ 
+     def _check_vocabulary(self):
+         """Check if vocabulary is empty or missing (not fit-ed)"""
++        if not hasattr(self, 'vocabulary_'):
++            self._validate_vocabulary()
+         msg = "%(name)s - Vocabulary wasn't fitted."
+         check_is_fitted(self, 'vocabulary_', msg=msg),
+ 

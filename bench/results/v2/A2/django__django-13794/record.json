@@ -1,0 +1,49 @@
+{
+ "arm": "A2",
+ "instance_id": "django__django-13794",
+ "wall_s": 29.1,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "django/template/defaultfilters.py",
+  "tests/template_tests/filter_tests/test_add.py"
+ ],
+ "patch_bytes": 1544,
+ "turns": 9,
+ "tool_calls": 8,
+ "tokens": {
+  "input_tokens": 16,
+  "output_tokens": 1483,
+  "cache_read_input_tokens": 67939,
+  "cache_creation_input_tokens": 2830,
+  "cache_write_5m": 0,
+  "cache_write_1h": 2830
+ },
+ "tokens_total": 72268,
+ "cost_equiv_usd": 0.033,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.032975899999999995,
+ "model": "claude-sonnet-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 1,
+  "Bash": 5,
+  "Edit": 2
+ },
+ "test_runs": {
+  "count": 2,
+  "seconds": 11.5
+ },
+ "final_text": "The `add` filter now concatenates a string with a lazy string instead of returning an empty string. `swebench-test` passes with 25 tests.\n\nIn `django/template/defaultfilters.py`, if the normal `value + arg` raises, the filter now checks whether either side is a lazy string (`Promise`). If so, it returns `str(value) + str(arg)`. Anything else still falls back to `''` as before. I also imported `Promise` at the top of the file.\n\nI added `test_add_lazy_string` to `tests/template_tests/filter_tests/test_add.py`. It checks both orders: `add('str', lazy)` gives `'strlazy'` and `add(lazy, 'str')` gives `'lazystr'`.\n\nDONE",
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": true
+ }
+}

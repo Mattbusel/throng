@@ -1,0 +1,32 @@
+diff --git a/sphinx/domains/python.py b/sphinx/domains/python.py
+index 000e2e8..4c60169 100644
+--- a/sphinx/domains/python.py
++++ b/sphinx/domains/python.py
+@@ -1159,7 +1159,9 @@ class PythonDomain(Domain):
+                         searchname = '.' + name
+                         matches = [(oname, self.objects[oname]) for oname in self.objects
+                                    if oname.endswith(searchname) and
+-                                   self.objects[oname].objtype in objtypes]
++                                   self.objects[oname].objtype in objtypes and
++                                   (self.objects[oname].objtype != 'attribute' or
++                                    type == 'attr')]
+         else:
+             # NOTE: searching for exact match, object type is not considered
+             if name in self.objects:
+diff --git a/tests/test_domain_py.py b/tests/test_domain_py.py
+index e0c6905..5e505a2 100644
+--- a/tests/test_domain_py.py
++++ b/tests/test_domain_py.py
+@@ -929,3 +929,12 @@ def test_warn_missing_reference(app, status, warning):
+     assert 'index.rst:6: WARNING: undefined label: no-label' in warning.getvalue()
+     assert ('index.rst:6: WARNING: Failed to create a cross reference. A title or caption not found: existing-label'
+             in warning.getvalue())
++
++
++def test_fuzzy_search_skips_attributes(app):
++    text = (".. py:class:: A\n\n   .. py:attribute:: limit\n\n"
++            ".. py:class:: B\n\n   .. py:attribute:: limit\n")
++    restructuredtext.parse(app, text)
++    domain = app.env.get_domain('py')
++    assert domain.find_obj(app.env, None, None, 'limit', 'obj', 1) == []
++    assert len(domain.find_obj(app.env, None, None, 'limit', 'attr', 1)) == 2

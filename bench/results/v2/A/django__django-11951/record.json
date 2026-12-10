@@ -1,0 +1,49 @@
+{
+ "arm": "A",
+ "instance_id": "django__django-11951",
+ "wall_s": 12.4,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "django/db/models/query.py"
+ ],
+ "patch_bytes": 870,
+ "turns": 4,
+ "tool_calls": 3,
+ "tokens": {
+  "input_tokens": 6,
+  "output_tokens": 620,
+  "cache_read_input_tokens": 23075,
+  "cache_creation_input_tokens": 3254,
+  "cache_write_5m": 0,
+  "cache_write_1h": 3254
+ },
+ "tokens_total": 26955,
+ "cost_equiv_usd": 0.0215,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.0215355,
+ "model": "claude-sonnet-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 1,
+  "Edit": 1,
+  "Bash": 1
+ },
+ "test_runs": {
+  "count": 1,
+  "seconds": 4.1
+ },
+ "final_text": "I fixed `bulk_create` so a `batch_size` you pass can no longer exceed the maximum batch size the database allows. The fix is in `_batched_insert` in `django/db/models/query.py`. It now takes the smaller of the two values, the same way `bulk_update` does:\n\n```python\nmax_batch_size = max(ops.bulk_batch_size(fields, objs), 1)\nbatch_size = min(batch_size, max_batch_size) if batch_size else max_batch_size\n```\n\n`swebench-test` passed (26 tests, 5 skipped for database features, no regressions). I didn't add a test for the capping behaviour itself.\n\nDONE",
+ "started_at": 1796921005.7166016,
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": false
+ }
+}

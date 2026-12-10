@@ -1,0 +1,49 @@
+{
+ "arm": "A",
+ "instance_id": "django__django-15987",
+ "wall_s": 16.2,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "django/core/management/commands/loaddata.py"
+ ],
+ "patch_bytes": 1036,
+ "turns": 6,
+ "tool_calls": 5,
+ "tokens": {
+  "input_tokens": 10,
+  "output_tokens": 892,
+  "cache_read_input_tokens": 39771,
+  "cache_creation_input_tokens": 2694,
+  "cache_write_5m": 0,
+  "cache_write_1h": 2694
+ },
+ "tokens_total": 43367,
+ "cost_equiv_usd": 0.0237,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.0236931,
+ "model": "claude-sonnet-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 1,
+  "Read": 1,
+  "Edit": 2,
+  "Bash": 1
+ },
+ "test_runs": {
+  "count": 1,
+  "seconds": 4.5
+ },
+ "final_text": "I changed `fixture_dirs` in `django/core/management/commands/loaddata.py`. The duplicate check now runs `os.fspath()` on each entry in `FIXTURE_DIRS`, so a `Path` and the equivalent string count as the same directory. The check that rejects an app's default fixtures directory also normalizes entries this way, so it catches `Path` entries too.\n\n`swebench-test` ended with RESULT: PASS (54 tests pass). I didn't add a test for the `Path` case.\n\nDONE",
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": false
+ }
+}

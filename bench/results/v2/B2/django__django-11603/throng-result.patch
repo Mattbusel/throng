@@ -1,0 +1,43 @@
+--- a/django/db/models/aggregates.py
++++ b/django/db/models/aggregates.py
+@@ -100,4 +100,5 @@
+     function = 'AVG'
+     name = 'Avg'
++    allow_distinct = True
+ 
+ 
+@@ -122,4 +123,5 @@
+     function = 'MAX'
+     name = 'Max'
++    allow_distinct = True
+ 
+ 
+@@ -127,4 +129,5 @@
+     function = 'MIN'
+     name = 'Min'
++    allow_distinct = True
+ 
+ 
+@@ -143,4 +146,5 @@
+     function = 'SUM'
+     name = 'Sum'
++    allow_distinct = True
+ 
+ 
+--- a/tests/aggregation/tests.py
++++ b/tests/aggregation/tests.py
+@@ -398,4 +398,14 @@
+         self.assertIn('SELECT COUNT(*) ', sql)
+ 
++    def test_distinct_on_aggregate(self):
++        for aggregate, expected in (
++            (Avg, 4.125),
++            (Count, 4),
++            (Sum, 16.5),
++        ):
++            with self.subTest(aggregate=aggregate.__name__):
++                books = Book.objects.aggregate(ratings=aggregate('rating', distinct=True))
++                self.assertEqual(books['ratings'], expected)
++
+     def test_count_distinct_expression(self):
+         aggs = Book.objects.aggregate(

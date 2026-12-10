@@ -1,0 +1,8 @@
+{
+"statuses": {
+"#24377 - Inlines with a model field default should ignore that default": "PASSED",
+"#24377 - If we're adding a new object, a parent's auto-generated pk": "PASSED",
+"#24958 - Variant of test_inlineformset_factory_nulls_default_pks for": "PASSED"
+},
+"seconds": 3.4290246963500977
+}

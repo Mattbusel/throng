@@ -1,0 +1,49 @@
+{
+ "arm": "A2",
+ "instance_id": "django__django-16667",
+ "wall_s": 28.9,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "django/forms/widgets.py",
+  "tests/forms_tests/widget_tests/test_selectdatewidget.py"
+ ],
+ "patch_bytes": 1430,
+ "turns": 8,
+ "tool_calls": 7,
+ "tokens": {
+  "input_tokens": 14,
+  "output_tokens": 1376,
+  "cache_read_input_tokens": 61655,
+  "cache_creation_input_tokens": 2202,
+  "cache_write_5m": 0,
+  "cache_write_1h": 2202
+ },
+ "tokens_total": 65247,
+ "cost_equiv_usd": 0.0288,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.0287615,
+ "model": "claude-sonnet-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 1,
+  "Edit": 2,
+  "Bash": 4
+ },
+ "test_runs": {
+  "count": 2,
+  "seconds": 12.1
+ },
+ "final_text": "`SelectDateWidget.value_from_datadict` no longer crashes on huge year, month or day values. The final `swebench-test` run passed (27 passed, 0 failed).\n\n- **Fix:** in `django/forms/widgets.py`, the `except ValueError` around `datetime.date(int(y), int(m), int(d))` now also catches `OverflowError`. An oversized value falls back to the existing pseudo-ISO string, such as `1234567821345678-1-1`. The form's date validation then rejects that string, so `is_valid()` returns False instead of raising.\n- **Test:** I added `test_value_from_datadict_overflow` to `tests/forms_tests/widget_tests/test_selectdatewidget.py`. It uses the year from the issue's URL and checks that the widget returns that fallback string.\n\nI didn't separately run the test without the fix. The harness did reject my first run because no test had been added.\n\nDONE",
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": true
+ }
+}

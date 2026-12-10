@@ -1,0 +1,29 @@
+{
+"statuses": {
+"test_add01 (template_tests.filter_tests.test_add.AddTests)": "PASSED",
+"test_add02 (template_tests.filter_tests.test_add.AddTests)": "PASSED",
+"test_add03 (template_tests.filter_tests.test_add.AddTests)": "PASSED",
+"test_add04 (template_tests.filter_tests.test_add.AddTests)": "PASSED",
+"test_add05 (template_tests.filter_tests.test_add.AddTests)": "PASSED",
+"test_add06 (template_tests.filter_tests.test_add.AddTests)": "PASSED",
+"test_add07 (template_tests.filter_tests.test_add.AddTests)": "PASSED",
+"test_add (template_tests.filter_tests.test_add.FunctionTests)": "PASSED",
+"cached_property caches its value and behaves like a property.": "PASSED",
+"test_cached_property_auto_name (utils_tests.test_functional.FunctionalTests)": "PASSED",
+"Disallow this case because the decorated function wouldn't be cached.": "PASSED",
+"test_cached_property_reuse_same_name (utils_tests.test_functional.FunctionalTests)": "PASSED",
+"test_cached_property_set_name_not_called (utils_tests.test_functional.FunctionalTests)": "PASSED",
+"test_classproperty_getter (utils_tests.test_functional.FunctionalTests)": "PASSED",
+"test_classproperty_override_getter (utils_tests.test_functional.FunctionalTests)": "PASSED",
+"test_lazy (utils_tests.test_functional.FunctionalTests)": "PASSED",
+"lazy also finds base class methods in the proxy object": "PASSED",
+"lazy finds the correct (overridden) method implementation": "PASSED",
+"test_lazy_class_preparation_caching (utils_tests.test_functional.FunctionalTests)": "PASSED",
+"test_lazy_equality (utils_tests.test_functional.FunctionalTests)": "PASSED",
+"test_lazy_object_to_string (utils_tests.test_functional.FunctionalTests)": "PASSED",
+"test_lazy_repr_bytes (utils_tests.test_functional.FunctionalTests)": "PASSED",
+"test_lazy_repr_int (utils_tests.test_functional.FunctionalTests)": "PASSED",
+"test_lazy_repr_text (utils_tests.test_functional.FunctionalTests)": "PASSED"
+},
+"seconds": 3.163297414779663
+}

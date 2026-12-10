@@ -1,0 +1,38 @@
+{
+  "id": "s12362097",
+  "status": "verified",
+  "winner": "w-0",
+  "branch": null,
+  "patch": "<HOME>\\sbw\\th\\runs\\s12362097\\result.patch",
+  "applied": true,
+  "verified": {
+    "profile": "test",
+    "ok": true,
+    "outcome": "hit",
+    "summary": "PASS test, 34 passed, 0 failed (1 unit(s): 1 cached, 0 ran; Hit) in 0 ms",
+    "wait_ms": 0,
+    "state_id": "57fbda1d0ccbcd65",
+    "units": [
+      {
+        "unit": "test",
+        "ok": true,
+        "exit_code": 0,
+        "passed": 34,
+        "failed": 0,
+        "cached": true,
+        "ran_for": "grade",
+        "ran_at_ms": 1796912403586,
+        "failing": [],
+        "flaky": [],
+        "output_tail": "\nRESULT: PASS. 34 tests pass; no test that passed before fails.\n\nfailures:\n\ntest result: ok. 34 passed; 0 failed; 0 ignored"
+      }
+    ]
+  },
+  "agents": 3,
+  "verified_agents": 3,
+  "wall_ms": 45377,
+  "tokens": 456135,
+  "cost_usd": 0.149496,
+  "summary": "winner w-0 (3 of 3 agents verified): I removed `rolename='obj'` from the `var`/`ivar`/`cvar` field in `sphinx/domains/python.py`. Names in a \"Variables\" field are no longer cross-referenced. That stops an instance variable from auto-linking to another variable with the same name.\n\n`throng grade --repo .` reports 34 of 34 tests passing. It printed no PROGRESS line, so I can't confirm whether the pass count rose over the baseline. I didn't add a test for this case, and I didn't build the reproduction repo from the issue.\n\nDONE",
+  "run_dir": "<HOME>\\sbw\\th\\runs\\s12362097"
+}

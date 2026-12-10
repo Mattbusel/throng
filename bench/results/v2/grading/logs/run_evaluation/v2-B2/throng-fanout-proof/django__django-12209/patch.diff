@@ -1,0 +1,48 @@
+diff --git a/django/db/models/base.py b/django/db/models/base.py
+index e3b14a4..8de4239 100644
+--- a/django/db/models/base.py
++++ b/django/db/models/base.py
+@@ -445,6 +445,7 @@ class Model(metaclass=ModelBase):
+         # Now we're left with the unprocessed fields that *must* come from
+         # keywords, or default.
+ 
++        explicit_pk = {f.attname for f in opts.concrete_fields if f.primary_key and f.attname in kwargs}
+         for field in fields_iter:
+             is_related_object = False
+             # Virtual field
+@@ -484,6 +485,8 @@ class Model(metaclass=ModelBase):
+             else:
+                 if val is not _DEFERRED:
+                     _setattr(self, field.attname, val)
++                    if field.primary_key and field.attname not in explicit_pk:
++                        self._state.default_pk = val
+ 
+         if kwargs:
+             property_names = opts._property_names
+@@ -851,6 +854,7 @@ class Model(metaclass=ModelBase):
+         if (
+             not force_insert and
+             self._state.adding and
++            pk_val == getattr(self._state, 'default_pk', object()) and
+             self._meta.pk.default and
+             self._meta.pk.default is not NOT_PROVIDED
+         ):
+diff --git a/tests/basic/tests.py b/tests/basic/tests.py
+index 5eada34..4c45668 100644
+--- a/tests/basic/tests.py
++++ b/tests/basic/tests.py
+@@ -139,6 +139,14 @@ class ModelInstanceCreationTests(TestCase):
+         with self.assertNumQueries(1):
+             PrimaryKeyWithDefault().save()
+ 
++    def test_save_explicit_pk_with_default_updates(self):
++        obj = PrimaryKeyWithDefault.objects.create()
++        with self.assertNumQueries(1):
++            PrimaryKeyWithDefault(uuid=obj.pk).save()
++        with self.assertNumQueries(1):
++            PrimaryKeyWithDefault(pk=obj.pk).save()
++        self.assertEqual(PrimaryKeyWithDefault.objects.count(), 1)
++
+ 
+ class ModelTest(TestCase):
+     def test_objects_attribute_is_only_available_on_the_class_itself(self):

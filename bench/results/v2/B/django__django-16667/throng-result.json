@@ -1,0 +1,38 @@
+{
+  "id": "s8593933",
+  "status": "verified",
+  "winner": "w-0",
+  "branch": null,
+  "patch": "<HOME>\\sbw\\th\\runs\\s8593933\\result.patch",
+  "applied": true,
+  "verified": {
+    "profile": "test",
+    "ok": true,
+    "outcome": "hit",
+    "summary": "PASS test, 26 passed, 0 failed (1 unit(s): 1 cached, 0 ran; Hit) in 1 ms",
+    "wait_ms": 1,
+    "state_id": "ae10e78b3906412b",
+    "units": [
+      {
+        "unit": "test",
+        "ok": true,
+        "exit_code": 0,
+        "passed": 26,
+        "failed": 0,
+        "cached": true,
+        "ran_for": "grade",
+        "ran_at_ms": 1796908635864,
+        "failing": [],
+        "flaky": [],
+        "output_tail": "\nRESULT: PASS. 26 tests pass; no test that passed before fails.\n\nfailures:\n\ntest result: ok. 26 passed; 0 failed; 0 ignored"
+      }
+    ]
+  },
+  "agents": 3,
+  "verified_agents": 3,
+  "wall_ms": 51931,
+  "tokens": 105971,
+  "cost_usd": 0.054925,
+  "summary": "winner w-0 (3 of 3 agents verified): I changed `SelectDateWidget.value_from_datadict` in `django/forms/widgets.py` to catch `OverflowError` as well as `ValueError`. An oversized year, month or day now returns the same pseudo-ISO string as other invalid dates, so the form reports a validation error. Before, the request crashed.\n\nI didn't add a regression test for the oversized-year case. `throng grade --repo .` reports 26 of 26 tests passing, but I didn't print the PROGRESS line.\n\nDONE",
+  "run_dir": "<HOME>\\sbw\\th\\runs\\s8593933"
+}

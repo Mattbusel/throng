@@ -1,0 +1,49 @@
+{
+ "arm": "A",
+ "instance_id": "sphinx-doc__sphinx-8638",
+ "wall_s": 34.1,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "sphinx/domains/python.py"
+ ],
+ "patch_bytes": 683,
+ "turns": 10,
+ "tool_calls": 9,
+ "tokens": {
+  "input_tokens": 16,
+  "output_tokens": 2625,
+  "cache_read_input_tokens": 85126,
+  "cache_creation_input_tokens": 14174,
+  "cache_write_5m": 0,
+  "cache_write_1h": 14174
+ },
+ "tokens_total": 101941,
+ "cost_equiv_usd": 0.0915,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.0914906,
+ "model": "claude-sonnet-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 4,
+  "Read": 3,
+  "Edit": 1,
+  "Bash": 1
+ },
+ "test_runs": {
+  "count": 1,
+  "seconds": 5.4
+ },
+ "final_text": "Variable names in `:ivar:`, `:cvar:` and `:var:` fields no longer become cross-references, so they can't link to another variable with the same name. `swebench-test` passes (34 tests in `tests/test_domain_py.py`).\n\nI didn't reproduce the issue, and I didn't add a test for this. I assumed the cause was the `variable` doc field, since it was the only place I found that linked names this way. It used `rolename='obj'` with `refspecific`, which makes the lookup fall back to a fuzzy match on any object ending in `.name`. That would explain the \"random\" links across classes and subpackages. I haven't confirmed this is what the linked variable in the reporter's example project goes through.\n\nThe change is one line in `sphinx/domains/python.py`: I removed `rolename='obj'` from the `variable` field. Variable names now render as plain text, the same as parameter names already did. Variable types (`:vartype:`) still link as before.\n\nDONE",
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": false
+ }
+}

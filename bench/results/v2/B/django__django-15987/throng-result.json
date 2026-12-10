@@ -1,0 +1,38 @@
+{
+  "id": "s10118344",
+  "status": "verified",
+  "winner": "w-2",
+  "branch": null,
+  "patch": "<HOME>\\sbw\\th\\runs\\s10118344\\result.patch",
+  "applied": true,
+  "verified": {
+    "profile": "test",
+    "ok": true,
+    "outcome": "hit",
+    "summary": "PASS test, 54 passed, 0 failed (1 unit(s): 1 cached, 0 ran; Hit) in 1 ms",
+    "wait_ms": 1,
+    "state_id": "88a20613095b5b32",
+    "units": [
+      {
+        "unit": "test",
+        "ok": true,
+        "exit_code": 0,
+        "passed": 54,
+        "failed": 0,
+        "cached": true,
+        "ran_for": "grade",
+        "ran_at_ms": 1796910162694,
+        "failing": [],
+        "flaky": [],
+        "output_tail": "\nRESULT: PASS. 54 tests pass; no test that passed before fails.\n\nfailures:\n\ntest result: ok. 54 passed; 0 failed; 0 ignored"
+      }
+    ]
+  },
+  "agents": 3,
+  "verified_agents": 3,
+  "wall_ms": 52437,
+  "tokens": 165422,
+  "cost_usd": 0.070783,
+  "summary": "winner w-2 (3 of 3 agents verified): I changed `fixture_dirs` in `django/core/management/commands/loaddata.py` to convert each entry in `settings.FIXTURE_DIRS` with `os.fspath()`. `Path` entries are now plain strings before the duplicate check. The same conversion also makes the check against each app's default fixtures directory work for `Path` entries.\n\n`throng grade --repo .` reports 54 of 54 tests passing. It printed no PROGRESS line, so I can't confirm the \"more tests pass than before\" condition. I didn't add a test for the `Path` case.\n\nDONE",
+  "run_dir": "<HOME>\\sbw\\th\\runs\\s10118344"
+}
