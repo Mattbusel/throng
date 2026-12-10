@@ -26,37 +26,66 @@ use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::StationsAndDesktops::{CreateDesktopW, HDESK};
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess, InitializeProcThreadAttributeList, UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED,
-    CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+    CreateProcessAsUserW, CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess, InitializeProcThreadAttributeList, UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW,
+    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, STARTF_USESTDHANDLES,
+    STARTUPINFOEXW,
 };
 
+/// Name of the hidden desktop normal jobs run on. Every throng process on
+/// the machine shares it, so nothing here ever changes its security.
 pub const DESKTOP_NAME: &str = "throng-jobs";
+
+/// The hidden desktop this process uses: `THRONG_JOB_DESKTOP` when set
+/// (tests use their own), else `throng-jobs`. Unit tests always get a
+/// per-process name.
+pub fn desktop_name() -> String {
+    if let Some(n) = std::env::var("THRONG_JOB_DESKTOP").ok().map(|n| n.trim().to_string()).filter(|n| !n.is_empty() && !n.contains(['\\', '/'])) {
+        return n;
+    }
+    if cfg!(test) {
+        format!("throng-jobs-test-{}", std::process::id())
+    } else {
+        DESKTOP_NAME.to_string()
+    }
+}
 
 #[allow(dead_code)]
 struct Desk(HDESK);
 unsafe impl Send for Desk {}
 unsafe impl Sync for Desk {}
 
-/// Create (once) the private desktop. The handle stays open for the life of
-/// the process so the desktop outlives every job. Returns None if Windows
-/// refuses, in which case processes fall back to the normal desktop.
+/// Create (once) the private desktop for normal jobs. The handle stays open
+/// for the life of the process so the desktop outlives every job. Returns
+/// None if Windows refuses, in which case processes fall back to the normal
+/// desktop.
 pub fn desktop() -> Option<&'static str> {
-    static D: OnceLock<Option<Desk>> = OnceLock::new();
-    let d = D.get_or_init(|| {
-        if std::env::var_os("THRONG_VISIBLE_JOBS").is_some() {
-            return None;
-        }
-        let name = wide(OsStr::new(DESKTOP_NAME));
-        // GENERIC_ALL on the desktop object.
-        let h = unsafe { CreateDesktopW(name.as_ptr(), std::ptr::null(), std::ptr::null(), 0, 0x1000_0000, std::ptr::null()) };
-        if h.is_null() {
-            tracing::warn!("could not create the hidden job desktop: {}", std::io::Error::last_os_error());
-            None
-        } else {
-            Some(Desk(h))
-        }
-    });
-    d.as_ref().map(|_| DESKTOP_NAME)
+    static D: OnceLock<Option<(Desk, String)>> = OnceLock::new();
+    D.get_or_init(|| open_desktop(desktop_name(), false)).as_ref().map(|(_, n)| n.as_str())
+}
+
+/// The separate hidden desktop for sandboxed (low-integrity) jobs,
+/// `<name>-low`, labelled low so they can use it. The shared desktop of
+/// normal jobs is never touched.
+pub fn low_desktop() -> Option<&'static str> {
+    static D: OnceLock<Option<(Desk, String)>> = OnceLock::new();
+    D.get_or_init(|| open_desktop(format!("{}-low", desktop_name()), true)).as_ref().map(|(_, n)| n.as_str())
+}
+
+fn open_desktop(name: String, low: bool) -> Option<(Desk, String)> {
+    if std::env::var_os("THRONG_VISIBLE_JOBS").is_some() {
+        return None;
+    }
+    let w = wide(OsStr::new(&name));
+    // GENERIC_ALL on the desktop object.
+    let h = unsafe { CreateDesktopW(w.as_ptr(), std::ptr::null(), std::ptr::null(), 0, 0x1000_0000, std::ptr::null()) };
+    if h.is_null() {
+        tracing::warn!("could not create the hidden job desktop {name}: {}", std::io::Error::last_os_error());
+        return None;
+    }
+    if low {
+        crate::sandbox::windows::label_desktop(h as isize);
+    }
+    Some((Desk(h), name))
 }
 
 fn wide(s: &OsStr) -> Vec<u16> {
@@ -124,9 +153,15 @@ pub fn resolve(program: &str, env: &[(String, String)]) -> Option<PathBuf> {
     None
 }
 
-fn env_block(overrides: &[(String, String)]) -> Vec<u16> {
+fn env_block(overrides: &[(String, String)], sandbox: Option<&crate::sandbox::Policy>) -> Vec<u16> {
     let mut vars: Vec<(String, String)> = std::env::vars_os().map(|(k, v)| (k.to_string_lossy().to_string(), v.to_string_lossy().to_string())).collect();
-    for (k, v) in overrides {
+    let mut overrides = overrides.to_vec();
+    if let Some(p) = sandbox {
+        let (set, remove) = p.job_env(&overrides);
+        vars.retain(|(k, _)| !remove.iter().any(|r| r.eq_ignore_ascii_case(k)));
+        overrides.extend(set);
+    }
+    for (k, v) in &overrides {
         vars.retain(|(ek, _)| !ek.eq_ignore_ascii_case(k));
         vars.push((k.clone(), v.clone()));
     }
@@ -176,8 +211,22 @@ impl HiddenChild {
     }
 }
 
-pub fn spawn_suspended(program: &str, args: &[String], cwd: &Path, env: &[(String, String)]) -> Result<HiddenChild> {
+/// Start `program` suspended on the hidden desktop. With a sandbox policy it
+/// runs at low integrity (see `sandbox::windows`), without the user's secret
+/// environment variables.
+pub fn spawn_suspended(program: &str, args: &[String], cwd: &Path, env: &[(String, String)], sandbox: Option<&crate::sandbox::Policy>) -> Result<HiddenChild> {
     let exe = resolve(program, env).ok_or_else(|| anyhow!("spawn {program}: program not found on PATH"))?;
+    let token = match sandbox {
+        Some(p) => {
+            crate::sandbox::windows::prepare(p);
+            if crate::sandbox::windows::low_ok(p) {
+                crate::sandbox::windows::low_token()
+            } else {
+                None
+            }
+        }
+        None => None,
+    };
     let is_script = exe.extension().map(|e| e.eq_ignore_ascii_case("bat") || e.eq_ignore_ascii_case("cmd")).unwrap_or(false);
     let (app, cmdline) = if is_script {
         let comspec = std::env::var("ComSpec").unwrap_or_else(|_| r"C:\Windows\System32\cmd.exe".into());
@@ -226,7 +275,8 @@ pub fn spawn_suspended(program: &str, args: &[String], cwd: &Path, env: &[(Strin
             cleanup(read, write, stdin);
             return Err(anyhow!("UpdateProcThreadAttribute: {}", std::io::Error::last_os_error()));
         }
-        let mut desk_w = desktop().map(|d| wide(OsStr::new(d)));
+        let desk = if token.is_some() { low_desktop() } else { desktop() };
+        let mut desk_w = desk.map(|d| wide(OsStr::new(d)));
         let mut si: STARTUPINFOEXW = std::mem::zeroed();
         si.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
         si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
@@ -239,21 +289,14 @@ pub fn spawn_suspended(program: &str, args: &[String], cwd: &Path, env: &[(Strin
         si.lpAttributeList = attrs;
         let app_w = wide(app.as_os_str());
         let mut cmd_w = wide(OsStr::new(&cmdline));
-        let env_w = env_block(env);
+        let env_w = env_block(env, sandbox);
         let cwd_w = wide(cwd.as_os_str());
         let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
-        let ok = CreateProcessW(
-            app_w.as_ptr(),
-            cmd_w.as_mut_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
-            1,
-            CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
-            env_w.as_ptr() as *const _,
-            cwd_w.as_ptr(),
-            &si.StartupInfo,
-            &mut pi,
-        );
+        let flags = CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT;
+        let ok = match token {
+            Some(t) => CreateProcessAsUserW(t, app_w.as_ptr(), cmd_w.as_mut_ptr(), std::ptr::null(), std::ptr::null(), 1, flags, env_w.as_ptr() as *const _, cwd_w.as_ptr(), &si.StartupInfo, &mut pi),
+            None => CreateProcessW(app_w.as_ptr(), cmd_w.as_mut_ptr(), std::ptr::null(), std::ptr::null(), 1, flags, env_w.as_ptr() as *const _, cwd_w.as_ptr(), &si.StartupInfo, &mut pi),
+        };
         let err = std::io::Error::last_os_error();
         DeleteProcThreadAttributeList(attrs);
         CloseHandle(write);

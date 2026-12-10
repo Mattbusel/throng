@@ -53,7 +53,7 @@ fn nonempty_env(k: &str) -> Option<String> {
     std::env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
 }
 
-fn user_config_path() -> PathBuf {
+pub(crate) fn user_config_path() -> PathBuf {
     if let Some(p) = std::env::var_os("THRONG_CONFIG") {
         return PathBuf::from(p);
     }

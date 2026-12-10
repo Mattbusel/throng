@@ -24,6 +24,9 @@
 //! * On Linux the command also dies with throng (PR_SET_PDEATHSIG). The signal
 //!   follows the thread that forked, so the thread that waits for the command
 //!   is the one that starts it.
+//! * OS sandbox (`crate::sandbox`): on Linux the child applies Landlock, the
+//!   network namespace and seccomp just before exec; on macOS the command
+//!   runs under `sandbox-exec`. Secret environment variables are removed.
 
 use super::{tokio_util_cancel, Captured, Clip, Spawn};
 use anyhow::{anyhow, Result};
@@ -61,6 +64,7 @@ struct Member {
 struct Shared {
     members: Mutex<Vec<Member>>,
     affinity: Mutex<usize>,
+    sandbox: Mutex<Option<Arc<crate::sandbox::Policy>>>,
     below_normal: bool,
     cpu_ns: AtomicU64,
     peak: AtomicU64,
@@ -75,7 +79,15 @@ pub struct JobObject {
 impl JobObject {
     pub fn new(affinity: usize, below_normal: bool) -> Result<JobObject> {
         Ok(JobObject {
-            s: Arc::new(Shared { members: Mutex::new(Vec::new()), affinity: Mutex::new(affinity), below_normal, cpu_ns: AtomicU64::new(0), peak: AtomicU64::new(0), sampled: Mutex::new(None) }),
+            s: Arc::new(Shared {
+                members: Mutex::new(Vec::new()),
+                affinity: Mutex::new(affinity),
+                sandbox: Mutex::new(None),
+                below_normal,
+                cpu_ns: AtomicU64::new(0),
+                peak: AtomicU64::new(0),
+                sampled: Mutex::new(None),
+            }),
         })
     }
 
@@ -101,6 +113,16 @@ impl JobObject {
 
     pub fn affinity(&self) -> usize {
         *self.s.affinity.lock()
+    }
+
+    /// Run every process this job starts from now on inside `policy`
+    /// (`None`: no OS sandbox).
+    pub fn set_sandbox(&self, policy: Option<Arc<crate::sandbox::Policy>>) {
+        *self.s.sandbox.lock() = policy;
+    }
+
+    pub fn sandbox(&self) -> Option<Arc<crate::sandbox::Policy>> {
+        self.s.sandbox.lock().clone()
     }
 
     /// Track a child started elsewhere (Claude Code workers, a managed
@@ -283,13 +305,46 @@ fn job_memory_limit() -> Option<u64> {
     std::env::var("THRONG_JOB_MEMORY_GB").ok().and_then(|v| v.trim().parse::<f64>().ok()).filter(|g| *g > 0.0).map(|g| (g * (1u64 << 30) as f64) as u64)
 }
 
-fn build_command(spec: &Spawn<'_>, s: &Shared) -> Command {
-    let mut cmd = Command::new(spec.program);
-    cmd.args(spec.args).current_dir(spec.cwd);
+fn build_command(spec: &Spawn<'_>, s: &Shared) -> Result<Command> {
+    let policy = s.sandbox.lock().clone();
+    #[cfg(target_os = "macos")]
+    let mut cmd = match policy.as_deref().and_then(|p| crate::sandbox::macos::wrap(p, spec.program, spec.args)) {
+        Some((prog, args)) => {
+            let mut c = Command::new(prog);
+            c.args(args);
+            c
+        }
+        None => {
+            let mut c = Command::new(spec.program);
+            c.args(spec.args);
+            c
+        }
+    };
+    #[cfg(not(target_os = "macos"))]
+    let mut cmd = {
+        let mut c = Command::new(spec.program);
+        c.args(spec.args);
+        c
+    };
+    cmd.current_dir(spec.cwd);
     for (k, v) in spec.env {
         cmd.env(k, v);
     }
+    if let Some(p) = &policy {
+        let (set, remove) = p.job_env(spec.env);
+        for k in remove {
+            cmd.env_remove(k);
+        }
+        for (k, v) in set {
+            cmd.env(k, v);
+        }
+    }
     headless(&mut cmd, spec.env);
+    #[cfg(target_os = "linux")]
+    let mut setup = match &policy {
+        Some(p) => Some(crate::sandbox::linux::ChildSetup::new(p).map_err(|e| anyhow!("spawn {}: sandbox: {e}", spec.program))?),
+        None => None,
+    };
     let below_normal = s.below_normal;
     let cores = std::thread::available_parallelism().map(|n| n.get() as u64).unwrap_or(1);
     let cpu_secs: libc::rlim_t = spec.timeout.as_secs().saturating_add(60).saturating_mul(cores) as libc::rlim_t;
@@ -325,10 +380,15 @@ fn build_command(spec: &Spawn<'_>, s: &Shared) -> Command {
             if let Some(m) = mem_bytes {
                 soft_limit!(libc::RLIMIT_AS, m);
             }
+            // Last: Landlock and seccomp also restrict the steps above.
+            #[cfg(target_os = "linux")]
+            if let Some(s) = setup.as_mut() {
+                s.apply()?;
+            }
             Ok(())
         });
     }
-    cmd
+    Ok(cmd)
 }
 
 /// The Unix stand-in for the hidden desktop: nothing a job starts can find a
@@ -404,7 +464,7 @@ fn write_openers(dir: &Path) -> std::io::Result<()> {
 /// Run a process tree inside `job`, capturing merged stdout+stderr.
 pub async fn run_in_job(job: &Arc<JobObject>, spec: Spawn<'_>, cancel: &tokio_util_cancel::Token) -> Result<Captured> {
     let start = Instant::now();
-    let cmd = build_command(&spec, &job.s);
+    let cmd = build_command(&spec, &job.s)?;
     let shared = job.s.clone();
     let program = spec.program.to_string();
     let (tx, rx) = tokio::sync::oneshot::channel();
