@@ -370,31 +370,13 @@ impl Arena {
             self.say(&format!("  blue: rejected before evaluation: {}", bad.join("; ")));
             return Ok(None);
         }
-        let (crunner, cbuild) = match self.subject.build(head, &cand.changed, work).await {
+        let (cand_eval, d, cbuild) = match self.evaluate_candidate(g, head, &cand.changed, archive, base, work).await {
             Ok(x) => x,
             Err(e) => {
                 self.say(&format!("  blue: candidate does not build: {}", format!("{e:#}").lines().last().unwrap_or("")));
                 return Ok(None);
             }
         };
-        let mut judged: BTreeMap<String, Judged> = BTreeMap::new();
-        for s in archive {
-            let j = self.judge_run(&crunner, &cbuild, s, work).await;
-            judged.insert(s.id(), j);
-        }
-        let bench = self.cfg.bench.clone();
-        let mut bench_runs = Vec::new();
-        for s in &bench {
-            bench_runs.push(self.judge_run(&crunner, &cbuild, s, work).await);
-        }
-        let suite = self.subject.test_suite(head, &cand.changed, work, &work.join("suite-home")).await;
-        let cand_eval = eval_of(archive, &judged, &bench_runs, Some(suite.passed));
-        let d = scoring::accept(base, &cand_eval, self.cfg.tolerance);
-        for s in archive {
-            if let Some(j) = judged.get(&s.id()) {
-                self.archive.judge(&s.id(), g, &cbuild, &j.verdict)?;
-            }
-        }
         if !d.accept {
             self.say(&format!("  blue: candidate {cbuild} rejected: {}", d.reasons.join("; ")));
             return Ok(None);
@@ -413,6 +395,52 @@ impl Arena {
         self.state.head = rev;
         self.save_state()?;
         Ok(Some((d.resilience_delta, cand_eval)))
+    }
+
+    /// Build `head` plus `files`, score it on the archive and the benchmark,
+    /// run its test suite, and decide against `base`.
+    pub async fn evaluate_candidate(&mut self, g: u32, head: &str, files: &[crate::outcome::ChangedFile], archive: &[Scenario], base: &Eval, work: &Path) -> Result<(Eval, scoring::Decision, String)> {
+        let (crunner, cbuild) = self.subject.build(head, files, work).await?;
+        let mut judged: BTreeMap<String, Judged> = BTreeMap::new();
+        for s in archive {
+            let j = self.judge_run(&crunner, &cbuild, s, work).await;
+            judged.insert(s.id(), j);
+        }
+        let bench = self.cfg.bench.clone();
+        let mut bench_runs = Vec::new();
+        for s in &bench {
+            bench_runs.push(self.judge_run(&crunner, &cbuild, s, work).await);
+        }
+        let suite = self.subject.test_suite(head, files, work, &work.join("suite-home")).await;
+        if !suite.passed {
+            self.say(&format!("  candidate {cbuild}: test suite failed: {}", suite.output_tail.lines().rev().take(3).collect::<Vec<_>>().join(" | ")));
+        }
+        let cand_eval = eval_of(archive, &judged, &bench_runs, Some(suite.passed));
+        let d = scoring::accept(base, &cand_eval, self.cfg.tolerance);
+        for s in archive {
+            if let Some(j) = judged.get(&s.id()) {
+                self.archive.judge(&s.id(), g, &cbuild, &j.verdict)?;
+            }
+        }
+        Ok((cand_eval, d, cbuild))
+    }
+
+    /// Score the current head on the archive and the benchmark (no test suite).
+    pub async fn evaluate_head(&mut self, work: &Path) -> Result<Eval> {
+        let head = self.state.head.clone();
+        let (runner, build) = self.subject.build(&head, &[], work).await?;
+        let archive: Vec<Scenario> = self.archive.list().into_iter().map(|e| e.scenario).collect();
+        let mut judged: BTreeMap<String, Judged> = BTreeMap::new();
+        for s in &archive {
+            let j = self.judge_run(&runner, &build, s, work).await;
+            judged.insert(s.id(), j);
+        }
+        let bench = self.cfg.bench.clone();
+        let mut bench_runs = Vec::new();
+        for s in &bench {
+            bench_runs.push(self.judge_run(&runner, &build, s, work).await);
+        }
+        Ok(eval_of(&archive, &judged, &bench_runs, None))
     }
 
     /// Run a scenario on a build in a fresh world and judge it.
