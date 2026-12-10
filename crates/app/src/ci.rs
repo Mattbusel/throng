@@ -1127,6 +1127,12 @@ async fn execute(ctx: &Ctx, gh: &Gh, mut task: Task, branch: &str, data_dir: Opt
                 }
             }
         }
+        // A review started by dispatch (the App) runs on the default branch:
+        // check out the pull request's head first.
+        Mode::Review if !ctx.event_name.starts_with("pull_request") => {
+            let n = task.number.unwrap_or(0);
+            git.checkout_remote(&format!("refs/pull/{n}/head"), &format!("throng-review-{n}"))?;
+        }
         _ => {}
     }
     let base = match base {
@@ -1667,6 +1673,25 @@ mod tests {
         let r = m.find("POST", "/repos/o/r/pulls/9/reviews");
         assert_eq!(r[0]["event"], "COMMENT");
         assert!(r[0]["body"].as_str().unwrap().contains("```diff\n--- a/lib.rs"));
+    }
+
+    #[test]
+    fn checkout_remote_branch_and_pull_ref() {
+        let (_t, ws, remote) = fixture();
+        let r = remote.to_str().unwrap();
+        // A pull request head the way GitHub exposes it, and a feature branch.
+        run_git(&ws, &["push", "-q", r, "throng/swarm-1:refs/pull/9/head"]);
+        run_git(&ws, &["push", "-q", r, "throng/swarm-1:refs/heads/feat/x"]);
+        let g = Git::new(&ws, r, "https://github.com", None);
+        g.checkout_remote("refs/pull/9/head", "throng-review-9").unwrap();
+        assert_eq!(run_git(&ws, &["rev-parse", "--abbrev-ref", "HEAD"]), "throng-review-9");
+        assert_eq!(run_git(&ws, &["rev-parse", "HEAD"]), run_git(&ws, &["rev-parse", "throng/swarm-1"]));
+        g.checkout_remote("refs/heads/feat/x", "feat/x").unwrap();
+        assert_eq!(run_git(&ws, &["rev-parse", "--abbrev-ref", "HEAD"]), "feat/x");
+        assert!(g.checkout_remote("refs/heads/missing", "missing").is_err());
+        // The token travels as an extra header for HTTPS remotes only.
+        assert!(Git::new(&ws, "https://github.com/o/r.git", "https://github.com", Some("t")).header.is_some());
+        assert!(Git::new(&ws, r, "https://github.com", Some("t")).header.is_none());
     }
 
     #[tokio::test]
