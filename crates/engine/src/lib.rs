@@ -18,6 +18,7 @@ pub mod mutate;
 pub mod proc;
 pub mod remote_cache;
 pub mod rust;
+pub mod sandbox;
 pub mod slots;
 pub mod tree;
 
@@ -65,6 +66,11 @@ pub struct EngineConfig {
     /// Shared remote cache level (None = local only). `default_in` reads the
     /// environment and user config; projects may add `[cache]` in .throng/config.toml.
     pub remote_cache: Option<remote_cache::RemoteConfig>,
+    /// OS sandbox level for every job. `None`: per project, from
+    /// THRONG_SANDBOX, `.throng/config.toml` or the user config (see `sandbox`).
+    pub sandbox: Option<sandbox::Level>,
+    /// Whose secrets the sandbox hides. `None`: the user's (tests use a fake home).
+    pub sandbox_home: Option<PathBuf>,
 }
 
 impl EngineConfig {
@@ -80,6 +86,8 @@ impl EngineConfig {
             pin_lanes: true,
             persist_cache: true,
             remote_cache: remote_cache::RemoteConfig::resolve(None),
+            sandbox: None,
+            sandbox_home: None,
         }
     }
 }
@@ -147,6 +155,9 @@ pub struct CheckResult {
     pub wait_ms: u64,
     pub state_id: String,
     pub summary: String,
+    /// The OS sandbox the project's jobs run in: `standard (landlock v7, netns loopback only)`.
+    #[serde(default)]
+    pub sandbox: String,
 }
 
 impl CheckResult {
@@ -233,6 +244,8 @@ pub struct Project {
     pub base: Arc<BaseTree>,
     pub kind: ProjectKind,
     pub profiles: Vec<Profile>,
+    /// OS sandbox level of the project's jobs.
+    pub sandbox: sandbox::Level,
     dir: PathBuf,
     model: Mutex<Option<Arc<RustModel>>>,
     ready: tokio::sync::OnceCell<std::result::Result<(), String>>,
@@ -593,12 +606,14 @@ impl Engine {
             Some(p) => p.pool.clone(),
             None => Arc::new(Mutex::new(SlotPool { idle: Vec::new(), ids: BTreeSet::new(), max: self.inner.cfg.slots_per_project.max(1), template: None })),
         };
+        let level = self.inner.cfg.sandbox.unwrap_or_else(|| sandbox::Level::resolve(Some(&base.root)));
         let proj = Arc::new(Project {
             id: id.clone(),
             name: name.to_string(),
             base,
             kind,
             profiles,
+            sandbox: level,
             dir,
             model: Mutex::new(None),
             ready: tokio::sync::OnceCell::new(),
@@ -643,7 +658,9 @@ impl Engine {
     }
 
     fn plan(&self, project: &Project, state: &WorkspaceState, profile: &Profile) -> Vec<(UnitSpec, Hash)> {
-        let salt = [&self.inner.salt[..], profile.name.as_bytes(), profile.program.as_bytes(), profile.args.join("\u{1}").as_bytes()].concat();
+        // The sandbox level is part of the key: a test that writes outside
+        // its slot passes unsandboxed and fails sandboxed.
+        let salt = [&self.inner.salt[..], profile.name.as_bytes(), profile.program.as_bytes(), profile.args.join("\u{1}").as_bytes(), project.sandbox.as_str().as_bytes()].concat();
         if profile.rust_test {
             if let Some(m) = project.model() {
                 let units = m.units_for(state);
@@ -691,7 +708,10 @@ impl Engine {
                     missing.push((u.clone(), *k));
                 } else if self.inner.cache.get(k).is_some() {
                     cached += 1;
-                } else if let Some(r) = match &remote { Some(rc) => rc.get(k).await, None => None } {
+                } else if let Some(r) = match &remote {
+                    Some(rc) => rc.get(k).await,
+                    None => None,
+                } {
                     self.inner.cache.put(*k, r);
                     cached += 1;
                     remote_n += 1;
@@ -703,7 +723,13 @@ impl Engine {
             if missing.is_empty() {
                 let units: Vec<UnitResult> = plan.iter().filter_map(|(_, k)| self.inner.cache.get(k)).map(|r| (*r).clone()).collect();
                 let saved: u64 = units.iter().map(|u| u.duration_ms).sum();
-                let outcome = if attempts == 1 && remote_n > 0 { Outcome::RemoteHit } else if attempts == 1 { Outcome::Hit } else { Outcome::Coalesced };
+                let outcome = if attempts == 1 && remote_n > 0 {
+                    Outcome::RemoteHit
+                } else if attempts == 1 {
+                    Outcome::Hit
+                } else {
+                    Outcome::Coalesced
+                };
                 if outcome == Outcome::RemoteHit {
                     self.inner.counters.builds_saved.fetch_add(1, Ordering::Relaxed);
                 }
@@ -713,7 +739,7 @@ impl Engine {
                     self.inner.counters.units_cached.fetch_add(units.len() as u64, Ordering::Relaxed);
                     self.emit(EngineEvent::CacheHit { agent: agent.to_string(), profile: profile.to_string(), units: units.len(), saved_ms: saved });
                 }
-                return Ok(compose(profile, agent, state, units, plan.len(), 0, outcome, t0));
+                return Ok(compose(profile, agent, state, units, plan.len(), 0, outcome, t0, &self.sandbox_summary(project)));
             }
             // Split missing units into ones already running for someone else and ones we must run.
             let mut waits: Vec<watch::Receiver<Option<JobEnd>>> = Vec::new();
@@ -814,7 +840,7 @@ impl Engine {
                     Outcome::Ran
                 };
                 self.inner.counters.units_cached.fetch_add(cached as u64, Ordering::Relaxed);
-                return Ok(compose(profile, agent, state, units, plan.len(), ran, outcome, t0));
+                return Ok(compose(profile, agent, state, units, plan.len(), ran, outcome, t0, &self.sandbox_summary(project)));
             }
         }
     }
@@ -874,6 +900,49 @@ impl Engine {
                 self.emit(EngineEvent::JobFinished { job: id, ok: false, ms: 0, cpu_ms: 0, units: 0, cancelled: true });
             }
         }
+    }
+
+    /// One line on the OS sandbox `project`'s jobs run in, for check results.
+    pub fn sandbox_summary(&self, project: &Project) -> String {
+        sandbox::summary(project.sandbox, self.inner.cfg.offline)
+    }
+
+    /// The OS sandbox for a job of `project` in `slot`. `offline`: network
+    /// only to loopback. `cargo_home`: the job may write the cargo home
+    /// (it downloads crates).
+    async fn job_sandbox(&self, project: &Project, slot: &Slot, offline: bool, cargo_home: bool) -> Option<Arc<sandbox::Policy>> {
+        let level = project.sandbox;
+        if level == sandbox::Level::Off {
+            return None;
+        }
+        let mut write = vec![slot.target.clone()];
+        if cargo_home {
+            write.extend(sandbox::cargo_home_dir());
+        }
+        let scratch = slot.root.join("scratch");
+        let dirs = sandbox::JobDirs {
+            work: slot.src.clone(),
+            write,
+            scratch: Some(scratch.clone()),
+            read: vec![project.base.root.clone()],
+            home: self.inner.cfg.sandbox_home.clone(),
+            record: Some(self.inner.cfg.data_dir.join(sandbox::LABEL_RECORD)),
+            label_user_secrets: self.inner.cfg.data_dir == default_data_dir(),
+        };
+        tokio::task::spawn_blocking(move || {
+            if cfg!(windows) {
+                // Windows jobs' temp dir: start each job with it empty.
+                let _ = std::fs::remove_dir_all(scratch.join("tmp"));
+            }
+            let p = sandbox::Policy::new(level, &dirs, offline)?;
+            if let Err(e) = p.prepare() {
+                tracing::warn!("sandbox: {e:#}");
+            }
+            Some(Arc::new(p))
+        })
+        .await
+        .ok()
+        .flatten()
     }
 
     /// Run an arbitrary command in a slot synced to the agent's state. Not
@@ -1241,6 +1310,19 @@ impl Engine {
             Payload::Warmup => {
                 self.emit(EngineEvent::JobPhase { job: id, phase: "warm-up build".into() });
                 let env = self.job_env(slot, false, threads);
+                if job.project.sandbox != sandbox::Level::Off {
+                    // Downloads first, into the cargo home and running no
+                    // project code. The build below may still reach the
+                    // network (build scripts that download), but its build
+                    // scripts cannot write the cargo home.
+                    obj.set_sandbox(self.job_sandbox(&job.project, slot, false, true).await);
+                    let fetch = vec!["fetch".to_string()];
+                    let (f, _) = run_capturing_json(obj, "cargo", &fetch, &slot.src, &env, timeout, &cancel).await;
+                    if f.exit_code != 0 {
+                        tracing::info!("warm-up fetch for {} failed (exit {}); building with what is cached", job.project.name, f.exit_code);
+                    }
+                    obj.set_sandbox(self.job_sandbox(&job.project, slot, false, false).await);
+                }
                 let args: Vec<String> = ["test", "--no-run", "--message-format=json-render-diagnostics"].iter().map(|s| s.to_string()).collect();
                 let (cap, lines) = run_capturing_json(obj, "cargo", &args, &slot.src, &env, timeout, &cancel).await;
                 let _ = std::fs::write(job.project.dir.join("warmup.log"), &cap.output);
@@ -1261,7 +1343,9 @@ impl Engine {
             }
             Payload::Command { argv, timeout, network, reply } => {
                 self.emit(EngineEvent::JobPhase { job: id, phase: "command".into() });
-                let env = self.job_env(slot, self.inner.cfg.offline && !*network, threads);
+                let offline = self.inner.cfg.offline && !*network;
+                let env = self.job_env(slot, offline, threads);
+                obj.set_sandbox(self.job_sandbox(&job.project, slot, offline, !offline).await);
                 let (prog, args) = shell_argv(argv);
                 let t = Instant::now();
                 let r = run_in_job(obj, Spawn { program: &prog, args: &args, cwd: &slot.src, env: &env, timeout: *timeout }, &cancel).await;
@@ -1293,6 +1377,7 @@ impl Engine {
                 let profile = job.project.profile(&job.shared.lock().profile).cloned();
                 let Some(profile) = profile else { return (false, 0) };
                 let env = self.job_env(slot, self.inner.cfg.offline, threads);
+                obj.set_sandbox(self.job_sandbox(&job.project, slot, self.inner.cfg.offline, false).await);
                 if profile.rust_test && job.project.model().is_some() {
                     self.execute_rust_test(job, slot, obj, units, &env, &cancel, &agent, id).await
                 } else {
@@ -1438,7 +1523,8 @@ impl Engine {
                                 ran_at_ms: now_ms(),
                                 ran_for: agent.to_string(),
                             },
-                        ).await;
+                        )
+                        .await;
                     }
                 }
                 self.inner.counters.units_run.fetch_add(units.len() as u64, Ordering::Relaxed);
@@ -1670,7 +1756,7 @@ async fn wait_end(rx: &mut watch::Receiver<Option<JobEnd>>) -> JobEnd {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn compose(profile: &str, agent: &str, state: &WorkspaceState, units: Vec<UnitResult>, planned: usize, ran: usize, outcome: Outcome, t0: Instant) -> CheckResult {
+fn compose(profile: &str, agent: &str, state: &WorkspaceState, units: Vec<UnitResult>, planned: usize, ran: usize, outcome: Outcome, t0: Instant, sandbox: &str) -> CheckResult {
     let ok = !units.is_empty() && units.iter().all(|u| u.ok);
     let cached = planned.saturating_sub(ran);
     let mut r = CheckResult {
@@ -1684,6 +1770,7 @@ fn compose(profile: &str, agent: &str, state: &WorkspaceState, units: Vec<UnitRe
         wait_ms: t0.elapsed().as_millis() as u64,
         state_id: hex(&state.id())[..16].to_string(),
         summary: String::new(),
+        sandbox: sandbox.to_string(),
     };
     let c = r.counts();
     let build_failed = r.units.iter().any(|u| u.output.starts_with("[build failed]"));
@@ -1695,7 +1782,7 @@ fn compose(profile: &str, agent: &str, state: &WorkspaceState, units: Vec<UnitRe
         "FAIL"
     };
     let tests = if c.passed + c.failed > 0 { format!(", {} passed, {} failed", c.passed, c.failed) } else { String::new() };
-    r.summary = format!("{verdict} {profile}{tests} ({} unit(s): {} cached, {} ran; {:?}) in {} ms", planned, cached, ran, r.outcome, r.wait_ms);
+    r.summary = format!("{verdict} {profile}{tests} ({} unit(s): {} cached, {} ran; {:?}) in {} ms; sandbox {sandbox}", planned, cached, ran, r.outcome, r.wait_ms);
     r
 }
 

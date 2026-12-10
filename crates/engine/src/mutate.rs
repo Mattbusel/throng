@@ -565,6 +565,7 @@ pub(crate) async fn profile_check(engine: &Engine, project: &Arc<Project>, state
         wait_ms: t0.elapsed().as_millis() as u64,
         state_id: hex(&state.id())[..16].to_string(),
         summary: format!("{} {text}", if ok { "PASS" } else { "FAIL" }),
+        sandbox: engine.sandbox_summary(project),
     })
 }
 
@@ -582,6 +583,7 @@ pub(crate) fn skipped_result(state: &WorkspaceState, agent: &str) -> CheckResult
         wait_ms: 0,
         state_id: hex(&state.id())[..16].to_string(),
         summary: format!("SKIPPED {note}"),
+        sandbox: String::new(),
     }
 }
 

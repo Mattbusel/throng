@@ -94,7 +94,8 @@ pub struct Spawn<'a> {
 #[cfg(windows)]
 async fn run_in_job_once(job: &Arc<JobObject>, spec: Spawn<'_>, cancel: &tokio_util_cancel::Token) -> Result<Captured> {
     let start = Instant::now();
-    let mut child = crate::hidden::spawn_suspended(spec.program, spec.args, spec.cwd, spec.env)?;
+    let sandbox = job.sandbox();
+    let mut child = crate::hidden::spawn_suspended(spec.program, spec.args, spec.cwd, spec.env, sandbox.as_deref())?;
     let output = child.output.take().expect("pipe");
     let child = Arc::new(child);
     job.adopt_raw(child.process as isize, child.pid)?;
@@ -174,6 +175,7 @@ mod imp {
     pub struct JobObject {
         handle: HANDLE,
         state: parking_lot::Mutex<(usize, bool)>,
+        sandbox: parking_lot::Mutex<Option<Arc<crate::sandbox::Policy>>>,
     }
     unsafe impl Send for JobObject {}
     unsafe impl Sync for JobObject {}
@@ -186,7 +188,7 @@ mod imp {
             if handle.is_null() {
                 return Err(anyhow!("CreateJobObjectW failed: {}", std::io::Error::last_os_error()));
             }
-            let j = JobObject { handle, state: parking_lot::Mutex::new((affinity, below_normal)) };
+            let j = JobObject { handle, state: parking_lot::Mutex::new((affinity, below_normal)), sandbox: parking_lot::Mutex::new(None) };
             j.apply()?;
             Ok(j)
         }
@@ -252,6 +254,16 @@ mod imp {
 
         pub fn affinity(&self) -> usize {
             self.state.lock().0
+        }
+
+        /// Run every process this job starts from now on inside `policy`
+        /// (`None`: no OS sandbox).
+        pub fn set_sandbox(&self, policy: Option<Arc<crate::sandbox::Policy>>) {
+            *self.sandbox.lock() = policy;
+        }
+
+        pub fn sandbox(&self) -> Option<Arc<crate::sandbox::Policy>> {
+            self.sandbox.lock().clone()
         }
 
         /// Put a suspended child into the job, then let it run. Because the
@@ -457,7 +469,7 @@ mod desktop_tests {
         let args: Vec<String> = vec!["-NoProfile".into(), "-NonInteractive".into(), "-Command".into(), script.into()];
         let tok = tokio_util_cancel::Token::default();
         let c = run_in_job(&job, Spawn { program: "powershell", args: &args, cwd: &std::env::temp_dir(), env: &[], timeout: Duration::from_secs(60) }, &tok).await.unwrap();
-        assert!(c.output.contains(&format!("DESKTOP={}", crate::hidden::DESKTOP_NAME)), "child reported: {}", c.output);
+        assert!(c.output.contains(&format!("DESKTOP={}", crate::hidden::desktop_name())), "child reported: {}", c.output);
     }
 }
 
