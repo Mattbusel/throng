@@ -221,6 +221,8 @@ struct State {
     turns: Vec<TurnMark>,
     allow_always: HashSet<String>,
     native_off: HashSet<String>,
+    /// Models that made well-formed native tool calls in this session.
+    native_ok: HashSet<String>,
     last_prompt_tokens: u64,
     turn_running: bool,
     title: String,
@@ -453,6 +455,7 @@ impl Session {
                 turns: vec![],
                 allow_always: HashSet::new(),
                 native_off: HashSet::new(),
+                native_ok: HashSet::new(),
                 last_prompt_tokens: 0,
                 turn_running: false,
                 title,
@@ -1133,6 +1136,9 @@ impl Session {
                 }
             };
             self.record_cost("lead", &lead, &resp);
+            if native && !resp.tool_calls.is_empty() {
+                self.inner.st.lock().native_ok.insert(lead.label());
+            }
             let mut calls = if resp.tool_calls.is_empty() { parse_text_calls(&resp.text, steps * 10) } else { resp.tool_calls.clone() };
             calls.truncate(if native { 16 } else { 4 });
             let shown = if native { resp.text.trim().to_string() } else { visible_text(&resp.text) };
@@ -1529,7 +1535,9 @@ impl Session {
         spec.max_steps = self.inner.cfg.session.worker_steps.unwrap_or(30);
         spec.guard = GuardPolicy { allow_network: self.inner.cfg.session.allow_network.unwrap_or(false), ..GuardPolicy::default() };
         spec.num_ctx = self.num_ctx_for(&worker);
-        spec.native_tools = self.inner.cfg.provider(&worker.provider).native_tools;
+        // Workers use native tool calls when the config says so, or when this
+        // session has already seen the model make them (local models included).
+        spec.native_tools = self.inner.cfg.provider(&worker.provider).native_tools.or_else(|| self.inner.st.lock().native_ok.contains(&worker.label()).then_some(true));
         if pattern == Pattern::Target {
             spec.max_rounds = 3;
         }

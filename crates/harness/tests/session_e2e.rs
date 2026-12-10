@@ -334,3 +334,52 @@ async fn crlf_files_keep_their_line_endings() {
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     assert!(ev.lock().iter().any(|x| matches!(x, SessionEvent::Diff { added: 1, removed: 1, .. })), "only the edited line changes");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn interrupt_stops_the_turn_and_keeps_pairs() {
+    let e = env();
+    let m = Scripted::register("mock-esc");
+    m.delay_ms.store(300, std::sync::atomic::Ordering::Relaxed);
+    m.script(LEAD, (0..20).map(|_| call("read_file", json!({"path": "notes.md"}))).collect());
+    let s = Session::open(opts(&e, "mock-esc", Mode::Ask, ""), e.engine.clone(), e.sched.clone()).await.unwrap();
+    let s2 = s.clone();
+    let h = tokio::spawn(async move { s2.send("read forever").await });
+    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+    assert!(s.is_running());
+    s.interrupt();
+    let out = tokio::time::timeout(std::time::Duration::from_secs(5), h).await.expect("stops promptly").unwrap().unwrap();
+    assert_eq!(out.stopped.as_deref(), Some("interrupted"));
+    assert!(out.steps < 5, "{out:?}");
+    assert!(!s.is_running());
+    // The next turn starts cleanly and every tool result still has its call.
+    m.delay_ms.store(0, std::sync::atomic::Ordering::Relaxed);
+    let msgs = s.messages();
+    for (i, mm) in msgs.iter().enumerate() {
+        if mm.role == throng_harness::llm::Role::Tool {
+            let id = mm.tool_call_id.clone().unwrap();
+            assert!(msgs[..i].iter().any(|p| p.tool_calls.iter().any(|c| c.id == id)), "orphan tool result {id}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ask_user_waits_for_the_answer() {
+    let e = env();
+    let m = Scripted::register("mock-ask");
+    m.script(LEAD, vec![call("ask_user", json!({"question": "Which value?", "options": ["fixed", "broken"]})), reply("Going with your answer.")]);
+    let mut o = opts(&e, "mock-ask", Mode::Ask, "");
+    o.interactive = true;
+    let s = Session::open(o, e.engine.clone(), e.sched.clone()).await.unwrap();
+    let mut rx = s.subscribe();
+    let s2 = s.clone();
+    tokio::spawn(async move {
+        while let Ok(ev) = rx.recv().await {
+            if let SessionEvent::Question { id, options, .. } = ev {
+                s2.answer(&id, &options[0]);
+            }
+        }
+    });
+    s.send("pick one").await.unwrap();
+    let reqs = m.requests.lock();
+    assert!(reqs[1].messages.iter().any(|x| x.content.contains("The user answered: fixed")));
+}

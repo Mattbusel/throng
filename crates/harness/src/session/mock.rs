@@ -18,6 +18,8 @@ pub struct Scripted {
     seq: std::sync::atomic::AtomicU64,
     /// Prompt tokens reported per call (to exercise compaction and cost).
     pub prompt_tokens: std::sync::atomic::AtomicU64,
+    /// Delay before each reply, in ms (to exercise interrupts).
+    pub delay_ms: std::sync::atomic::AtomicU64,
 }
 
 /// A reply with text only (ends the lead's turn).
@@ -49,6 +51,7 @@ impl Scripted {
             requests: Mutex::new(Vec::new()),
             seq: Default::default(),
             prompt_tokens: Default::default(),
+            delay_ms: Default::default(),
         });
         crate::llm::register_provider(kind, s.clone());
         s
@@ -77,6 +80,10 @@ impl Provider for Scripted {
     }
     async fn chat(&self, req: &ChatRequest, on_delta: Delta<'_>) -> Result<ChatResponse, ProviderError> {
         self.requests.lock().push(req.clone());
+        let d = self.delay_ms.load(std::sync::atomic::Ordering::Relaxed);
+        if d > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(d)).await;
+        }
         let system = req.messages.first().map(|m| m.content.clone()).unwrap_or_default();
         let next = {
             let mut sc = self.scripts.lock();

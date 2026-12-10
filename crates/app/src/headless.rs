@@ -80,7 +80,7 @@ pub async fn run(data_dir: Option<PathBuf>, a: PrintArgs) -> anyhow::Result<i32>
             } else {
                 // Progress on stderr, so stdout carries only the answer.
                 let line = match &e {
-                    SessionEvent::Tool { phase, label, ok, .. } if phase == "end" => Some(format!("{} {label}", if *ok == Some(true) { "ok " } else { "err" })),
+                    SessionEvent::Tool { phase, name, label, ok, .. } if phase == "end" => Some(format!("{} {label}", if *ok == Some(true) { "ok  " } else if name == "check" { "fail" } else { "err " })),
                     SessionEvent::Check { check, source } if source == "final" => Some(format!("check {}: {}", if check.ok { "pass" } else { "FAIL" }, check.summary)),
                     SessionEvent::Swarm { event: throng_harness::events::SwarmEvent::SwarmDone { status, .. }, swarm } => Some(format!("swarm {swarm}: {status}")),
                     SessionEvent::Applied { files } => Some(format!("applied {}", files.join(", "))),
