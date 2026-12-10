@@ -14,8 +14,9 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+/// The built web UI; build.rs picks the folder (see there).
 #[derive(RustEmbed)]
-#[folder = "../../ui/dist"]
+#[folder = "$THRONG_UI_DIR"]
 struct Assets;
 
 #[derive(Clone)]

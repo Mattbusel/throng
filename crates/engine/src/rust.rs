@@ -48,6 +48,12 @@ pub struct RustModel {
     /// String literals found in include_str!/include_bytes!/include! calls.
     pub include_literals: BTreeSet<String>,
     pub has_lib: bool,
+    /// Workspace with several local packages (ids carry the package name).
+    #[serde(default)]
+    pub multi: bool,
+    /// Package owning the root `tests/` directory.
+    #[serde(default)]
+    pub root_pkg: String,
 }
 
 /// One compiler-artifact line from `cargo --message-format=json`.
@@ -92,20 +98,58 @@ pub fn is_local(a: &Artifact) -> bool {
     a.package_id.starts_with("path+file") || a.package_id.contains("(path+file")
 }
 
-/// Unit id for a test-profile artifact.
-pub fn unit_id_for(a: &Artifact) -> Option<(String, UnitKind, String)> {
+/// Package name from a cargo `package_id` (any of the three formats).
+pub fn package_name(package_id: &str) -> String {
+    if let Some((url, frag)) = package_id.split_once('#') {
+        if let Some((name, _)) = frag.split_once('@') {
+            return name.to_string();
+        }
+        if !frag.is_empty() && !frag.starts_with(|c: char| c.is_ascii_digit()) {
+            return frag.to_string();
+        }
+        let url = url.trim_end_matches('/');
+        return url.rsplit('/').next().unwrap_or(url).to_string();
+    }
+    package_id.split_whitespace().next().unwrap_or(package_id).to_string()
+}
+
+/// True when the artifacts span more than one local package.
+pub fn is_multi_package(arts: &[Artifact]) -> bool {
+    arts.iter().filter(|a| is_local(a)).map(|a| package_name(&a.package_id)).collect::<BTreeSet<_>>().len() > 1
+}
+
+/// Unit id for a given package/kind/target. Single-package ids stay short.
+pub fn make_unit_id(kind: &UnitKind, pkg: &str, target: &str, multi: bool) -> String {
+    let prefix = match kind {
+        UnitKind::Lib => "lib",
+        UnitKind::Bin => "bin",
+        UnitKind::Test => "test",
+        UnitKind::Doc => return "doc".into(),
+    };
+    match (kind, multi) {
+        (UnitKind::Lib, false) => "lib".into(),
+        (UnitKind::Lib, true) => format!("lib:{pkg}"),
+        (_, false) => format!("{prefix}:{target}"),
+        (_, true) => format!("{prefix}:{pkg}:{target}"),
+    }
+}
+
+/// Unit id for a test-profile artifact. `multi` = workspace with several local packages.
+pub fn unit_id_for(a: &Artifact, multi: bool) -> Option<(String, UnitKind, String)> {
     let t = a.target.as_ref()?;
     let test = a.profile.as_ref().map(|p| p.test).unwrap_or(false);
     if !test || a.executable.is_none() {
         return None;
     }
     let k = t.kind.first().map(|s| s.as_str()).unwrap_or("");
-    match k {
-        "lib" | "rlib" | "dylib" | "cdylib" | "staticlib" | "proc-macro" => Some(("lib".into(), UnitKind::Lib, t.name.clone())),
-        "bin" => Some((format!("bin:{}", t.name), UnitKind::Bin, t.name.clone())),
-        "test" => Some((format!("test:{}", t.name), UnitKind::Test, t.name.clone())),
-        _ => None,
-    }
+    let kind = match k {
+        "lib" | "rlib" | "dylib" | "cdylib" | "staticlib" | "proc-macro" => UnitKind::Lib,
+        "bin" => UnitKind::Bin,
+        "test" => UnitKind::Test,
+        _ => return None,
+    };
+    let id = make_unit_id(&kind, &package_name(&a.package_id), &t.name, multi);
+    Some((id, kind, t.name.clone()))
 }
 
 /// Parse a makefile-style dep-info file into paths relative to `root`.
@@ -201,6 +245,8 @@ impl RustModel {
     /// Build the model from the artifacts of a `cargo test --no-run` in `slot_root`.
     pub fn from_build(arts: &[Artifact], slot_root: &Path, state: &WorkspaceState) -> RustModel {
         let mut m = RustModel::default();
+        let multi = is_multi_package(arts);
+        m.multi = multi;
         for f in state.files() {
             let p = f.0;
             let file = p.rsplit('/').next().unwrap_or(&p);
@@ -250,7 +296,15 @@ impl RustModel {
                 }
                 continue;
             }
-            if let Some((id, kind, name)) = unit_id_for(a) {
+            if t.src_path.is_empty() || {
+                let r = rel_of(&t.src_path, slot_root);
+                r.starts_with("src/") || r.starts_with("tests/")
+            } {
+                if m.root_pkg.is_empty() {
+                    m.root_pkg = package_name(&a.package_id);
+                }
+            }
+            if let Some((id, kind, name)) = unit_id_for(a, multi) {
                 let exe = a.executable.clone().unwrap_or_default();
                 let deps = std::fs::read_to_string(dep_info_path(&exe))
                     .map(|t| parse_dep_info(&t, slot_root))
@@ -298,9 +352,9 @@ impl RustModel {
             .collect();
         for p in state.changed() {
             if let Some(name) = p.strip_prefix("tests/").and_then(|r| r.strip_suffix(".rs")) {
-                if !name.contains('/') && state.exists(&p) && !units.iter().any(|u| u.kind == UnitKind::Test && u.name == name) {
+                if !name.contains('/') && state.exists(&p) && !units.iter().any(|u| u.kind == UnitKind::Test && (u.name == name && u.src == p)) {
                     units.push(UnitSpec {
-                        id: format!("test:{name}"),
+                        id: make_unit_id(&UnitKind::Test, &self.root_pkg, name, self.multi),
                         kind: UnitKind::Test,
                         name: name.to_string(),
                         src: p.clone(),

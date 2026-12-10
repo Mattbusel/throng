@@ -783,5 +783,8 @@ pub fn process_memory() -> Value {
 
 #[cfg(not(windows))]
 pub fn process_memory() -> Value {
-    Value::Null
+    match throng_engine::cpu::process_memory() {
+        Some((resident, private)) => json!({"working_set": resident, "private": private}),
+        None => Value::Null,
+    }
 }

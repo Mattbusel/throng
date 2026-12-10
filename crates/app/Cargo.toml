@@ -4,18 +4,26 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "throng: a Rust agent harness for swarm scale, with a multi-core verification engine."
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords = ["ai", "agent", "llm", "coding-agent", "cli"]
+categories = ["command-line-utilities", "development-tools"]
 default-run = "throng"
+# ui-dist/ is a copy of the built web UI (ui/dist) that a published package
+# carries; scripts/package-ui.sh puts it there before `cargo package`.
+include = ["src/**", "build.rs", "tauri.conf.json", "capabilities/**", "gen/schemas/**", "icons/**", "ui-dist/**", "Cargo.toml"]
 
 [[bin]]
 name = "throng"
 path = "src/main.rs"
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "2", features = [], optional = true }
 
 [dependencies]
-throng-engine = { path = "../engine" }
-throng-harness = { path = "../harness" }
+throng-engine = { path = "../engine", version = "0.1.0" }
+throng-harness = { path = "../harness", version = "0.1.0" }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -25,10 +33,10 @@ tracing.workspace = true
 futures.workspace = true
 async-trait = "0.1"
 clap = { version = "4", features = ["derive"] }
-tauri = { version = "2", features = [] }
-tauri-plugin-dialog = "2"
+tauri = { version = "2", features = [], optional = true }
+tauri-plugin-dialog = { version = "2", optional = true }
 axum = { version = "0.8", features = ["ws"] }
-rust-embed = "8"
+rust-embed = { version = "8", features = ["interpolate-folder-path"] }
 mime_guess = "2"
 tempfile.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
@@ -39,5 +47,10 @@ crossterm = "0.28"
 windows-sys = { version = "0.59", features = ["Win32_System_Console", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_Foundation"] }
 
 [features]
-default = ["custom-protocol"]
-custom-protocol = ["tauri/custom-protocol"]
+default = ["desktop"]
+# The Tauri desktop app (WebView2 on Windows, WKWebView on macOS, WebKitGTK on
+# Linux). Without it (`--no-default-features`) throng is a lean CLI with no
+# webview dependencies: run, check, grade, forge, serve (with the web UI),
+# mcp and the terminal session all work.
+desktop = ["dep:tauri", "dep:tauri-plugin-dialog", "dep:tauri-build", "custom-protocol"]
+custom-protocol = ["tauri?/custom-protocol"]

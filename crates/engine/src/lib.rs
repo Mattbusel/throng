@@ -76,11 +76,24 @@ impl EngineConfig {
     }
 }
 
+/// THRONG_HOME, else the per-user data folder: %LOCALAPPDATA%\throng on
+/// Windows, ~/Library/Application Support/throng on macOS,
+/// $XDG_DATA_HOME/throng or ~/.local/share/throng elsewhere. Never a shared
+/// temp folder when the user has a home: other users could plant cache
+/// entries there.
 pub fn default_data_dir() -> PathBuf {
-    std::env::var_os("THRONG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("throng")))
-        .unwrap_or_else(|| std::env::temp_dir().join("throng"))
+    let nonempty = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if let Some(p) = nonempty("THRONG_HOME") {
+        return p;
+    }
+    let per_user = if cfg!(windows) {
+        nonempty("LOCALAPPDATA")
+    } else if cfg!(target_os = "macos") {
+        nonempty("HOME").map(|h| h.join("Library").join("Application Support"))
+    } else {
+        nonempty("XDG_DATA_HOME").or_else(|| nonempty("HOME").map(|h| h.join(".local").join("share")))
+    };
+    per_user.map(|p| p.join("throng")).unwrap_or_else(|| std::env::temp_dir().join("throng"))
 }
 
 /// Everything the UI needs to animate the engine, emitted as it happens.
@@ -1341,8 +1354,10 @@ impl Engine {
                 self.inner.counters.units_run.fetch_add(units.len() as u64, Ordering::Relaxed);
                 return (false, units.len());
             }
-            for a in rust::parse_artifacts(&lines) {
-                if let (Some((uid, _, _)), Some(exe)) = (rust::unit_id_for(&a), a.executable.clone()) {
+            let all_arts = rust::parse_artifacts(&lines);
+            let multi = rust::is_multi_package(&all_arts);
+            for a in all_arts {
+                if let (Some((uid, _, _)), Some(exe)) = (rust::unit_id_for(&a, multi), a.executable.clone()) {
                     exes.insert(uid, exe);
                 }
             }

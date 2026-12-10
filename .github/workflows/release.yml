@@ -1,0 +1,169 @@
+name: Release
+
+# A tag `v*` builds every target and publishes a GitHub Release with the
+# archives, their sha256 files, SHA256SUMS and the notes from CHANGELOG.md.
+# Run it by hand (workflow_dispatch) for a dry run: same builds, archives kept
+# as workflow artifacts, no release.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  ui:
+    name: web UI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - run: npm ci
+        working-directory: ui
+      - run: npm run build
+        working-directory: ui
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ui-dist
+          path: ui/dist
+          if-no-files-found: error
+
+  build:
+    name: ${{ matrix.asset }}
+    needs: ui
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux: static musl CLI builds (no desktop app, no glibc version floor).
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest, asset: throng-x86_64-unknown-linux-musl, desktop: false, run: true }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm, asset: throng-aarch64-unknown-linux-musl, desktop: false, run: true }
+          # Linux desktop app (needs libwebkit2gtk-4.1 at run time). 22.04 keeps the glibc floor at 2.35.
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04, asset: throng-desktop-x86_64-unknown-linux-gnu, desktop: true, run: true }
+          - { target: aarch64-apple-darwin, os: macos-latest, asset: throng-aarch64-apple-darwin, desktop: true, run: true }
+          - { target: x86_64-apple-darwin, os: macos-latest, asset: throng-x86_64-apple-darwin, desktop: true, run: false }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest, asset: throng-x86_64-pc-windows-msvc, desktop: true, run: true }
+          - { target: aarch64-pc-windows-msvc, os: windows-latest, asset: throng-aarch64-pc-windows-msvc, desktop: true, run: false }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with:
+          name: ui-dist
+          path: ui/dist
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+      - name: musl toolchain
+        if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+      - name: webkit2gtk and friends
+        if: startsWith(matrix.os, 'ubuntu') && matrix.desktop
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libsoup-3.0-dev
+      - name: build
+        shell: bash
+        env:
+          # musl-gcc wraps the native gcc, which is the right compiler for C deps on both Linux runners.
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          CC_aarch64_unknown_linux_musl: musl-gcc
+        run: |
+          flags=(--release --locked --target "${{ matrix.target }}" -p throng --bin throng)
+          if [ "${{ matrix.desktop }}" != "true" ]; then flags+=(--no-default-features); fi
+          cargo build "${flags[@]}"
+      - name: package
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="${{ matrix.asset }}"
+          bin=throng
+          case "${{ matrix.target }}" in *windows*) bin=throng.exe ;; esac
+          mkdir -p "dist/$dir"
+          cp "target/${{ matrix.target }}/release/$bin" LICENSE README.md CHANGELOG.md "dist/$dir/"
+          if [ "${{ matrix.run }}" = "true" ]; then "dist/$dir/$bin" --version; fi
+          cd dist
+          case "${{ matrix.target }}" in
+            *windows*) archive="$dir.zip"; 7z a -tzip -bd "$archive" "$dir" >/dev/null ;;
+            *) archive="$dir.tar.gz"; tar -czf "$archive" "$dir" ;;
+          esac
+          if command -v sha256sum >/dev/null; then sha256sum "$archive" > "$archive.sha256"; else shasum -a 256 "$archive" > "$archive.sha256"; fi
+          cat "$archive.sha256"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.asset }}
+          path: |
+            dist/${{ matrix.asset }}.tar.gz
+            dist/${{ matrix.asset }}.zip
+            dist/${{ matrix.asset }}.*.sha256
+          if-no-files-found: error
+
+  crate:
+    name: crates.io package check
+    needs: ui
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with:
+          name: ui-dist
+          path: ui/dist
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: package
+      # Packages all three crates and builds each from its .crate file alone
+      # (the throng crate carries the UI in ui-dist/). Nothing is published.
+      - run: sh scripts/package-ui.sh
+      - run: cargo package --workspace --locked --allow-dirty --no-default-features
+
+  release:
+    name: GitHub Release
+    needs: [build, crate]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: throng-*
+          path: dist
+          merge-multiple: true
+      - name: checksums and notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          cat *.sha256 | sort -k2 > SHA256SUMS
+          cat SHA256SUMS
+          version="${GITHUB_REF_NAME#v}"
+          # The CHANGELOG.md section for this version: from "## <version>" or
+          # "## [<version>]" up to the next "## " heading.
+          awk -v v="$version" '
+            /^## / { if (found) exit; h=$0; gsub(/[][]/, "", h); split(h, w, " "); if (w[2] == v) { found=1; next } }
+            found { print }
+          ' ../CHANGELOG.md > ../notes.md
+          if [ ! -s ../notes.md ]; then echo "See CHANGELOG.md." > ../notes.md; fi
+          cat ../notes.md
+      - name: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pre=""
+          case "$GITHUB_REF_NAME" in *-*) pre="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* --title "throng $GITHUB_REF_NAME" --notes-file notes.md --verify-tag $pre
