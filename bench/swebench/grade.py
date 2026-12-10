@@ -23,7 +23,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import DATASET, RESULTS, WORK, _git, load_index, make_patch, task_ids, tdir  # noqa: E402
 
 MODEL = {"A": "claude-code-alone", "B": "throng-fanout", "gold": "gold", "B-unverified": "throng-unverified",
-         "A2": "claude-code-alone-proof", "B2": "throng-fanout-proof", "B2-unverified": "throng-proof-unverified"}
+         "A2": "claude-code-alone-proof", "B2": "throng-fanout-proof", "B2-unverified": "throng-proof-unverified",
+         "C": "throng-solve", "C-unverified": "throng-solve-unverified"}
 
 
 def throng_patch_to_git(iid: str, text: str) -> str:

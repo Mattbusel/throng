@@ -7,6 +7,8 @@ Arm A: Claude Code alone. `claude -p` in a fresh copy of the repo, tools Read/Wr
        one shell command, `swebench-test`.
 Arms A2 and B2: the same, with the test command in proof mode (devtest.py --proof): PASS also needs a
        test that fails without the change and passes with it.
+Arm C: throng solve (v0.3.0): `throng run --pattern solve` (2 reproduction agents, then 4 patch
+       agents, then a selection matrix run through the engine), same check and Claude Code flags as B.
 Arm B: throng fan-out. `throng run --provider claude-code --pattern fanout --agents 3 --apply`: three
        `claude -p` workers in private copies, same tools except the shell command is `throng grade`,
        which runs the same swebench-test script through throng's engine (throng.toml check). The first
@@ -190,7 +192,8 @@ def run_b(iid: str, out: Path, a) -> dict:
     env["THRONG_TOOLS_HOME"] = str(WORK / "tools")
     env["PATH"] = str(THRONG.parent) + os.pathsep + env["PATH"]
     cmd = [str(THRONG), "run", "--repo", str(work), "--goal", prompt, "--provider", "claude-code", "--model", a.model,
-           "--pattern", "fanout", "--agents", str(a.agents), "--apply", "--minutes", str(a.minutes)]
+           *(["--pattern", "solve"] if arm == "C" else ["--pattern", "fanout", "--agents", str(a.agents)]),
+           "--apply", "--minutes", str(a.minutes)]
     t0 = time.time()
     timed_out = False
     with open(out / "throng.log", "wb") as f:
@@ -249,7 +252,7 @@ def run_b(iid: str, out: Path, a) -> dict:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--arm", required=True, choices=["A", "B", "A2", "B2"])
+    ap.add_argument("--arm", required=True, choices=["A", "B", "A2", "B2", "C"])
     ap.add_argument("--run", required=True)
     ap.add_argument("--model", default="sonnet")
     ap.add_argument("--max-turns", type=int, default=50)
@@ -267,7 +270,7 @@ def main() -> int:
     wait_for_ram(a.min_ram_gb, log)
     log("start")
     rec = run_a(a.instance, out, a) if a.arm in ("A", "A2") else run_b(a.instance, out, a)
-    rec.update(settings={"model": a.model, "max_turns": a.max_turns, "minutes": a.minutes, "agents": a.agents if a.arm in ("B", "B2") else 1,
+    rec.update(settings={"model": a.model, "max_turns": a.max_turns, "minutes": a.minutes, "agents": a.agents if a.arm in ("B", "B2") else (6 if a.arm == "C" else 1),
                          "proof_gate": a.arm in ("A2", "B2")})
     (out / "record.json").write_text(json.dumps(rec, indent=1), encoding="utf-8")
     log(f"done in {rec['wall_s']:.0f}s, claimed_done={rec['claimed_done']}, files={len(rec['patch_files'])}, tokens={rec['tokens_total']}, cost_eq=${rec['cost_equiv_usd']}")
