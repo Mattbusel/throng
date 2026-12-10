@@ -1,0 +1,757 @@
+//! The agent loop. Each agent is one lightweight Tokio task: think (model
+//! call through the global scheduler), act (tools), repeat, then get
+//! verified by the engine. Nothing here blocks a thread.
+
+use crate::events::{AgentState, CheckBrief, SwarmEvent};
+use crate::llm::sched::{BudgetState, LlmError, LlmScheduler};
+use crate::llm::{ChatRequest, Message, ToolCall};
+use crate::tools::{self, Emit, ToolCtx};
+use regex::Regex;
+use serde_json::Value;
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
+use throng_engine::proc::tokio_util_cancel::Token;
+use crate::swarm::{changed_between, measurable_gain};
+use throng_engine::tree::WorkspaceState;
+use throng_engine::{CheckResult, Engine, Priority, Project};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Role {
+    Worker,
+    Planner,
+    Reflector,
+    Reviewer,
+}
+
+impl Role {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Role::Worker => "worker",
+            Role::Planner => "planner",
+            Role::Reviewer => "reviewer",
+            Role::Reflector => "reflector",
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct AgentSpec {
+    pub id: String,
+    pub idx: usize,
+    pub role: Role,
+    pub goal: String,
+    pub task: String,
+    pub start: WorkspaceState,
+    pub scope: Vec<String>,
+    pub temperature: Option<f32>,
+    pub seed: Option<u64>,
+    pub max_steps: usize,
+    pub verify: bool,
+    pub context: String,
+    /// The task is only done if the agent changed something (improvement
+    /// work: "the tests still pass" is trivially true for doing nothing).
+    pub require_change: bool,
+    /// Target mode: the grade at the start of the round. The agent's work is
+    /// verified only if more tests pass and no passing test breaks.
+    pub target: Option<Arc<Grade>>,
+    /// Path prefixes the agent may write (empty: anywhere the guard allows).
+    pub writable: Vec<String>,
+}
+
+/// A test-suite score: how many tests pass and which fail.
+#[derive(Clone, Debug, Default)]
+pub struct Grade {
+    pub passed: u64,
+    pub failing: std::collections::BTreeSet<String>,
+    /// False when the suite did not build or run at all.
+    pub ran: bool,
+}
+
+impl Grade {
+    pub fn of(r: &CheckResult) -> Grade {
+        let c = r.counts();
+        let failing: std::collections::BTreeSet<String> = r.units.iter().flat_map(|u| u.failing.iter().cloned()).collect();
+        let ran = r.units.iter().any(|u| u.counts.is_some());
+        Grade { passed: c.passed as u64, failing, ran }
+    }
+
+    /// Is `after` progress over `self`: more tests pass, and none that passed now fails?
+    pub fn improved_by(&self, after: &Grade) -> (bool, String) {
+        let broke: Vec<&String> = after.failing.iter().filter(|t| !self.failing.contains(*t)).collect();
+        let ok = after.ran && after.passed > self.passed && broke.is_empty();
+        let mut d = format!("tests passing {} -> {}", self.passed, after.passed);
+        if !after.ran {
+            d.push_str(", the test suite did not build or run");
+        }
+        if !broke.is_empty() {
+            d.push_str(&format!(", newly failing: {}", broke.iter().take(8).map(|s| s.as_str()).collect::<Vec<_>>().join(", ")));
+        }
+        (ok, d)
+    }
+}
+
+#[derive(Clone)]
+pub struct Runtime {
+    pub sched: Arc<LlmScheduler>,
+    pub lane: String,
+    pub model: String,
+    pub native_tools: bool,
+    pub num_ctx: Option<u32>,
+    pub max_tokens: u32,
+    pub budget: Arc<BudgetState>,
+    pub engine: Engine,
+    pub project: Arc<Project>,
+    pub guard: Arc<crate::guard::Guard>,
+    pub bus: Arc<crate::bus::Bus>,
+    pub emit: Emit,
+    pub cancel: Token,
+    pub speculate: bool,
+    pub stream_tokens: bool,
+    pub requests: Option<Arc<crate::requests::ToolRequests>>,
+}
+
+#[derive(Clone)]
+pub struct AgentResult {
+    pub id: String,
+    pub role: Role,
+    pub state: AgentState,
+    pub summary: String,
+    pub final_state: WorkspaceState,
+    pub check: Option<CheckResult>,
+    pub steps: usize,
+    pub tokens: u64,
+    pub files_changed: usize,
+    pub added: usize,
+    pub removed: usize,
+    pub error: Option<String>,
+    pub wall_ms: u64,
+    pub transcript: Vec<Message>,
+    /// What the agent said it learned (finish.lessons).
+    pub lessons: Vec<String>,
+}
+
+const TEXT_PROTOCOL: &str = r#"To use a tool, write a block exactly like this (JSON arguments, one block per call):
+<tool name="read_file">{"path": "src/lib.rs"}</tool>
+You may use up to 4 tool blocks in one reply. After each reply you will receive the results.
+Tools:
+"#;
+
+fn system_prompt(spec: &AgentSpec, rt: &Runtime) -> String {
+    let role = match spec.role {
+        Role::Worker => "You are a focused software engineer agent. Complete your task with small, correct edits.",
+        Role::Planner => "You are the planner. Read enough of the repository to split the goal into independent work items that different agents can do in parallel without editing the same files. Do not edit files. Call finish with `summary` set to a JSON array of work items, each a short self-contained instruction naming the file(s) it touches.",
+        Role::Reflector => "You are the reflector. You read what the agents of the last round tried, what the verification engine said, and the code, and you write down durable lessons that will make the next round's agents succeed more often: where things live, conventions the code follows, traps that made agents fail and how to avoid them. Do not edit files. Each lesson must be a specific, checkable fact about this repository, not general advice. Call finish with `summary` set to a JSON array of lesson strings.",
+        Role::Reviewer => "You are the reviewer. The workers' changes are already applied to your workspace. Run `check`, read the diffs of changed files, fix any problems with small edits, and make sure the check passes before you finish.",
+    };
+    let mut s = format!(
+        "{role}\nYou are agent {} in a throng swarm. You work in your own isolated copy of the repository; other agents cannot see your edits until the swarm merges verified work.\n\nRules:\n- Explore with list_files, search and read_file before editing. Keep edits minimal and on task.\n- `check` runs the project's real build and tests through the verification engine (results are cached by content, so repeating it is cheap). Never claim tests pass unless `check` said PASS.\n- Commands run offline. git push, the GitHub CLI, network tools and secret files are blocked by the guard; do not try to work around it.\n- If an open-source tool you know of would make the task much easier and it is not installed, call request_tool once with its name, why, and install command; the user decides. Do not wait for it.\n- When you are done, call finish with a short summary of what you changed and why.\n",
+        spec.id
+    );
+    if !rt.native_tools {
+        s.push_str("\n");
+        s.push_str(TEXT_PROTOCOL);
+        for t in tools::specs() {
+            let props = t.parameters["properties"].as_object().map(|o| o.keys().cloned().collect::<Vec<_>>().join(", ")).unwrap_or_default();
+            s.push_str(&format!("- {}({}): {}\n", t.name, props, t.description));
+        }
+    }
+    s.push_str(&format!("\nRepository: {} ({:?} project). Check profiles: {}.\n", rt.project.name, rt.project.kind, rt.project.profiles.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ")));
+    if !spec.context.is_empty() {
+        s.push_str(&format!("\n{}\n", spec.context));
+    }
+    s
+}
+
+fn tool_block_re() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r#"(?s)<tool\s+name\s*=\s*["']?([A-Za-z_]+)["']?\s*>(.*?)</tool>"#).unwrap())
+}
+
+fn hermes_re() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r#"(?s)<tool_call>\s*(\{.*?\})\s*</tool_call>|```(?:json)?\s*(\{.*?\})\s*```"#).unwrap())
+}
+
+/// Escape raw control characters that small models leave inside JSON strings.
+pub fn repair_json(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 16);
+    let mut in_str = false;
+    let mut esc = false;
+    for c in s.chars() {
+        if in_str {
+            if esc {
+                esc = false;
+                out.push(c);
+                continue;
+            }
+            match c {
+                '\\' => {
+                    esc = true;
+                    out.push(c);
+                }
+                '"' => {
+                    in_str = false;
+                    out.push(c);
+                }
+                '\n' => out.push_str("\\n"),
+                '\r' => {}
+                '\t' => out.push_str("\\t"),
+                c => out.push(c),
+            }
+        } else {
+            if c == '"' {
+                in_str = true;
+            }
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn parse_json_lenient(s: &str) -> Option<Value> {
+    let s = s.trim();
+    serde_json::from_str(s).ok().or_else(|| serde_json::from_str(&repair_json(s)).ok()).or_else(|| salvage_args(s))
+}
+
+/// Tool argument names the harness knows. Used to recover arguments from
+/// JSON a model broke, most often with an unescaped quote inside a string
+/// (`"new": "format!(\"a {}", x)"`): a value is taken to run up to where the
+/// next known key starts, not up to the first bare quote.
+const ARG_KEYS: &[&str] = &["path", "old", "new", "content", "pattern", "glob", "command", "summary", "text", "to", "profile", "query", "lessons", "start", "end", "limit"];
+
+fn salvage_args(s: &str) -> Option<Value> {
+    static KEY: OnceLock<Regex> = OnceLock::new();
+    let re = KEY.get_or_init(|| Regex::new(&format!(r#""({})"\s*:\s*"#, ARG_KEYS.join("|"))).unwrap());
+    let hits: Vec<(usize, usize, String)> = re.captures_iter(s).map(|c| {
+        let m = c.get(0).unwrap();
+        (m.start(), m.end(), c[1].to_string())
+    }).collect();
+    if hits.is_empty() {
+        return None;
+    }
+    let mut obj = serde_json::Map::new();
+    for (i, (_, vstart, key)) in hits.iter().enumerate() {
+        // The value ends just before the separator that precedes the next key,
+        // or before the object's closing brace.
+        let limit = hits.get(i + 1).map(|h| h.0).unwrap_or_else(|| s.rfind('}').unwrap_or(s.len()));
+        if limit <= *vstart {
+            continue;
+        }
+        let mut raw = s[*vstart..limit].trim_end();
+        raw = raw.strip_suffix(',').unwrap_or(raw).trim_end();
+        if let Some(inner) = raw.strip_prefix('"') {
+            let inner = inner.strip_suffix('"').unwrap_or(inner);
+            // Escape bare quotes, keep existing escapes, then decode as JSON.
+            let mut fixed = String::with_capacity(inner.len() + 8);
+            let mut esc = false;
+            for ch in inner.chars() {
+                if esc {
+                    fixed.push(ch);
+                    esc = false;
+                } else if ch == '\\' {
+                    fixed.push(ch);
+                    esc = true;
+                } else if ch == '"' {
+                    fixed.push_str("\\\"");
+                } else {
+                    fixed.push(ch);
+                }
+            }
+            let decoded = serde_json::from_str::<String>(&repair_json(&format!("\"{fixed}\""))).ok()?;
+            obj.insert(key.clone(), Value::String(decoded));
+        } else if let Ok(v) = serde_json::from_str::<Value>(raw) {
+            obj.insert(key.clone(), v);
+        }
+    }
+    if obj.is_empty() {
+        None
+    } else {
+        Some(Value::Object(obj))
+    }
+}
+
+/// Tool calls written as text (for models without reliable native tool calling).
+pub fn parse_text_calls(text: &str, start_id: usize) -> Vec<ToolCall> {
+    let mut out = Vec::new();
+    for (i, c) in tool_block_re().captures_iter(text).enumerate() {
+        let name = c[1].to_string();
+        let args = parse_json_lenient(&c[2]).unwrap_or_else(|| serde_json::json!({ "_malformed": c[2].chars().take(300).collect::<String>() }));
+        out.push(ToolCall { id: format!("t{}", start_id + i), name, args });
+    }
+    if out.is_empty() {
+        // Small models often drop the closing </tool>. Accept an opening tag
+        // followed by one complete JSON object.
+        static OPEN: OnceLock<Regex> = OnceLock::new();
+        let open = OPEN.get_or_init(|| Regex::new(r#"<tool\s+name\s*=\s*["']?([A-Za-z_]+)["']?\s*>"#).unwrap());
+        for (i, m) in open.captures_iter(text).enumerate() {
+            let end = m.get(0).map(|x| x.end()).unwrap_or(0);
+            if let Some(obj) = first_json_object(&text[end..]) {
+                if let Some(args) = parse_json_lenient(obj) {
+                    out.push(ToolCall { id: format!("t{}", start_id + i), name: m[1].to_string(), args });
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        for (i, c) in hermes_re().captures_iter(text).enumerate() {
+            let body = c.get(1).or(c.get(2)).map(|m| m.as_str()).unwrap_or("");
+            if let Some(v) = parse_json_lenient(body) {
+                let name = v.get("name").or(v.get("tool")).and_then(|x| x.as_str()).unwrap_or("").to_string();
+                let args = v.get("arguments").or(v.get("args")).or(v.get("parameters")).cloned().unwrap_or(Value::Object(Default::default()));
+                let args = match args {
+                    Value::String(s) => parse_json_lenient(&s).unwrap_or(Value::Object(Default::default())),
+                    a => a,
+                };
+                if !name.is_empty() {
+                    out.push(ToolCall { id: format!("t{}", start_id + i), name, args });
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        out = parse_loose_calls(text, start_id);
+    }
+    out.truncate(4);
+    out
+}
+
+/// Tool calls in the shapes bigger local models improvise instead of the
+/// documented one (seen from qwen3-coder), accepted only for known tool names:
+///   <tool read_file>{"path": "a"}</tool>      <tool read_file={"path": "a"}></tool>
+///   <tool read_file path="a" start="3">       <function=read_file><parameter=path>a</parameter></function>
+fn parse_loose_calls(text: &str, start_id: usize) -> Vec<ToolCall> {
+    static TAG: OnceLock<Regex> = OnceLock::new();
+    static ATTR: OnceLock<Regex> = OnceLock::new();
+    static FUNC: OnceLock<Regex> = OnceLock::new();
+    static PARAM: OnceLock<Regex> = OnceLock::new();
+    let known: Vec<String> = tools::specs().into_iter().map(|t| t.name.to_string()).collect();
+    let mut out = Vec::new();
+    let push = |name: &str, args: Value, out: &mut Vec<ToolCall>| {
+        if known.iter().any(|k| k == name) {
+            out.push(ToolCall { id: format!("t{}", start_id + out.len()), name: name.to_string(), args });
+        }
+    };
+
+    let tag = TAG.get_or_init(|| Regex::new(r#"<tool\s+([A-Za-z_]+)\s*(=?)"#).unwrap());
+    let attr = ATTR.get_or_init(|| Regex::new(r#"([A-Za-z_]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|([^\s>]+))"#).unwrap());
+    for c in tag.captures_iter(text) {
+        let name = &c[1];
+        let rest = &text[c.get(0).unwrap().end()..];
+        let args = if &c[2] == "=" {
+            // <tool name={json}>
+            first_json_object(rest).and_then(parse_json_lenient)
+        } else {
+            let close = rest.find('>').unwrap_or(rest.len());
+            let attrs: serde_json::Map<String, Value> = attr
+                .captures_iter(&rest[..close])
+                .map(|a| {
+                    let v = a.get(2).or(a.get(3)).or(a.get(4)).map(|m| m.as_str()).unwrap_or("");
+                    let v = serde_json::from_str::<Value>(v).ok().filter(|x| x.is_number()).unwrap_or_else(|| Value::String(v.replace("\\\"", "\"")));
+                    (a[1].to_string(), v)
+                })
+                .collect();
+            if !attrs.is_empty() {
+                Some(Value::Object(attrs))
+            } else {
+                // <tool name>{json}</tool>, or a bare call with no arguments
+                let body = &rest[(close + 1).min(rest.len())..];
+                let body = &body[..body.find("</tool>").unwrap_or(body.len())];
+                match first_json_object(body) {
+                    Some(o) => parse_json_lenient(o),
+                    None if body.trim().is_empty() => Some(Value::Object(Default::default())),
+                    None => None,
+                }
+            }
+        };
+        let args = args.unwrap_or_else(|| serde_json::json!({ "_malformed": rest.chars().take(300).collect::<String>() }));
+        push(name, args, &mut out);
+    }
+
+    if out.is_empty() {
+        let func = FUNC.get_or_init(|| Regex::new(r#"(?s)<function=([A-Za-z_]+)>(.*?)(?:</function>|$)"#).unwrap());
+        let param = PARAM.get_or_init(|| Regex::new(r#"(?s)<parameter=([A-Za-z_]+)>\n?(.*?)\n?</parameter>"#).unwrap());
+        for c in func.captures_iter(text) {
+            let args: serde_json::Map<String, Value> = param
+                .captures_iter(&c[2])
+                .map(|p| {
+                    let v = &p[2];
+                    let v = serde_json::from_str::<Value>(v.trim()).ok().filter(|x| x.is_number() || x.is_array()).unwrap_or_else(|| Value::String(v.to_string()));
+                    (p[1].to_string(), v)
+                })
+                .collect();
+            push(&c[1], Value::Object(args), &mut out);
+        }
+    }
+    out
+}
+
+/// The first balanced `{...}` in `s`, respecting JSON strings and escapes.
+fn first_json_object(s: &str) -> Option<&str> {
+    let start = s.find('{')?;
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut esc = false;
+    for (i, ch) in s[start..].char_indices() {
+        if in_str {
+            match ch {
+                _ if esc => esc = false,
+                '\\' => esc = true,
+                '"' => in_str = false,
+                _ => {}
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_str = true,
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&s[start..start + i + 1]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn approx_chars(msgs: &[Message]) -> usize {
+    msgs.iter().map(|m| m.content.len() + m.tool_calls.iter().map(|c| c.args.to_string().len()).sum::<usize>()).sum()
+}
+
+/// Keep the conversation inside the model's context: elide old tool output.
+fn trim_context(msgs: &mut [Message], budget_chars: usize) {
+    if approx_chars(msgs) <= budget_chars {
+        return;
+    }
+    let n = msgs.len();
+    for i in 2..n.saturating_sub(6) {
+        let is_result = msgs[i].role == crate::llm::Role::Tool || (msgs[i].role == crate::llm::Role::User && msgs[i].content.starts_with("[tool result"));
+        if is_result && msgs[i].content.len() > 200 {
+            let head: String = msgs[i].content.chars().take(160).collect();
+            msgs[i].content = format!("{head}\n[older output elided to save context]");
+        }
+        if approx_chars(msgs) <= budget_chars {
+            return;
+        }
+    }
+}
+
+pub fn diff_stats(state: &WorkspaceState) -> (usize, usize, usize) {
+    let mut added = 0;
+    let mut removed = 0;
+    let changed = state.changed();
+    for p in &changed {
+        let old = state.base.read(p).map(|b| String::from_utf8_lossy(&b).to_string()).unwrap_or_default();
+        let new = state.read(p).map(|b| String::from_utf8_lossy(&b).to_string()).unwrap_or_default();
+        let (_, a, r) = tools::unified_diff(p, &old, &new);
+        added += a;
+        removed += r;
+    }
+    (changed.len(), added, removed)
+}
+
+pub async fn run_agent(spec: AgentSpec, rt: Runtime) -> AgentResult {
+    let t0 = Instant::now();
+    let emit = rt.emit.clone();
+    let id = spec.id.clone();
+    let set_state = |s: AgentState, d: &str| emit(SwarmEvent::AgentState { agent: id.clone(), state: s, detail: d.chars().take(160).collect() });
+    let ctx = ToolCtx {
+        agent: spec.id.clone(),
+        state: parking_lot::Mutex::new(spec.start.clone()),
+        project: rt.project.clone(),
+        engine: rt.engine.clone(),
+        guard: rt.guard.clone(),
+        bus: rt.bus.clone(),
+        emit: rt.emit.clone(),
+        notes: Default::default(),
+        speculate: rt.speculate,
+        requests: rt.requests.clone(),
+        last_check: Default::default(),
+        scope: spec.scope.clone(),
+        writable: spec.writable.clone(),
+        target: spec.target.clone(),
+    };
+    let mut msgs = vec![Message::system(system_prompt(&spec, &rt)), Message::user(format!("Goal of the swarm: {}\n\nYour task: {}", spec.goal, spec.task))];
+    let tools = if rt.native_tools { tools::specs() } else { vec![] };
+    let mut steps = 0;
+    let mut summary = String::new();
+    let mut error = None;
+    let mut nudges = 0;
+    let mut finished = false;
+    let mut lessons: Vec<String> = Vec::new();
+    let mut refusals = 0;
+    let mut last_sig = String::new();
+    let mut repeats = 0;
+    let mut stuck = false;
+    let mut last_state = AgentState::Queued;
+    let ctx_chars = rt.num_ctx.map(|c| (c as usize) * 3).unwrap_or(400_000);
+    while steps < spec.max_steps {
+        if rt.cancel.is_cancelled() {
+            error = Some("stopped".into());
+            break;
+        }
+        steps += 1;
+        set_state(AgentState::Thinking, &format!("step {steps}"));
+        // Planners and reflectors answer in finish.summary; make sure they do
+        // before their steps run out instead of exploring to the end.
+        if steps == spec.max_steps && steps > 1 && matches!(spec.role, Role::Planner | Role::Reflector) && !finished {
+            msgs.push(Message::user("This is your last step. Stop exploring and call finish now, with summary set to the JSON array you have so far."));
+        }
+        trim_context(&mut msgs, ctx_chars);
+        let req = ChatRequest {
+            model: rt.model.clone(),
+            messages: msgs.clone(),
+            tools: tools.clone(),
+            native_tools: rt.native_tools,
+            temperature: spec.temperature,
+            seed: spec.seed,
+            max_tokens: rt.max_tokens,
+            num_ctx: rt.num_ctx,
+        };
+        let emit_tok = rt.emit.clone();
+        let aid = id.clone();
+        let stream = rt.stream_tokens;
+        let on_delta = move |s: &str| {
+            if stream {
+                emit_tok(SwarmEvent::Token { agent: aid.clone(), text: s.to_string() });
+            }
+        };
+        let resp = tokio::select! {
+            r = rt.sched.chat(&rt.lane, &req, &id, &rt.budget, &on_delta) => r,
+            _ = rt.cancel.cancelled() => Err(LlmError::Cancelled),
+        };
+        let resp = match resp {
+            Ok(r) => r,
+            Err(e) => {
+                error = Some(e.to_string());
+                if matches!(e, LlmError::Auth(_)) {
+                    emit(SwarmEvent::Log { level: "error".into(), text: format!("{id}: {e}. Stopping this path; fix the key and retry.") });
+                }
+                break;
+            }
+        };
+        let mut calls = if resp.tool_calls.is_empty() { parse_text_calls(&resp.text, steps * 10) } else { resp.tool_calls.clone() };
+        calls.truncate(4);
+        msgs.push(Message::assistant(resp.text.clone(), if rt.native_tools { calls.clone() } else { vec![] }, resp.raw.clone()));
+        if calls.is_empty() {
+            nudges += 1;
+            if nudges > 2 {
+                summary = resp.text.chars().take(600).collect();
+                break;
+            }
+            let hint = if rt.native_tools { "Use a tool to make progress, or call finish." } else { "Reply with a <tool name=\"...\">{...}</tool> block to use a tool, or call finish." };
+            msgs.push(Message::user(hint));
+            continue;
+        }
+        let mut results = Vec::new();
+        for c in &calls {
+            let args_preview: String = c.args.to_string().chars().take(240).collect();
+            emit(SwarmEvent::ToolCall { agent: id.clone(), call_id: c.id.clone(), name: c.name.clone(), args: args_preview });
+            let st = match c.name.as_str() {
+                "check" => AgentState::Checking,
+                _ => AgentState::Tool,
+            };
+            set_state(st, &c.name);
+            // A repeat is the same call on the same, unchanged workspace.
+            let sig = format!("{}:{}:{}", c.name, c.args, throng_engine::tree::hex(&ctx.state().id()));
+            if sig == last_sig {
+                repeats += 1;
+            } else {
+                repeats = 0;
+                last_sig = sig;
+            }
+            let mut out = if let Some(raw) = c.args.get("_malformed").and_then(|v| v.as_str()) {
+                tools::ToolOut::error(format!(
+                    "Your arguments for {} were not valid JSON, so nothing ran. The usual cause is a quote inside a string value that is not escaped: write \\\" for every \" inside a value. You sent: {}",
+                    c.name, raw
+                ))
+            } else {
+                ctx.execute(c).await
+            };
+            // A check that reports failure is a failed step, even though the tool worked.
+            let failed = !out.ok || (c.name == "check" && (out.content.contains("FAIL") || out.content.contains("BUILD FAILED")));
+            if repeats >= 1 && failed && c.name == "check" {
+                out.content.push_str("\n\nYou ran check again without changing anything, so the result is the same. Read the first error above, edit the code to fix it, then check.");
+            } else if repeats >= 2 && failed {
+                out.content.push_str("\n\nYou have now made this exact call several times and it failed each time. Do something different: re-read the file, use a smaller edit, or write the whole file with write_file.");
+            }
+            if repeats >= 4 && failed {
+                error = Some(format!("stuck repeating a failing {} call", c.name));
+                stuck = true;
+            }
+            if out.finish.is_some() && spec.require_change && refusals < 3 {
+                let now = ctx.state();
+                if now.changed().is_empty() || changed_between(&spec.start, &now).is_empty() {
+                    refusals += 1;
+                    out.finish = None;
+                    out.ok = false;
+                    out.content = "Not finished: you have not changed any file, and this task requires a change. Passing tests do not mean the task is done. If the code already does what the task describes, add a test in tests/ that proves it (a new test is a real improvement); otherwise fix what the task points at. Then run check and finish.".into();
+                } else {
+                    let (gain, detail) = measurable_gain(&spec.start, &now);
+                    if !gain {
+                        refusals += 1;
+                        out.finish = None;
+                        out.ok = false;
+                        out.content = format!("Not finished: your change does not measurably improve the code ({detail}). Replacing unwrap() with panic!() or wrapping a value in Result without handling errors is not an improvement. Add a test that exercises the function you changed and would fail on the old behaviour, or remove a real panic path by returning an error the caller handles. Then run check and finish.");
+                    }
+                }
+            }
+            if out.content.starts_with("BLOCKED by guard") {
+                set_state(AgentState::Blocked, &out.content);
+                last_state = AgentState::Blocked;
+            }
+            emit(SwarmEvent::ToolResult {
+                agent: id.clone(),
+                call_id: c.id.clone(),
+                name: c.name.clone(),
+                ok: out.ok,
+                preview: out.content.chars().take(400).collect(),
+                diff: out.diff.clone(),
+            });
+            if let Some(s) = out.finish {
+                summary = s;
+                finished = true;
+                if let Some(a) = c.args.get("lessons").and_then(|v| v.as_array()) {
+                    lessons.extend(a.iter().filter_map(|x| x.as_str()).map(String::from).take(12));
+                }
+            }
+            results.push((c.id.clone(), c.name.clone(), out.content));
+        }
+        for (cid, name, content) in results {
+            let body: String = content.chars().take(12_000).collect();
+            if rt.native_tools {
+                msgs.push(Message::tool(cid, body));
+            } else {
+                msgs.push(Message::tool(cid, format!("{name}: {body}")));
+            }
+        }
+        if finished || stuck {
+            break;
+        }
+    }
+    let _ = last_state;
+    let final_state = ctx.state();
+    let (files_changed, added, removed) = diff_stats(&final_state);
+    let mut no_gain = false;
+    if spec.require_change && error.is_none() {
+        if changed_between(&spec.start, &final_state).is_empty() {
+            error = Some("made no change".into());
+        } else {
+            let (gain, detail) = measurable_gain(&spec.start, &final_state);
+            if !gain {
+                no_gain = true;
+                error = Some(format!("no measurable improvement ({detail})"));
+            }
+        }
+    }
+    // Verification: every claim is backed by a real, cached engine run.
+    let mut check = None;
+    let state = if spec.verify && error.as_deref() != Some("stopped") && spec.role != Role::Planner && spec.role != Role::Reflector {
+        set_state(AgentState::Checking, "final verification");
+        match rt.engine.check(&rt.project, &final_state, rt.project.default_profile(), &id, Priority::Blocking, false).await {
+            Ok(r) => {
+                emit(SwarmEvent::Check { agent: id.clone(), check: CheckBrief::from(&r, &id) });
+                let ok = match &spec.target {
+                    Some(base) => {
+                        let (gain, detail) = base.improved_by(&Grade::of(&r));
+                        if !gain {
+                            error.get_or_insert(format!("no progress ({detail})"));
+                        } else {
+                            summary = format!("{} [{detail}]", summary);
+                        }
+                        gain && files_changed > 0
+                    }
+                    None => r.ok && !(spec.require_change && (files_changed == 0 || no_gain)),
+                };
+                check = Some(r);
+                if ok {
+                    AgentState::Verified
+                } else {
+                    AgentState::Failed
+                }
+            }
+            Err(e) => {
+                error.get_or_insert(format!("verification failed to run: {e:#}"));
+                AgentState::Failed
+            }
+        }
+    } else if error.as_deref() == Some("stopped") {
+        AgentState::Stopped
+    } else if error.is_some() && !finished {
+        AgentState::Failed
+    } else {
+        AgentState::Done
+    };
+    let tokens = rt.budget.agent_tokens(&id);
+    set_state(state, &summary);
+    emit(SwarmEvent::AgentDone { agent: id.clone(), state, summary: summary.chars().take(600).collect(), files_changed, added, removed, steps, tokens });
+    AgentResult {
+        id,
+        role: spec.role,
+        state,
+        summary,
+        final_state,
+        check,
+        steps,
+        tokens,
+        files_changed,
+        added,
+        removed,
+        error,
+        wall_ms: t0.elapsed().as_millis() as u64,
+        transcript: msgs,
+        lessons,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_text_protocol_and_hermes_and_repairs_json() {
+        let t = "I will read it.\n<tool name=\"read_file\">{\"path\": \"src/lib.rs\"}</tool>\n<tool name=\"write_file\">{\"path\": \"a.txt\", \"content\": \"line1\nline2\"}</tool>";
+        let c = parse_text_calls(t, 0);
+        assert_eq!(c.len(), 2);
+        assert_eq!(c[0].name, "read_file");
+        assert_eq!(c[1].args["content"], "line1\nline2");
+        let h = "<tool_call>\n{\"name\": \"search\", \"arguments\": {\"pattern\": \"fn main\"}}\n</tool_call>";
+        let c = parse_text_calls(h, 0);
+        assert_eq!(c[0].name, "search");
+        assert_eq!(c[0].args["pattern"], "fn main");
+        // qwen2.5-coder:7b, verbatim: the second inner quote is not escaped.
+        let broken = r#"<tool name="edit_file">{"new": "        let it = self.items.get_mut(sku).ok_or(format!(\"Item not found: {}", sku))?;", "old": "        let it = self.items.get_mut(sku).unwrap();", "path": "src/lib.rs"}</tool>"#;
+        let c = parse_text_calls(broken, 0);
+        assert_eq!(c[0].args["path"], "src/lib.rs", "{:?}", c[0].args);
+        assert_eq!(c[0].args["old"], "        let it = self.items.get_mut(sku).unwrap();");
+        assert_eq!(c[0].args["new"], "        let it = self.items.get_mut(sku).ok_or(format!(\"Item not found: {}\", sku))?;");
+        // Shapes qwen3-coder:30b wrote in a real run instead of the documented one.
+        let q = parse_text_calls("Let me look.\n<tool read_file={\"path\": \"src/steering.rs\"}></tool>", 0);
+        assert_eq!((q[0].name.as_str(), q[0].args["path"].as_str()), ("read_file", Some("src/steering.rs")));
+        let q = parse_text_calls("<tool list_files>{\"glob\": \"src/**/*.rs\"}</tool>", 0);
+        assert_eq!(q[0].args["glob"], "src/**/*.rs");
+        let q = parse_text_calls("<tool read_file path=\"src/a.rs\"></tool>\n<tool read_file path=\"src/b.rs\"></tool>", 0);
+        assert_eq!(q.len(), 2);
+        assert_eq!(q[1].args["path"], "src/b.rs");
+        let q = parse_text_calls("<tool read_file>{\"path\": \"src/e.rs\", \"start\": 100, \"end\": 200}</tool>", 0);
+        assert_eq!(q[0].args["start"], 100);
+        let q = parse_text_calls("<tool_call>\n<function=edit_file>\n<parameter=path>\nsrc/a.rs\n</parameter>\n<parameter=old>\nfn a() {}\n</parameter>\n</function>\n</tool_call>", 0);
+        assert_eq!((q[0].name.as_str(), q[0].args["path"].as_str(), q[0].args["old"].as_str()), ("edit_file", Some("src/a.rs"), Some("fn a() {}")));
+        assert!(parse_text_calls("the <tool sandwich> is not a tool", 0).is_empty());
+        let hopeless = parse_text_calls("<tool name=\"read_file\">not json at all</tool>", 0);
+        assert!(hopeless[0].args.get("_malformed").is_some());
+        let f = "```json\n{\"tool\": \"finish\", \"args\": {\"summary\": \"ok\"}}\n```";
+        assert_eq!(parse_text_calls(f, 0)[0].name, "finish");
+        assert!(parse_text_calls("no tools here", 0).is_empty());
+        // Unclosed tag, as qwen2.5-coder:7b writes it; braces inside strings.
+        let u = "<tool name=\"search\">{\"glob\": \"src/**/*.rs\", \"pattern\": \"unwrap\\\\(.*\\\\)\"}";
+        let c = parse_text_calls(u, 0);
+        assert_eq!(c.len(), 1, "{u}");
+        assert_eq!(c[0].name, "search");
+        assert_eq!(c[0].args["glob"], "src/**/*.rs");
+        let e = "<tool name=\"edit_file\">{\"path\": \"a.rs\", \"old\": \"fn a() {}\", \"new\": \"fn a() { b() }\"}\nthen I will check";
+        assert_eq!(parse_text_calls(e, 0)[0].args["new"], "fn a() { b() }");
+    }
+}

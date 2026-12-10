@@ -1,0 +1,1275 @@
+//! Swarm patterns and orchestration: fan-out, map, pipeline, continuous.
+
+use crate::agent::{run_agent, AgentResult, AgentSpec, Role, Runtime};
+use crate::bus::Bus;
+use crate::events::{AgentState, CheckBrief, SwarmEvent};
+use crate::guard::{Guard, GuardPolicy};
+use crate::knowledge::{Attempt, Briefing, Knowledge};
+use crate::llm::sched::{Budget, BudgetState, LlmScheduler};
+use crate::llm::{build_provider, ProviderConfig};
+use crate::repo;
+use anyhow::{anyhow, Result};
+use parking_lot::Mutex;
+use std::collections::HashMap;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
+
+#[path = "target.rs"]
+pub mod target;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
+use throng_engine::proc::tokio_util_cancel::Token;
+use throng_engine::tree::WorkspaceState;
+use throng_engine::{CheckResult, Engine, Priority};
+use tokio::sync::broadcast;
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Pattern {
+    FanOut,
+    Map,
+    Pipeline,
+    Continuous,
+    /// "Make better": plan improvements, work them in parallel, merge the
+    /// verified ones, reflect and write lessons, repeat.
+    Improve,
+    /// Drive a failing test suite to passing, round after round.
+    Target,
+}
+
+impl std::str::FromStr for Pattern {
+    type Err = anyhow::Error;
+    fn from_str(s: &str) -> Result<Pattern> {
+        Ok(match s.to_ascii_lowercase().replace('-', "_").as_str() {
+            "fanout" | "fan_out" => Pattern::FanOut,
+            "map" => Pattern::Map,
+            "pipeline" => Pattern::Pipeline,
+            "continuous" | "auto" | "autonomous" => Pattern::Continuous,
+            "improve" | "better" | "make_better" => Pattern::Improve,
+            "target" | "tests" | "make_pass" => Pattern::Target,
+            o => return Err(anyhow!("unknown pattern '{o}' (fanout, map, pipeline, continuous, improve, target)")),
+        })
+    }
+}
+
+/// What Make better aims for: hardening what exists, growing what the project
+/// can do, or both.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Ambition {
+    Fix,
+    Grow,
+    #[default]
+    Both,
+}
+
+impl Ambition {
+    pub fn parse(s: &str) -> Result<Ambition> {
+        Ok(match s.to_ascii_lowercase().as_str() {
+            "fix" | "harden" => Ambition::Fix,
+            "grow" | "build" | "features" | "expand" => Ambition::Grow,
+            "both" | "" => Ambition::Both,
+            o => return Err(anyhow!("unknown ambition '{o}' (fix, grow, both)")),
+        })
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SwarmSpec {
+    pub repo: PathBuf,
+    pub goal: String,
+    pub pattern: Pattern,
+    pub agents: usize,
+    pub provider: ProviderConfig,
+    #[serde(default)]
+    pub budget: Budget,
+    #[serde(default)]
+    pub guard: GuardPolicy,
+    pub max_steps: usize,
+    /// Map pattern: one work item per file matching this glob.
+    pub items: Option<String>,
+    /// Fan-out: stop the race at the first verified result.
+    pub stop_on_first: bool,
+    /// Write the result into the repo's working tree (otherwise a local branch only).
+    pub apply: bool,
+    pub native_tools: Option<bool>,
+    pub num_ctx: Option<u32>,
+    pub max_rounds: usize,
+    pub speculate: bool,
+    pub stream_tokens: bool,
+    /// Read and write the project's knowledge base.
+    #[serde(default = "yes")]
+    pub learn: bool,
+    /// Make better: fix, grow, or both.
+    #[serde(default)]
+    pub ambition: Ambition,
+    /// Path prefixes agents may change (e.g. "src/"); empty means anywhere.
+    #[serde(default)]
+    pub writable: Vec<String>,
+    /// Target: commit every round that makes progress into the repository,
+    /// with its numbers, and keep proof/ledger.jsonl and the event logs there.
+    #[serde(default)]
+    pub ledger: bool,
+    /// Stop the swarm after this many seconds. Target work in progress at
+    /// that moment is still graded, and kept if it is progress.
+    #[serde(default)]
+    pub time_limit_secs: Option<u64>,
+    /// Target: stop each round's agents after this many seconds, grade what
+    /// they have, and merge real progress before the next round.
+    #[serde(default)]
+    pub round_secs: Option<u64>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl SwarmSpec {
+    pub fn new(repo: PathBuf, goal: &str, pattern: Pattern, agents: usize, provider: ProviderConfig) -> SwarmSpec {
+        SwarmSpec {
+            repo,
+            goal: goal.into(),
+            pattern,
+            agents,
+            provider,
+            budget: Budget::default(),
+            guard: GuardPolicy::default(),
+            max_steps: 24,
+            items: None,
+            stop_on_first: true,
+            apply: false,
+            native_tools: None,
+            num_ctx: None,
+            max_rounds: 4,
+            speculate: true,
+            stream_tokens: true,
+            ambition: Ambition::default(),
+            writable: vec![],
+            ledger: false,
+            time_limit_secs: None,
+            round_secs: None,
+            learn: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AgentRow {
+    pub id: String,
+    pub idx: usize,
+    pub role: String,
+    pub state: AgentState,
+    pub task: String,
+    pub steps: usize,
+    pub tokens: u64,
+    pub last_tool: String,
+    pub detail: String,
+    pub summary: String,
+    pub files: usize,
+    pub added: usize,
+    pub removed: usize,
+    pub checks: usize,
+    pub check_ok: Option<bool>,
+    pub blocked: usize,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct SwarmSnapshot {
+    pub id: String,
+    pub goal: String,
+    pub pattern: String,
+    pub status: String,
+    pub agents: Vec<AgentRow>,
+    pub started_ms: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SwarmResult {
+    pub id: String,
+    pub status: String,
+    pub winner: Option<String>,
+    pub branch: Option<String>,
+    pub patch: Option<String>,
+    pub applied: bool,
+    pub verified: Option<CheckBrief>,
+    pub agents: usize,
+    pub verified_agents: usize,
+    pub wall_ms: u64,
+    pub tokens: u64,
+    pub cost_usd: f64,
+    pub summary: String,
+    pub run_dir: String,
+}
+
+pub struct Swarm {
+    pub id: String,
+    pub spec: SwarmSpec,
+    pub engine: Engine,
+    pub sched: Arc<LlmScheduler>,
+    pub budget: Arc<BudgetState>,
+    pub guard: Arc<Guard>,
+    pub bus: Arc<Bus>,
+    pub tx: broadcast::Sender<SwarmEvent>,
+    pub cancel: Token,
+    pub snapshot: Arc<Mutex<SwarmSnapshot>>,
+    pub run_dir: PathBuf,
+    /// The change the swarm hands back, kept so it can be applied later.
+    pub final_state: Mutex<Option<WorkspaceState>>,
+    /// What this project has taught earlier swarms.
+    pub knowledge: Arc<Knowledge>,
+    /// Tools agents asked the user to install (shared by all swarms).
+    pub requests: Arc<crate::requests::ToolRequests>,
+    briefs: Mutex<HashMap<String, Briefing>>,
+    cycle: std::sync::atomic::AtomicUsize,
+    lane: String,
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+fn apply_to_snapshot(s: &mut SwarmSnapshot, e: &SwarmEvent) {
+    let row = |s: &mut SwarmSnapshot, id: &str| -> Option<usize> { s.agents.iter().position(|a| a.id == id) };
+    match e {
+        SwarmEvent::AgentSpawned { agent, idx, role, task } => s.agents.push(AgentRow {
+            id: agent.clone(),
+            idx: *idx,
+            role: role.clone(),
+            state: AgentState::Queued,
+            task: task.chars().take(300).collect(),
+            steps: 0,
+            tokens: 0,
+            last_tool: String::new(),
+            detail: String::new(),
+            summary: String::new(),
+            files: 0,
+            added: 0,
+            removed: 0,
+            checks: 0,
+            check_ok: None,
+            blocked: 0,
+        }),
+        SwarmEvent::AgentState { agent, state, detail } => {
+            if let Some(i) = row(s, agent) {
+                s.agents[i].state = *state;
+                s.agents[i].detail = detail.clone();
+                if *state == AgentState::Thinking {
+                    s.agents[i].steps += 1;
+                }
+            }
+        }
+        SwarmEvent::ToolCall { agent, name, .. } => {
+            if let Some(i) = row(s, agent) {
+                s.agents[i].last_tool = name.clone();
+            }
+        }
+        SwarmEvent::Check { agent, check } => {
+            if let Some(i) = row(s, agent) {
+                s.agents[i].checks += 1;
+                s.agents[i].check_ok = Some(check.ok);
+            }
+        }
+        SwarmEvent::Guard { event } => {
+            if let Some(i) = row(s, &event.agent) {
+                if event.blocked {
+                    s.agents[i].blocked += 1;
+                }
+            }
+        }
+        SwarmEvent::AgentDone { agent, state, summary, files_changed, added, removed, tokens, .. } => {
+            if let Some(i) = row(s, agent) {
+                let a = &mut s.agents[i];
+                a.state = *state;
+                a.summary = summary.clone();
+                a.files = *files_changed;
+                a.added = *added;
+                a.removed = *removed;
+                a.tokens = *tokens;
+            }
+        }
+        SwarmEvent::SwarmDone { status, .. } => s.status = status.clone(),
+        _ => {}
+    }
+}
+
+/// Three-way merge of an agent's edits (made from `start`) into `into`.
+pub fn merge_into(into: &WorkspaceState, start: &WorkspaceState, agent: &WorkspaceState) -> Result<WorkspaceState, String> {
+    let mut out = into.clone();
+    let start_id = start.id();
+    let _ = start_id;
+    for p in changed_between(start, agent) {
+        let base = start.read(&p).ok();
+        let theirs = agent.read(&p).ok();
+        let ours = out.read(&p).ok();
+        if ours == base {
+            out = match theirs {
+                Some(t) => out.with_file(&p, t),
+                None => out.with_deleted(&p),
+            };
+            continue;
+        }
+        if ours == theirs {
+            continue;
+        }
+        match (base, ours, theirs) {
+            (Some(b), Some(o), Some(t)) => {
+                let (b, o, t) = (String::from_utf8_lossy(&b).to_string(), String::from_utf8_lossy(&o).to_string(), String::from_utf8_lossy(&t).to_string());
+                match diffy::merge(&b, &o, &t) {
+                    Ok(m) => out = out.with_file(&p, m.into_bytes()),
+                    Err(_) => return Err(format!("conflict in {p}")),
+                }
+            }
+            _ => return Err(format!("conflict in {p} (created or deleted on both sides)")),
+        }
+    }
+    Ok(out)
+}
+
+/// Paths whose content differs between two states over the same base.
+pub fn changed_between(a: &WorkspaceState, b: &WorkspaceState) -> Vec<String> {
+    let mut keys: std::collections::BTreeSet<String> = a.overlay.keys().cloned().collect();
+    keys.extend(b.overlay.keys().cloned());
+    keys.into_iter().filter(|k| a.hash_of(k) != b.hash_of(k)).collect()
+}
+
+impl Swarm {
+    pub async fn prepare(spec: SwarmSpec, engine: Engine, sched: Arc<LlmScheduler>) -> Result<Arc<Swarm>> {
+        if !spec.repo.is_dir() {
+            return Err(anyhow!("repo folder not found: {}", spec.repo.display()));
+        }
+        let id = format!("s{}", now_ms() % 100_000_000);
+        let provider = build_provider(&spec.provider)?;
+        let lane = format!("{}:{}", spec.provider.kind, spec.provider.base_url.clone().unwrap_or_default());
+        let default_conc = match spec.provider.kind.as_str() {
+            "ollama" => 8,
+            "anthropic" => 8,
+            _ => 16,
+        };
+        let conc = spec.provider.concurrency.unwrap_or(default_conc);
+        match sched.lane(&lane) {
+            Some(l) if l.concurrency == conc => {}
+            _ => {
+                sched.add_lane(&lane, provider, conc, spec.provider.rpm);
+            }
+        }
+        let run_dir = engine.config().data_dir.join("runs").join(&id);
+        let engine_data_dir = engine.config().data_dir.clone();
+        let repo_for_knowledge = spec.repo.clone();
+        std::fs::create_dir_all(&run_dir)?;
+        let (tx, _) = broadcast::channel(1 << 16);
+        let guard = Arc::new(Guard::new(spec.guard.clone()));
+        let snapshot = Arc::new(Mutex::new(SwarmSnapshot {
+            id: id.clone(),
+            goal: spec.goal.clone(),
+            pattern: format!("{:?}", spec.pattern),
+            status: "starting".into(),
+            agents: vec![],
+            started_ms: now_ms(),
+        }));
+        let s = Arc::new(Swarm {
+            id,
+            budget: Arc::new(BudgetState::new(spec.budget.clone())),
+            spec,
+            engine,
+            sched,
+            guard,
+            bus: Arc::new(Bus::default()),
+            tx,
+            cancel: Token::default(),
+            snapshot,
+            run_dir,
+            final_state: Mutex::new(None),
+            knowledge: Knowledge::open(&engine_data_dir, &repo_for_knowledge),
+            requests: crate::requests::ToolRequests::open(&engine_data_dir),
+            briefs: Mutex::new(HashMap::new()),
+            cycle: std::sync::atomic::AtomicUsize::new(0),
+            lane,
+        });
+        let s2 = s.clone();
+        s.guard.on_event(move |e| s2.emit(SwarmEvent::Guard { event: e.clone() }));
+        Ok(s)
+    }
+
+    pub fn emit(&self, e: SwarmEvent) {
+        apply_to_snapshot(&mut self.snapshot.lock(), &e);
+        let _ = self.tx.send(e);
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<SwarmEvent> {
+        self.tx.subscribe()
+    }
+
+    pub fn stop(&self) {
+        self.budget.stop("stopped by user");
+        self.cancel.cancel();
+    }
+
+    fn log(&self, text: impl Into<String>) {
+        self.emit(SwarmEvent::Log { level: "info".into(), text: text.into() });
+    }
+
+    fn runtime(self: &Arc<Self>, project: Arc<throng_engine::Project>, cancel: Token) -> Runtime {
+        let me = self.clone();
+        let native = self.spec.native_tools.unwrap_or(self.spec.provider.kind != "ollama");
+        Runtime {
+            sched: self.sched.clone(),
+            lane: self.lane.clone(),
+            model: self.spec.provider.model.clone(),
+            native_tools: native,
+            num_ctx: self.spec.num_ctx.or(if self.spec.provider.kind == "ollama" { Some(16384) } else { None }),
+            // Target work writes whole modules; give local models room to.
+            max_tokens: if self.spec.provider.kind == "ollama" { if self.spec.pattern == Pattern::Target { 4096 } else { 2048 } } else { 16000 },
+            budget: self.budget.clone(),
+            engine: self.engine.clone(),
+            project,
+            guard: self.guard.clone(),
+            bus: self.bus.clone(),
+            emit: Arc::new(move |e| me.emit(e)),
+            cancel,
+            speculate: self.spec.speculate,
+            stream_tokens: self.spec.stream_tokens,
+            requests: Some(self.requests.clone()),
+        }
+    }
+
+    fn spec_for(&self, idx: usize, role: Role, task: String, start: WorkspaceState, scope: Vec<String>, context: String) -> AgentSpec {
+        let worker = role == Role::Worker;
+        let n = self.spec.agents.max(1);
+        let temperature = if self.spec.provider.kind == "anthropic" {
+            None
+        } else if self.spec.pattern == Pattern::FanOut && n > 1 {
+            Some(0.2 + 0.7 * (idx as f32) / ((n - 1) as f32))
+        } else {
+            Some(0.3)
+        };
+        AgentSpec {
+            id: format!("{}-{}", role.as_str().chars().next().unwrap_or('a'), idx),
+            idx,
+            role,
+            goal: self.spec.goal.clone(),
+            task,
+            start,
+            scope,
+            temperature,
+            seed: Some(idx as u64 + 1),
+            max_steps: self.spec.max_steps,
+            verify: true,
+            context,
+            require_change: self.spec.pattern == Pattern::Improve && worker,
+            target: None,
+            writable: self.spec.writable.clone(),
+        }
+        .briefed(self)
+    }
+
+    async fn run_one(self: &Arc<Self>, spec: AgentSpec, project: Arc<throng_engine::Project>, cancel: Token) -> AgentResult {
+        self.emit(SwarmEvent::AgentSpawned { agent: spec.id.clone(), idx: spec.idx, role: spec.role.as_str().into(), task: spec.task.clone() });
+        let rt = self.runtime(project, cancel);
+        let (start, task, role) = (spec.start.clone(), spec.task.clone(), spec.role.clone());
+        let r = if self.spec.provider.kind == "claude-code" {
+            crate::claude_code::run(spec, rt, &self.run_dir.join("work")).await
+        } else {
+            run_agent(spec, rt).await
+        };
+        if self.spec.learn && role != Role::Planner && role != Role::Reflector {
+            self.learn_from(&r, &start, &task);
+        }
+        let path = self.run_dir.join(format!("{}.json", r.id));
+        let _ = std::fs::write(
+            path,
+            serde_json::to_string_pretty(&serde_json::json!({
+                "id": r.id, "state": r.state, "summary": r.summary, "steps": r.steps, "tokens": r.tokens,
+                "error": r.error, "wall_ms": r.wall_ms, "transcript": r.transcript,
+                "check": r.check.as_ref().map(|c| CheckBrief::from(c, &r.id)),
+            }))
+            .unwrap_or_default(),
+        );
+        r
+    }
+
+    /// Run the swarm to completion.
+    pub async fn run(self: &Arc<Self>) -> Result<SwarmResult> {
+        let t0 = Instant::now();
+        if let Some(secs) = self.spec.time_limit_secs {
+            let me = self.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+                if !me.cancel.is_cancelled() {
+                    me.log(format!("time limit of {} min reached: stopping agents and grading what they have", secs / 60));
+                    me.budget.stop(&format!("time limit of {} min reached", secs / 60));
+                    me.cancel.cancel();
+                }
+            });
+        }
+        // Event log for the record.
+        let mut rx = self.subscribe();
+        let log_path = self.run_dir.join("events.jsonl");
+        let logger = tokio::spawn(async move {
+            use std::io::Write;
+            let Ok(mut f) = std::fs::File::create(log_path) else { return };
+            loop {
+                match rx.recv().await {
+                    Ok(SwarmEvent::Token { .. }) => {}
+                    Ok(e) => {
+                        let _ = writeln!(f, "{}", serde_json::to_string(&e).unwrap_or_default());
+                        if matches!(e, SwarmEvent::SwarmDone { .. }) {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => break,
+                }
+            }
+        });
+        self.emit(SwarmEvent::SwarmStarted {
+            swarm: self.id.clone(),
+            goal: self.spec.goal.clone(),
+            pattern: format!("{:?}", self.spec.pattern),
+            agents: self.spec.agents,
+            repo: self.spec.repo.display().to_string(),
+            provider: self.spec.provider.kind.clone(),
+            model: self.spec.provider.model.clone(),
+        });
+        self.snapshot.lock().status = "running".into();
+        let res = self.run_inner(t0).await;
+        let result = match res {
+            Ok(r) => r,
+            Err(e) => SwarmResult {
+                id: self.id.clone(),
+                status: format!("error: {e:#}"),
+                winner: None,
+                branch: None,
+                patch: None,
+                applied: false,
+                verified: None,
+                agents: self.spec.agents,
+                verified_agents: 0,
+                wall_ms: t0.elapsed().as_millis() as u64,
+                tokens: self.budget.tokens(),
+                cost_usd: self.budget.cost_usd(),
+                summary: String::new(),
+                run_dir: self.run_dir.display().to_string(),
+            },
+        };
+        self.emit(SwarmEvent::SwarmDone {
+            swarm: self.id.clone(),
+            status: result.status.clone(),
+            winner: result.winner.clone(),
+            branch: result.branch.clone(),
+            summary: result.summary.clone(),
+            verified: result.verified.clone(),
+            wall_ms: result.wall_ms,
+        });
+        let _ = std::fs::write(self.run_dir.join("result.json"), serde_json::to_string_pretty(&result).unwrap_or_default());
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), logger).await;
+        Ok(result)
+    }
+
+    async fn run_inner(self: &Arc<Self>, t0: Instant) -> Result<SwarmResult> {
+        self.log("snapshotting repository");
+        let base_dir = repo::snapshot(&self.spec.repo, &self.engine.instance_dir())?;
+        let name = self.spec.repo.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "repo".into());
+        let project = self.engine.open_project(&base_dir, &name)?;
+        self.log(format!("warming the verification engine for {name}"));
+        self.engine.ensure_ready(&project).await?;
+        let base = WorkspaceState::new(project.base.clone());
+        let tree = repo::tree_summary(&base, 80);
+        let (final_state, winner, verified_agents, summary) = match self.spec.pattern {
+            Pattern::FanOut => self.fan_out(&project, &base, &tree).await?,
+            Pattern::Map => {
+                let items = self.items_from_glob(&base).unwrap_or_default();
+                let items = if items.is_empty() { self.plan(&project, &base, &tree, &[]).await? } else { items };
+                let (st, n, s) = self.map_items(&project, &base, &tree, items).await?;
+                (st, None, n, s)
+            }
+            Pattern::Pipeline => {
+                let items = self.plan(&project, &base, &tree, &[]).await?;
+                let (merged, n, s) = self.map_items(&project, &base, &tree, items).await?;
+                let (reviewed, rs) = self.review(&project, &merged, &tree).await;
+                (reviewed, None, n, format!("{s}\n{rs}"))
+            }
+            Pattern::Continuous => {
+                let (st, n, s) = self.continuous(&project, &base, &tree).await?;
+                (st, None, n, s)
+            }
+            Pattern::Improve => {
+                let (st, n, s) = self.improve(&project, &base, &tree).await?;
+                (st, None, n, s)
+            }
+            Pattern::Target => {
+                let (st, n, s) = self.target(&project, &base, &tree).await?;
+                (st, None, n, s)
+            }
+        };
+        // Final verification of what we would hand back.
+        let verified = if final_state.overlay.is_empty() {
+            None
+        } else {
+            let r: Option<CheckResult> = self.engine.check(&project, &final_state, project.default_profile(), "coordinator", Priority::Blocking, false).await.ok();
+            r.map(|r| CheckBrief::from(&r, "coordinator"))
+        };
+        let mut branch = None;
+        let mut patch = None;
+        let mut applied = false;
+        if !final_state.overlay.is_empty() {
+            *self.final_state.lock() = Some(final_state.clone());
+            let p = repo::write_patch(&final_state, &self.run_dir)?;
+            patch = Some(p.display().to_string());
+            // A ledger run has already committed every round into the repo.
+            let ledgered = self.spec.pattern == Pattern::Target && self.spec.ledger;
+            if verified.as_ref().map(|v| v.ok).unwrap_or(false) && !ledgered {
+                match repo::commit_branch(&self.spec.repo, &final_state, &format!("throng/{}", self.id), &self.spec.goal) {
+                    Ok(b) => branch = b,
+                    Err(e) => self.log(format!("could not create local branch: {e:#}")),
+                }
+                if self.spec.apply {
+                    repo::apply_to_worktree(&self.spec.repo, &final_state)?;
+                    applied = true;
+                }
+            }
+        }
+        let status = if self.budget.stopped().map(|r| r.contains("user")).unwrap_or(false) {
+            "stopped".to_string()
+        } else if self.spec.pattern == Pattern::Target {
+            // A target run rarely ends with every test passing; progress is the result.
+            if verified_agents > 0 { "progress".to_string() } else { "no progress".to_string() }
+        } else if let Some(v) = &verified {
+            if v.ok {
+                "verified".to_string()
+            } else {
+                "unverified".to_string()
+            }
+        } else {
+            "no changes".to_string()
+        };
+        Ok(SwarmResult {
+            id: self.id.clone(),
+            status,
+            winner,
+            branch,
+            patch,
+            applied,
+            verified,
+            agents: self.snapshot.lock().agents.len(),
+            verified_agents,
+            wall_ms: t0.elapsed().as_millis() as u64,
+            tokens: self.budget.tokens(),
+            cost_usd: self.budget.cost_usd(),
+            summary,
+            run_dir: self.run_dir.display().to_string(),
+        })
+    }
+
+    async fn fan_out(self: &Arc<Self>, project: &Arc<throng_engine::Project>, base: &WorkspaceState, tree: &str) -> Result<(WorkspaceState, Option<String>, usize, String)> {
+        let race = Token::default();
+        let mut set = tokio::task::JoinSet::new();
+        for i in 0..self.spec.agents.max(1) {
+            let spec = self.spec_for(i, Role::Worker, self.spec.goal.clone(), base.clone(), vec![], tree.to_string());
+            let me = self.clone();
+            let p = project.clone();
+            let c = self.linked(&race);
+            set.spawn(async move { me.run_one(spec, p, c).await });
+        }
+        let mut done: Vec<AgentResult> = Vec::new();
+        let mut winner: Option<AgentResult> = None;
+        while let Some(r) = set.join_next().await {
+            let Ok(r) = r else { continue };
+            if r.state == AgentState::Verified && r.files_changed > 0 && winner.is_none() && self.spec.stop_on_first {
+                self.log(format!("{} produced the first verified result; stopping the others", r.id));
+                winner = Some(r.clone());
+                race.cancel();
+            }
+            done.push(r);
+        }
+        let verified: Vec<&AgentResult> = done.iter().filter(|r| r.state == AgentState::Verified && r.files_changed > 0).collect();
+        let n = verified.len();
+        if winner.is_none() {
+            winner = verified.iter().min_by_key(|r| (r.added + r.removed, r.wall_ms)).map(|r| (*r).clone());
+        }
+        match winner {
+            Some(w) => {
+                let s = format!("winner {} ({} of {} agents verified): {}", w.id, n, done.len(), w.summary);
+                Ok((w.final_state.clone(), Some(w.id.clone()), n, s))
+            }
+            None => {
+                // Hand back the attempt with the fewest failing tests, unverified.
+                let best = done.iter().filter(|r| r.files_changed > 0).min_by_key(|r| r.check.as_ref().map(|c| c.counts().failed).unwrap_or(u32::MAX));
+                let st = best.map(|b| b.final_state.clone()).unwrap_or_else(|| base.clone());
+                Ok((st, None, 0, format!("no agent produced a verified change ({} agents ran)", done.len())))
+            }
+        }
+    }
+
+    /// A child cancel token that fires when either the swarm or `other` is cancelled.
+    fn linked(&self, other: &Token) -> Token {
+        let t = Token::default();
+        let (a, b, t2) = (self.cancel.clone(), other.clone(), t.clone());
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = a.cancelled() => {}
+                _ = b.cancelled() => {}
+            }
+            t2.cancel();
+        });
+        t
+    }
+
+    fn items_from_glob(&self, base: &WorkspaceState) -> Option<Vec<(String, Vec<String>)>> {
+        let g = self.spec.items.as_ref()?;
+        let m = globset::Glob::new(g).ok()?.compile_matcher();
+        Some(
+            base.files()
+                .into_iter()
+                .map(|f| f.0)
+                .filter(|p| m.is_match(p))
+                .map(|p| (format!("Apply the goal to {p}. Only edit {p}."), vec![p]))
+                .collect(),
+        )
+    }
+
+    async fn plan(self: &Arc<Self>, project: &Arc<throng_engine::Project>, state: &WorkspaceState, tree: &str, history: &[String]) -> Result<Vec<(String, Vec<String>)>> {
+        let mut task = format!("Split the goal into at most {} independent work items.", (self.spec.agents * 2).max(2));
+        if !history.is_empty() {
+            task.push_str(&format!("\nAlready done or attempted:\n{}\nReturn [] if the goal is fully achieved.", history.join("\n")));
+        }
+        let mut spec = self.spec_for(1000 + history.len(), Role::Planner, task, state.clone(), vec![], tree.to_string());
+        spec.id = format!("planner-{}", history.len());
+        spec.verify = false;
+        spec.max_steps = self.spec.max_steps.min(12);
+        let r = self.run_one(spec, project.clone(), self.cancel.clone()).await;
+        let items = parse_items(&r.summary).or_else(|| r.transcript.iter().rev().find_map(|m| parse_items(&m.content))).unwrap_or_default();
+        self.log(format!("planner produced {} item(s)", items.len()));
+        let files: Vec<String> = state.files().into_iter().map(|f| f.0).collect();
+        Ok(items
+            .into_iter()
+            .take((self.spec.agents * 2).max(2))
+            .map(|it| {
+                let scope: Vec<String> = files.iter().filter(|f| it.contains(f.as_str())).cloned().collect();
+                (it, scope)
+            })
+            .map(|(it, scope)| (it, if scope.is_empty() { vec![] } else { scope }))
+            .collect())
+    }
+
+    async fn map_items(self: &Arc<Self>, project: &Arc<throng_engine::Project>, start: &WorkspaceState, tree: &str, items: Vec<(String, Vec<String>)>) -> Result<(WorkspaceState, usize, String)> {
+        if items.is_empty() {
+            return Ok((start.clone(), 0, "nothing to do: no work items".into()));
+        }
+        let sem = Arc::new(tokio::sync::Semaphore::new(self.spec.agents.max(1)));
+        let mut set = tokio::task::JoinSet::new();
+        let offset = self.snapshot.lock().agents.len();
+        for (i, (task, scope)) in items.into_iter().enumerate() {
+            let spec = self.spec_for(offset + i, Role::Worker, task, start.clone(), scope, tree.to_string());
+            let me = self.clone();
+            let p = project.clone();
+            let sem = sem.clone();
+            let c = self.cancel.clone();
+            set.spawn(async move {
+                let _permit = sem.acquire_owned().await;
+                me.run_one(spec, p, c).await
+            });
+        }
+        let mut results = Vec::new();
+        while let Some(r) = set.join_next().await {
+            if let Ok(r) = r {
+                results.push(r);
+            }
+        }
+        results.sort_by_key(|r| r.id.clone());
+        let mut merged = start.clone();
+        let mut ok = Vec::new();
+        let mut notes = Vec::new();
+        for r in &results {
+            if r.state != AgentState::Verified || r.files_changed == 0 {
+                notes.push(format!("{}: {:?}{}", r.id, r.state, r.error.as_ref().map(|e| format!(" ({e})")).unwrap_or_default()));
+                continue;
+            }
+            match merge_into(&merged, start, &r.final_state) {
+                Ok(m) => {
+                    merged = m;
+                    ok.push(r.id.clone());
+                }
+                Err(e) => notes.push(format!("{}: not merged, {e}", r.id)),
+            }
+        }
+        self.emit(SwarmEvent::Merge { agents: ok.clone(), ok: !ok.is_empty(), detail: notes.join("; ") });
+        let n = ok.len();
+        Ok((merged, n, format!("merged {} of {} verified item results. {}", n, results.len(), notes.join("; "))))
+    }
+
+    async fn review(self: &Arc<Self>, project: &Arc<throng_engine::Project>, merged: &WorkspaceState, tree: &str) -> (WorkspaceState, String) {
+        if merged.overlay.is_empty() {
+            return (merged.clone(), "review skipped: nothing merged".into());
+        }
+        let changed = merged.changed().join(", ");
+        let idx = self.snapshot.lock().agents.len();
+        let spec = self.spec_for(idx, Role::Reviewer, format!("Review the merged changes to: {changed}. Make sure `check` passes and the goal is met."), merged.clone(), vec![], tree.to_string());
+        let r = self.run_one(spec, project.clone(), self.cancel.clone()).await;
+        if r.state == AgentState::Verified {
+            (r.final_state, format!("reviewer {} verified: {}", r.id, r.summary))
+        } else {
+            (merged.clone(), format!("reviewer {} did not verify ({:?}); keeping the merged worker result", r.id, r.state))
+        }
+    }
+
+    async fn continuous(self: &Arc<Self>, project: &Arc<throng_engine::Project>, base: &WorkspaceState, tree: &str) -> Result<(WorkspaceState, usize, String)> {
+        let mut integration = base.clone();
+        let mut history: Vec<String> = Vec::new();
+        let mut total = 0;
+        for round in 0..self.spec.max_rounds.max(1) {
+            if self.cancel.is_cancelled() || self.budget.stopped().is_some() {
+                break;
+            }
+            let inbox: Vec<String> = self.bus.for_coordinator().into_iter().map(|m| format!("{}: {}", m.from, m.text)).collect();
+            let mut hist = history.clone();
+            hist.extend(inbox.into_iter().map(|m| format!("message {m}")));
+            let items = self.plan(project, &integration, tree, &hist).await?;
+            if items.is_empty() {
+                self.log(format!("round {round}: planner reports the goal is achieved"));
+                break;
+            }
+            let labels: Vec<String> = items.iter().map(|i| i.0.clone()).collect();
+            let (merged, n, s) = self.map_items(project, &integration, tree, items).await?;
+            total += n;
+            integration = merged;
+            for l in labels {
+                history.push(format!("round {round}: {l}"));
+            }
+            history.push(format!("round {round} result: {s}"));
+            self.log(format!("round {round}: {s}"));
+        }
+        Ok((integration, total, history.join("\n")))
+    }
+}
+
+impl Swarm {
+    /// Credit the lessons this agent saw, record its attempt, keep its lessons.
+    fn learn_from(self: &Arc<Self>, r: &AgentResult, start: &WorkspaceState, task: &str) {
+        let briefing = self.briefs.lock().remove(&r.id).unwrap_or_default();
+        let files = changed_between(start, &r.final_state);
+        let (failing, flaky, check_line, tail) = match &r.check {
+            Some(c) => {
+                let failing: Vec<String> = c.units.iter().flat_map(|u| u.failing.clone()).collect();
+                let flaky: Vec<String> = c.units.iter().flat_map(|u| u.flaky.clone()).collect();
+                let tail = c.units.iter().find(|u| !u.ok).map(|u| failure_gist(&u.output)).unwrap_or_default();
+                (failing, flaky, c.summary.clone(), tail)
+            }
+            None => (vec![], vec![], String::new(), String::new()),
+        };
+        let outcome = match r.state {
+            AgentState::Verified if !files.is_empty() => "verified",
+            AgentState::Verified | AgentState::Done => "no change",
+            AgentState::Failed => "failed",
+            AgentState::Blocked => "blocked",
+            _ => "stopped",
+        };
+        let reason = if outcome == "verified" {
+            r.summary.chars().take(300).collect()
+        } else if !check_line.is_empty() {
+            format!(
+                "{check_line}{}{}",
+                if failing.is_empty() { String::new() } else { format!("; failing: {}", failing.join(", ")) },
+                if tail.is_empty() { String::new() } else { format!("; {tail}") }
+            )
+        } else {
+            r.error.clone().unwrap_or_else(|| format!("finished without a verified change: {}", r.summary.chars().take(200).collect::<String>()))
+        };
+        // A race loser that was stopped says nothing about the lessons it saw.
+        if outcome != "stopped" {
+            let credit = if outcome == "verified" || outcome == "failed" { briefing } else { Briefing::default() };
+            self.knowledge.record(
+                Attempt {
+                    ts_ms: now_ms(),
+                    swarm: self.id.clone(),
+                    cycle: self.cycle.load(std::sync::atomic::Ordering::Relaxed),
+                    agent: r.id.clone(),
+                    task: task.to_string(),
+                    outcome: outcome.to_string(),
+                    files: files.clone(),
+                    failing,
+                    reason,
+                    steps: r.steps,
+                    tokens: r.tokens,
+                },
+                &credit,
+                &flaky,
+            );
+        }
+        if !r.lessons.is_empty() {
+            let added = self.knowledge.add_lessons(&r.lessons, &files, &r.id);
+            self.emit(SwarmEvent::Learned { agent: r.id.clone(), lessons: r.lessons.clone(), added });
+        }
+    }
+
+    async fn improve(self: &Arc<Self>, project: &Arc<throng_engine::Project>, base: &WorkspaceState, tree: &str) -> Result<(WorkspaceState, usize, String)> {
+        let mut integration = base.clone();
+        let mut total = 0;
+        let mut history: Vec<String> = Vec::new();
+        let mut tried: Vec<String> = Vec::new();
+        let mut barren = 0;
+        for cycle in 0..self.spec.max_rounds.max(1) {
+            if self.cancel.is_cancelled() || self.budget.stopped().is_some() {
+                break;
+            }
+            self.cycle.store(cycle, std::sync::atomic::Ordering::Relaxed);
+            self.log(format!("round {}: planning improvements", cycle + 1));
+            let items = self.plan_improvements(project, &integration, tree, cycle, &tried).await?;
+            if items.is_empty() {
+                self.log(format!("round {}: nothing left worth doing", cycle + 1));
+                break;
+            }
+            self.log(format!("round {}: {} improvement(s) in parallel", cycle + 1, items.len()));
+            tried.extend(items.iter().map(|i| i.0.clone()));
+            let (merged, n, s) = self.map_items(project, &integration, tree, items).await?;
+            total += n;
+            integration = merged;
+            barren = if n == 0 { barren + 1 } else { 0 };
+            self.log(format!("round {}: {s}", cycle + 1));
+            history.push(format!("round {}: {s}", cycle + 1));
+            if self.cancel.is_cancelled() {
+                break;
+            }
+            self.reflect(project, &integration, tree, cycle).await;
+            self.knowledge.end_cycle();
+            if barren >= 2 {
+                self.log("two rounds in a row produced no verified change; stopping");
+                break;
+            }
+        }
+        Ok((integration, total, format!("{total} verified improvement(s) merged over {} round(s).\n{}", history.len(), history.join("\n"))))
+    }
+
+    async fn plan_improvements(self: &Arc<Self>, project: &Arc<throng_engine::Project>, state: &WorkspaceState, tree: &str, cycle: usize, tried: &[String]) -> Result<Vec<(String, Vec<String>)>> {
+        let k = self.spec.agents.clamp(2, 64);
+        let digest = self.knowledge.planner_digest(15);
+        let signals = improvement_signals(state);
+        let signal_text = if signals.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "Measured weak spots (from scanning the code; passing tests do not mean these are fine):\n{}\n\n",
+                signals.iter().take(12).map(|s| format!("- {}: {}", s.file, s.reasons.join("; "))).collect::<Vec<_>>().join("\n")
+            )
+        };
+        let fix_kinds = "real bugs, missing tests, panics on bad input, error handling, performance hot spots, confusing code";
+        let grow_kinds = "new features, new commands or subcommands, new tools or utilities the project's users would want, new modules, integrations, options and output formats that fit what the project is for (read the README and docs first)";
+        let (what, kinds, fallback_ok) = match self.spec.ambition {
+            Ambition::Fix => ("improvements to make to this repository right now", format!("Good kinds: {fix_kinds}."), true),
+            Ambition::Grow => (
+                "additions that would most expand what this project can do",
+                format!("Every item must add something new: {grow_kinds}. Do not propose bug fixes or cleanups. A new feature may add new files; name them."),
+                false,
+            ),
+            Ambition::Both => (
+                "changes to make to this repository right now",
+                format!("Make about half the items additions ({grow_kinds}) and the rest hardening ({fix_kinds}). A new feature may add new files; name them."),
+                true,
+            ),
+        };
+        let task = format!(
+            "Find the {k} most valuable {what}. Focus: {goal}
+
+Passing tests are not proof the code is good: read the source, compare what each doc comment promises with what the code does, and look for inputs that would panic or give wrong answers. Each item must be small enough for one agent to finish, independent of the others (they touch different files where possible), and verifiable: the project's tests must still pass afterwards, and every bug fix or new feature must come with tests that exercise it. {kinds}
+
+{signal_text}{digest}
+Return a JSON array of items, each naming the file(s) it changes and exactly what to build or fix.",
+            goal = self.spec.goal
+        );
+        let b = self.knowledge.brief(&self.spec.goal, &[]);
+        let context = if b.text.is_empty() { tree.to_string() } else { format!("{tree}\n\n{}", b.text) };
+        let mut spec = self.spec_for(1000 + cycle, Role::Planner, task, state.clone(), vec![], context);
+        spec.id = format!("planner-{}", cycle + 1);
+        spec.verify = false;
+        spec.max_steps = self.spec.max_steps.min(18);
+        let r = self.run_one(spec, project.clone(), self.cancel.clone()).await;
+        let mut items: Vec<String> = parse_items(&r.summary).or_else(|| r.transcript.iter().rev().find_map(|m| parse_items(&m.content))).unwrap_or_default();
+        let done = |i: &String| tried.contains(i) && self.knowledge.verified_in(&self.id, i);
+        items.retain(|i| i.len() > 12 && !done(i));
+        if items.is_empty() && !fallback_ok {
+            self.log("planner proposed no additions this round");
+        } else if items.is_empty() {
+            // The planner found nothing (small models often stop at "tests pass").
+            // Fall back to the measured weak spots: one agent per weakest file.
+            items = signals
+                .iter()
+                .map(|s| {
+                    format!(
+                        "Improve {}: {}. Read it fully, compare doc comments with behaviour and fix real bugs, make bad input return errors instead of panicking (update callers), and add tests that would have caught each problem. Keep every existing test passing.",
+                        s.file,
+                        s.reasons.join("; ")
+                    )
+                })
+                .filter(|i| !done(i))
+                .take(k)
+                .collect();
+            if !items.is_empty() {
+                self.log(format!("planner proposed nothing; using {} measured weak spot(s) instead", items.len()));
+            }
+        }
+        // Improvement items may add tests anywhere, so they are not scoped;
+        // conflicting edits are caught when results are merged.
+        Ok(items.into_iter().take(k * 2).map(|it| (it, vec![])).collect())
+    }
+
+    /// After a round: an agent reads what happened and writes lessons.
+    async fn reflect(self: &Arc<Self>, project: &Arc<throng_engine::Project>, state: &WorkspaceState, tree: &str, cycle: usize) {
+        let digest = self.knowledge.cycle_digest(&self.id, cycle);
+        if digest.is_empty() {
+            return;
+        }
+        let task = format!(
+            "Round {} of improving this repository just finished. What each agent tried and how the verification engine judged it:\n{digest}\n\nWrite up to 8 lessons that would have made the failed attempts succeed or the successful ones faster: where things live, conventions, traps, which approach worked. Read code to confirm a lesson before writing it. Return them as a JSON array of strings in finish.summary.",
+            cycle + 1
+        );
+        let mut spec = self.spec_for(2000 + cycle, Role::Reflector, task, state.clone(), vec![], tree.to_string());
+        spec.id = format!("reflector-{}", cycle + 1);
+        spec.verify = false;
+        spec.max_steps = self.spec.max_steps.min(10);
+        let r = self.run_one(spec, project.clone(), self.cancel.clone()).await;
+        let mut lessons = parse_items(&r.summary).or_else(|| r.transcript.iter().rev().find_map(|m| parse_items(&m.content))).unwrap_or_default();
+        lessons.extend(r.lessons.iter().cloned());
+        if !lessons.is_empty() {
+            let added = self.knowledge.add_lessons(&lessons, &[], &r.id);
+            self.emit(SwarmEvent::Learned { agent: r.id.clone(), lessons, added });
+        }
+    }
+}
+
+impl AgentSpec {
+    /// Give a worker what the project's knowledge base says about its task.
+    fn briefed(mut self, sw: &Swarm) -> AgentSpec {
+        if sw.spec.learn && (self.role == Role::Worker || self.role == Role::Reviewer) {
+            let b = sw.knowledge.brief(&self.task, &self.scope);
+            if !b.text.is_empty() {
+                self.context = format!("{}\n\n{}", self.context, b.text);
+            }
+            let tools = sw.requests.brief();
+            if !tools.is_empty() {
+                self.context = format!("{}\n\n{}", self.context, tools);
+            }
+            sw.briefs.lock().insert(self.id.clone(), b);
+        }
+        self
+    }
+}
+
+/// Number of test cases in the tree (Rust, Python, JS/TS, Go conventions).
+pub fn count_tests(state: &WorkspaceState) -> usize {
+    let code_ext = ["rs", "py", "js", "ts", "tsx", "go", "java", "kt", "cs"];
+    let mut n = 0;
+    for (p, _) in state.files() {
+        if !code_ext.iter().any(|e| p.ends_with(&format!(".{e}"))) || p.contains("node_modules/") || p.contains("target/") {
+            continue;
+        }
+        let Ok(b) = state.read(&p) else { continue };
+        let t = String::from_utf8_lossy(&b);
+        n += t.matches("#[test]").count() + t.matches("#[tokio::test").count() + t.matches("def test_").count() + t.matches("func Test").count();
+        if p.ends_with(".js") || p.ends_with(".ts") || p.ends_with(".tsx") {
+            n += t.matches("\nit(").count() + t.matches(" it(").count() + t.matches("\ntest(").count() + t.matches(" test(").count();
+        }
+    }
+    n
+}
+
+/// Weak-spot score of the given files (see `improvement_signals`).
+pub fn weakness(state: &WorkspaceState, files: &[String]) -> u32 {
+    improvement_signals(state).into_iter().filter(|s| files.contains(&s.file)).map(|s| s.score).sum()
+}
+
+/// Did going from `before` to `after` measurably improve the code? True when
+/// tests were added or the touched files' weak spots went down.
+pub fn measurable_gain(before: &WorkspaceState, after: &WorkspaceState) -> (bool, String) {
+    let files = changed_between(before, after);
+    let (t0, t1) = (count_tests(before), count_tests(after));
+    let (w0, w1) = (weakness(before, &files), weakness(after, &files));
+    let ok = t1 > t0 || w1 < w0;
+    (ok, format!("tests {t0} -> {t1}, weak-spot score of changed files {w0} -> {w1}"))
+}
+
+/// The part of a failed build/test output that explains it: compiler errors
+/// with their locations, or failed assertions; otherwise the last lines.
+pub fn failure_gist(out: &str) -> String {
+    let lines: Vec<&str> = out.lines().collect();
+    let mut picked: Vec<String> = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        let t = l.trim();
+        let is_err = (t.starts_with("error[") || (t.starts_with("error:") && !t.starts_with("error: could not compile") && !t.starts_with("error: test failed"))) || t.contains("panicked at") || t.starts_with("assertion") || t.starts_with("left:") || t.starts_with("right:") || t.starts_with("E   ") || t.starts_with("FAILED ") || t.starts_with("AssertionError");
+        if is_err {
+            let mut s = t.to_string();
+            if let Some(loc) = lines.get(i + 1).map(|n| n.trim()).filter(|n| n.starts_with("-->")) {
+                s.push(' ');
+                s.push_str(loc);
+            }
+            if !picked.contains(&s) {
+                picked.push(s);
+            }
+        }
+        if picked.len() >= 4 {
+            break;
+        }
+    }
+    if picked.is_empty() {
+        picked = lines.iter().rev().filter(|l| !l.trim().is_empty()).take(6).map(|l| l.trim().to_string()).collect::<Vec<_>>().into_iter().rev().collect();
+    }
+    picked.join(" | ").chars().take(700).collect()
+}
+
+pub struct Signal {
+    pub file: String,
+    pub score: u32,
+    pub reasons: Vec<String>,
+}
+
+/// Cheap, language-aware scan for places that are likely to need work:
+/// calls that panic on bad input, public functions no test mentions, and
+/// TODO markers. Sorted weakest first.
+pub fn improvement_signals(state: &WorkspaceState) -> Vec<Signal> {
+    let files: Vec<String> = state.files().into_iter().map(|f| f.0).collect();
+    let read = |p: &str| state.read(p).ok().map(|b| String::from_utf8_lossy(&b).to_string()).unwrap_or_default();
+    let is_test = |p: &str| p.starts_with("tests/") || p.contains("/tests/") || p.contains("test_") || p.contains("_test.") || p.contains(".test.") || p.contains(".spec.");
+    let code_ext = ["rs", "py", "js", "ts", "tsx", "go", "java", "kt", "cs", "rb", "cpp", "c", "h"];
+    let src: Vec<&String> = files
+        .iter()
+        .filter(|p| code_ext.iter().any(|e| p.ends_with(&format!(".{e}"))) && !is_test(p) && !p.contains("target/") && !p.contains("node_modules/") && !p.starts_with("examples/") && !p.starts_with("benches/"))
+        .collect();
+    let mut test_corpus = String::new();
+    for p in files.iter().filter(|p| is_test(p)) {
+        test_corpus.push_str(&read(p));
+    }
+    let fn_re = regex::Regex::new(r"(?m)^\s*pub\s+(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)|^\s*def\s+([A-Za-z][A-Za-z0-9_]*)|^\s*export\s+(?:async\s+)?function\s+([A-Za-z_][A-Za-z0-9_]*)|^func\s+(?:\([^)]*\)\s*)?([A-Z][A-Za-z0-9_]*)").unwrap();
+    let mut out = Vec::new();
+    for p in src {
+        let text = read(p);
+        if text.len() > 400_000 {
+            continue;
+        }
+        // Unit tests inside the file count as coverage for its own functions.
+        let inline_tests = text.find("#[cfg(test)]").map(|i| text[i..].to_string()).unwrap_or_default();
+        let body = text.find("#[cfg(test)]").map(|i| &text[..i]).unwrap_or(&text);
+        let mut reasons = Vec::new();
+        let mut score = 0u32;
+        let panics = body.matches(".unwrap()").count() + body.matches(".expect(").count() + body.matches("panic!(").count() + body.matches("unreachable!(").count();
+        if panics > 0 {
+            reasons.push(format!("{panics} call(s) that can panic (unwrap/expect/panic!)"));
+            score += panics as u32 * 3;
+        }
+        let mut untested = Vec::new();
+        for c in fn_re.captures_iter(body) {
+            let name = (1..=4).find_map(|i| c.get(i)).map(|m| m.as_str()).unwrap_or("");
+            if name.is_empty() || name == "new" || name == "default" || name.starts_with('_') {
+                continue;
+            }
+            let used = test_corpus.contains(&format!("{name}(")) || test_corpus.contains(&format!(".{name}")) || inline_tests.contains(&format!("{name}("));
+            if !used {
+                untested.push(name.to_string());
+            }
+        }
+        if !untested.is_empty() {
+            score += untested.len() as u32 * 2;
+            reasons.push(format!("public function(s) no test calls: {}", untested.iter().take(8).cloned().collect::<Vec<_>>().join(", ")));
+        }
+        let todos = body.matches("TODO").count() + body.matches("FIXME").count();
+        if todos > 0 {
+            score += todos as u32;
+            reasons.push(format!("{todos} TODO/FIXME"));
+        }
+        if score > 0 {
+            out.push(Signal { file: p.clone(), score, reasons });
+        }
+    }
+    out.sort_by(|a, b| b.score.cmp(&a.score).then(a.file.cmp(&b.file)));
+    out
+}
+
+/// Pull a JSON array of strings out of free text.
+pub fn parse_items(text: &str) -> Option<Vec<String>> {
+    let start = text.find('[')?;
+    let end = text.rfind(']')?;
+    if end <= start {
+        return None;
+    }
+    let slice = &text[start..=end];
+    let v: serde_json::Value = serde_json::from_str(slice).or_else(|_| serde_json::from_str(&crate::agent::repair_json(slice))).ok()?;
+    let arr = v.as_array()?;
+    Some(
+        arr.iter()
+            .filter_map(|x| match x {
+                serde_json::Value::String(s) => Some(s.clone()),
+                serde_json::Value::Object(o) => o.get("task").or(o.get("item")).or(o.get("description")).and_then(|t| t.as_str()).map(String::from),
+                _ => None,
+            })
+            .filter(|s| !s.trim().is_empty())
+            .collect(),
+    )
+}
+
+pub type Results = BTreeMap<String, AgentResult>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use throng_engine::tree::{BaseTree, HashMemo};
+
+    #[test]
+    fn signals_find_panics_and_untested() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("src")).unwrap();
+        std::fs::create_dir_all(d.path().join("tests")).unwrap();
+        std::fs::write(d.path().join("src/lib.rs"), "pub fn used() {}\npub fn lonely(x: &str) -> u32 { x.parse().unwrap() }\n").unwrap();
+        std::fs::write(d.path().join("tests/t.rs"), "#[test] fn t() { used(); }").unwrap();
+        let base = throng_engine::tree::BaseTree::index(d.path(), &throng_engine::tree::HashMemo::default()).unwrap();
+        let sig = improvement_signals(&WorkspaceState::new(base));
+        assert_eq!(sig.len(), 1);
+        assert!(sig[0].reasons.iter().any(|r| r.contains("1 call(s) that can panic")));
+        assert!(sig[0].reasons.iter().any(|r| r.contains("lonely") && !r.contains("used")));
+    }
+
+    #[test]
+    fn gain_requires_tests_or_fewer_weak_spots() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("src")).unwrap();
+        std::fs::write(d.path().join("src/lib.rs"), "pub fn f(x: &str) -> u32 { x.parse().unwrap() }\n").unwrap();
+        let base = WorkspaceState::new(throng_engine::tree::BaseTree::index(d.path(), &throng_engine::tree::HashMemo::default()).unwrap());
+        // unwrap -> panic!: same weakness, no tests: not a gain
+        let swap = base.with_file("src/lib.rs", b"pub fn f(x: &str) -> u32 { x.parse().unwrap_or_else(|_| panic!(\"bad\")) }\n".to_vec());
+        assert!(!measurable_gain(&base, &swap).0);
+        // returns an error instead: weakness drops
+        let fixed = base.with_file("src/lib.rs", b"pub fn f(x: &str) -> Result<u32, std::num::ParseIntError> { x.parse() }\n".to_vec());
+        assert!(measurable_gain(&base, &fixed).0);
+        // adds a test: gain
+        let tested = base.with_file("tests/f.rs", b"#[test] fn t() { assert_eq!(f(\"1\"), 1); }\n".to_vec());
+        assert!(measurable_gain(&base, &tested).0);
+    }
+
+    #[test]
+    fn gist_keeps_the_compiler_error() {
+        let out = "   Compiling x
+error[E0277]: the `?` operator can only be used in a function that returns `Result`
+ --> src/parse.rs:7:74
+  |
+error: could not compile `x` (lib) due to 2 previous errors
+";
+        let g = failure_gist(out);
+        assert!(g.contains("E0277") && g.contains("parse.rs:7:74") && !g.contains("could not compile"), "{g}");
+    }
+
+    #[test]
+    fn items_and_merge() {
+        assert_eq!(parse_items("Plan:\n[\"a\", \"b\"]\nthanks").unwrap(), vec!["a", "b"]);
+        assert_eq!(parse_items("[{\"task\": \"x\"}]").unwrap(), vec!["x"]);
+        assert!(parse_items("none").is_none());
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("a.txt"), "1\n2\n3\n4\n5\n6\n7\n").unwrap();
+        std::fs::write(d.path().join("b.txt"), "b\n").unwrap();
+        let base = WorkspaceState::new(BaseTree::index(d.path(), &HashMemo::default()).unwrap());
+        let x = base.with_file("a.txt", b"one\n2\n3\n4\n5\n6\n7\n".to_vec());
+        let y = base.with_file("a.txt", b"1\n2\n3\n4\n5\n6\nseven\n".to_vec()).with_file("b.txt", b"B\n".to_vec());
+        let m = merge_into(&base, &base, &x).unwrap();
+        let m = merge_into(&m, &base, &y).unwrap();
+        assert_eq!(String::from_utf8(m.read("a.txt").unwrap()).unwrap(), "one\n2\n3\n4\n5\n6\nseven\n");
+        assert_eq!(m.read("b.txt").unwrap(), b"B\n");
+        let z = base.with_file("a.txt", b"uno\n2\n3\n4\n5\n6\n7\n".to_vec());
+        assert!(merge_into(&m, &base, &z).is_err());
+    }
+}

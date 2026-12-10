@@ -1,0 +1,124 @@
+//! Events the harness emits while a swarm runs (UI, CLI and logs consume them).
+
+use crate::bus::BusMessage;
+use crate::guard::GuardEvent;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentState {
+    Queued,
+    Thinking,
+    Tool,
+    Checking,
+    Verified,
+    Failed,
+    Blocked,
+    Done,
+    Stopped,
+}
+
+impl AgentState {
+    pub fn code(self) -> u8 {
+        match self {
+            AgentState::Queued => 0,
+            AgentState::Thinking => 1,
+            AgentState::Tool => 2,
+            AgentState::Checking => 3,
+            AgentState::Verified => 4,
+            AgentState::Failed => 5,
+            AgentState::Blocked => 6,
+            AgentState::Done => 7,
+            AgentState::Stopped => 8,
+        }
+    }
+    pub fn is_terminal(self) -> bool {
+        matches!(self, AgentState::Verified | AgentState::Failed | AgentState::Done | AgentState::Stopped)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UnitBrief {
+    pub unit: String,
+    pub ok: bool,
+    pub exit_code: i32,
+    pub passed: u32,
+    pub failed: u32,
+    pub cached: bool,
+    pub ran_for: String,
+    pub ran_at_ms: u64,
+    pub failing: Vec<String>,
+    pub flaky: Vec<String>,
+    pub output_tail: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CheckBrief {
+    pub profile: String,
+    pub ok: bool,
+    pub outcome: String,
+    pub summary: String,
+    pub wait_ms: u64,
+    pub state_id: String,
+    pub units: Vec<UnitBrief>,
+}
+
+impl CheckBrief {
+    pub fn from(r: &throng_engine::CheckResult, agent: &str) -> CheckBrief {
+        CheckBrief {
+            profile: r.profile.clone(),
+            ok: r.ok,
+            outcome: format!("{:?}", r.outcome).to_lowercase(),
+            summary: r.summary.clone(),
+            wait_ms: r.wait_ms,
+            state_id: r.state_id.clone(),
+            units: r
+                .units
+                .iter()
+                .map(|u| {
+                    let c = u.counts.clone().unwrap_or_default();
+                    let tail: String = {
+                        let lines: Vec<&str> = u.output.lines().collect();
+                        let n = lines.len();
+                        lines[n.saturating_sub(if u.ok { 6 } else { 40 })..].join("\n")
+                    };
+                    UnitBrief {
+                        unit: u.unit.clone(),
+                        ok: u.ok,
+                        exit_code: u.exit_code,
+                        passed: c.passed,
+                        failed: c.failed,
+                        cached: u.ran_for != agent || r.outcome == throng_engine::Outcome::Hit,
+                        ran_for: u.ran_for.clone(),
+                        ran_at_ms: u.ran_at_ms,
+                        failing: u.failing.iter().take(50).cloned().collect(),
+                        flaky: u.flaky.clone(),
+                        output_tail: tail,
+                    }
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SwarmEvent {
+    SwarmStarted { swarm: String, goal: String, pattern: String, agents: usize, repo: String, provider: String, model: String },
+    AgentSpawned { agent: String, idx: usize, role: String, task: String },
+    AgentState { agent: String, state: AgentState, detail: String },
+    Token { agent: String, text: String },
+    ToolCall { agent: String, call_id: String, name: String, args: String },
+    ToolResult { agent: String, call_id: String, name: String, ok: bool, preview: String, diff: Option<String> },
+    Check { agent: String, check: CheckBrief },
+    Guard { event: GuardEvent },
+    Bus { message: BusMessage },
+    AgentDone { agent: String, state: AgentState, summary: String, files_changed: usize, added: usize, removed: usize, steps: usize, tokens: u64 },
+    Merge { agents: Vec<String>, ok: bool, detail: String },
+    /// An agent asked the user to install a tool.
+    ToolRequested { agent: String, name: String, why: String, install: String, votes: usize },
+    /// An agent (or the reflector) wrote lessons into the project's knowledge base.
+    Learned { agent: String, lessons: Vec<String>, added: usize },
+    Log { level: String, text: String },
+    SwarmDone { swarm: String, status: String, winner: Option<String>, branch: Option<String>, summary: String, verified: Option<CheckBrief>, wall_ms: u64 },
+}

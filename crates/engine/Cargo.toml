@@ -1,0 +1,30 @@
+[package]
+name = "throng-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Multi-core verification engine: content-addressed check cache, coalescing, core-pinned priority scheduling, warm build slots."
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+blake3.workspace = true
+rayon.workspace = true
+ignore.workspace = true
+globset.workspace = true
+parking_lot.workspace = true
+tracing.workspace = true
+toml = "0.8"
+file-id = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_StationsAndDesktops", "Win32_Graphics_Gdi"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[[bin]]
+name = "throng-bench"
+path = "src/bin/throng-bench.rs"

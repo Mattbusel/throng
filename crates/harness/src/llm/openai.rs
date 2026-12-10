@@ -1,0 +1,151 @@
+//! OpenAI-compatible chat completions (OpenAI, vLLM, llama.cpp server, LM Studio, OpenRouter...).
+
+use super::*;
+use futures::StreamExt;
+use serde_json::json;
+use std::collections::BTreeMap;
+use std::time::Instant;
+
+pub struct OpenAi {
+    base: String,
+    key: Option<String>,
+    price: Option<(f64, f64)>,
+    http: reqwest::Client,
+}
+
+impl OpenAi {
+    pub fn new(base: Option<String>, key: Option<String>, price: Option<(f64, f64)>) -> Result<OpenAi> {
+        let base = base.unwrap_or_else(|| "https://api.openai.com/v1".into());
+        let key = key.filter(|k| !k.is_empty()).or_else(|| std::env::var("OPENAI_API_KEY").ok());
+        Ok(OpenAi { base: base.trim_end_matches('/').to_string(), key, price, http: http_client() })
+    }
+}
+
+#[async_trait::async_trait]
+impl Provider for OpenAi {
+    fn id(&self) -> &str {
+        "openai"
+    }
+    fn kind(&self) -> &str {
+        "openai"
+    }
+    fn price(&self, _model: &str) -> Option<(f64, f64)> {
+        self.price
+    }
+
+    async fn chat(&self, req: &ChatRequest, on_delta: Delta<'_>) -> std::result::Result<ChatResponse, ProviderError> {
+        let t0 = Instant::now();
+        let messages: Vec<serde_json::Value> = if req.native_tools {
+            req.messages
+                .iter()
+                .map(|m| match m.role {
+                    Role::Tool => json!({"role": "tool", "tool_call_id": m.tool_call_id, "content": m.content}),
+                    Role::Assistant if !m.tool_calls.is_empty() => json!({
+                        "role": "assistant",
+                        "content": if m.content.is_empty() { serde_json::Value::Null } else { json!(m.content) },
+                        "tool_calls": m.tool_calls.iter().map(|c| json!({"id": c.id, "type": "function", "function": {"name": c.name, "arguments": c.args.to_string()}})).collect::<Vec<_>>()
+                    }),
+                    Role::Assistant => json!({"role": "assistant", "content": m.content}),
+                    Role::System => json!({"role": "system", "content": m.content}),
+                    Role::User => json!({"role": "user", "content": m.content}),
+                })
+                .collect()
+        } else {
+            super::ollama::flatten_for_text(&req.messages).into_iter().map(|(r, c)| json!({"role": r, "content": c})).collect()
+        };
+        let mut body = json!({
+            "model": req.model,
+            "messages": messages,
+            "stream": true,
+            "stream_options": {"include_usage": true},
+            "max_tokens": req.max_tokens,
+        });
+        if let Some(t) = req.temperature {
+            body["temperature"] = json!(t);
+        }
+        if let Some(s) = req.seed {
+            body["seed"] = json!(s);
+        }
+        if req.native_tools && !req.tools.is_empty() {
+            body["tools"] = json!(req
+                .tools
+                .iter()
+                .map(|t| json!({"type": "function", "function": {"name": t.name, "description": t.description, "parameters": t.parameters}}))
+                .collect::<Vec<_>>());
+        }
+        let mut rb = self.http.post(format!("{}/chat/completions", self.base)).json(&body);
+        if let Some(k) = &self.key {
+            rb = rb.bearer_auth(k);
+        }
+        let resp = rb.send().await.map_err(ProviderError::network)?;
+        let status = resp.status().as_u16();
+        if status != 200 {
+            let ra = retry_after(resp.headers());
+            let text = resp.text().await.unwrap_or_default();
+            return Err(ProviderError::from_status(status, text, ra));
+        }
+        let mut out = ChatResponse::default();
+        let mut calls: BTreeMap<u64, (String, String, String)> = BTreeMap::new();
+        let mut sse = SseParser::new();
+        let mut stream = resp.bytes_stream();
+        let mut first = true;
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(ProviderError::network)?;
+            for data in sse.push(&chunk) {
+                if data == "[DONE]" {
+                    continue;
+                }
+                let Ok(v) = serde_json::from_str::<serde_json::Value>(&data) else { continue };
+                if let Some(u) = v.get("usage").filter(|u| !u.is_null()) {
+                    out.usage.input_tokens = u["prompt_tokens"].as_u64().unwrap_or(0);
+                    out.usage.output_tokens = u["completion_tokens"].as_u64().unwrap_or(0);
+                }
+                let Some(choice) = v["choices"].get(0) else { continue };
+                let d = &choice["delta"];
+                if let Some(c) = d["content"].as_str() {
+                    if !c.is_empty() {
+                        if first {
+                            out.ttft_ms = t0.elapsed().as_millis() as u64;
+                            first = false;
+                        }
+                        out.text.push_str(c);
+                        on_delta(c);
+                    }
+                }
+                if let Some(tc) = d["tool_calls"].as_array() {
+                    for c in tc {
+                        let idx = c["index"].as_u64().unwrap_or(0);
+                        let e = calls.entry(idx).or_default();
+                        if let Some(id) = c["id"].as_str() {
+                            e.0 = id.to_string();
+                        }
+                        if let Some(n) = c["function"]["name"].as_str() {
+                            e.1.push_str(n);
+                        }
+                        if let Some(a) = c["function"]["arguments"].as_str() {
+                            e.2.push_str(a);
+                        }
+                    }
+                }
+                if let Some(r) = choice["finish_reason"].as_str() {
+                    out.stop = r.to_string();
+                }
+            }
+        }
+        for (i, (id, name, args)) in calls {
+            let args = serde_json::from_str(&args).unwrap_or(json!({"_raw": args}));
+            out.tool_calls.push(ToolCall { id: if id.is_empty() { format!("call_{i}") } else { id }, name, args });
+        }
+        out.total_ms = t0.elapsed().as_millis() as u64;
+        Ok(out)
+    }
+
+    async fn list_models(&self) -> Result<Vec<String>> {
+        let mut rb = self.http.get(format!("{}/models", self.base));
+        if let Some(k) = &self.key {
+            rb = rb.bearer_auth(k);
+        }
+        let v: serde_json::Value = rb.send().await?.json().await?;
+        Ok(v["data"].as_array().map(|a| a.iter().filter_map(|m| m["id"].as_str().map(String::from)).collect()).unwrap_or_default())
+    }
+}

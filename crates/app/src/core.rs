@@ -1,0 +1,778 @@
+//! Shared application core: one engine, one model scheduler, many swarms.
+//! The desktop shell (Tauri) and the local bridge (HTTP + WebSocket) are two
+//! thin front doors onto this same object.
+
+use anyhow::{anyhow, Result};
+use parking_lot::Mutex;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use throng_engine::{Engine, EngineConfig, EngineEvent};
+use throng_harness::events::{AgentState, CheckBrief, SwarmEvent};
+use throng_harness::llm::sched::{Budget, LlmScheduler};
+use throng_harness::llm::{build_provider, ProviderConfig};
+use throng_harness::ollama_mgr::ManagedOllama;
+use throng_harness::{Pattern, Swarm, SwarmResult, SwarmSpec};
+use tokio::sync::broadcast;
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+pub const DEFAULT_IMPROVE_GOAL: &str = "Make this project better: fix real bugs, add tests for untested behaviour, improve error handling and performance, and make confusing code clearer. Keep every existing test passing.";
+pub const DEFAULT_GROW_GOAL: &str = "Grow this project: build the new features, commands, tools and integrations its users would want next, each with tests that exercise it. Keep every existing test passing.";
+pub const DEFAULT_BOTH_GOAL: &str = "Make this project better and bigger: build the new features, commands, tools and integrations its users would want next, and fix real bugs, missing tests and error handling in what exists. Every change comes with tests. Keep every existing test passing.";
+
+#[derive(Default)]
+struct AgentHistory {
+    items: VecDeque<Value>,
+    text_bytes: usize,
+}
+
+impl AgentHistory {
+    fn push(&mut self, v: Value) {
+        self.items.push_back(v);
+        while self.items.len() > 600 {
+            self.items.pop_front();
+        }
+    }
+    fn token(&mut self, t: &str) {
+        if self.text_bytes > 400_000 {
+            return;
+        }
+        self.text_bytes += t.len();
+        if let Some(last) = self.items.back_mut() {
+            if last["kind"] == "text" {
+                let s = last["text"].as_str().unwrap_or("").to_string() + t;
+                last["text"] = json!(s);
+                return;
+            }
+        }
+        self.push(json!({"kind": "text", "text": t}));
+    }
+}
+
+#[derive(Default)]
+struct Pending {
+    events: Vec<Value>,
+    tokens: Vec<(String, String, String)>,
+    engine: Vec<Value>,
+}
+
+pub struct Core {
+    pub engine: Engine,
+    pub sched: Arc<LlmScheduler>,
+    swarms: Mutex<HashMap<String, Arc<Swarm>>>,
+    order: Mutex<Vec<String>>,
+    results: Mutex<HashMap<String, SwarmResult>>,
+    hub: broadcast::Sender<Arc<String>>,
+    pending: Mutex<Pending>,
+    history: Mutex<HashMap<String, AgentHistory>>,
+    activity: Mutex<HashMap<String, HashMap<String, u32>>>,
+    /// Per swarm: the last notable things that happened, as plain lines.
+    notable: Mutex<HashMap<String, VecDeque<String>>>,
+    keys: Mutex<HashMap<String, String>>,
+    ollama: tokio::sync::Mutex<Option<ManagedOllama>>,
+    started: Instant,
+}
+
+#[derive(Deserialize)]
+struct StartArgs {
+    repo: String,
+    #[serde(default)]
+    goal: String,
+    /// Improve pattern: how many plan -> work -> reflect rounds.
+    #[serde(default)]
+    rounds: Option<usize>,
+    /// Read and write the project's knowledge base (default on).
+    #[serde(default)]
+    learn: Option<bool>,
+    /// Make better: "fix", "grow" or "both" (default both).
+    #[serde(default)]
+    ambition: Option<String>,
+    /// Path prefixes agents may change, e.g. ["src/"].
+    #[serde(default)]
+    writable: Vec<String>,
+    /// Target: commit each round's progress into the repo with its numbers.
+    #[serde(default)]
+    ledger: bool,
+    /// Stop after this many minutes.
+    #[serde(default)]
+    minutes: Option<f64>,
+    /// Target: minutes per round.
+    #[serde(default)]
+    round_minutes: Option<f64>,
+    #[serde(default = "d_pattern")]
+    pattern: String,
+    #[serde(default = "d_agents")]
+    agents: usize,
+    #[serde(default = "d_kind")]
+    provider: String,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    base_url: Option<String>,
+    #[serde(default)]
+    api_key: Option<String>,
+    #[serde(default)]
+    concurrency: Option<usize>,
+    #[serde(default)]
+    rpm: Option<u32>,
+    #[serde(default)]
+    budget_tokens: Option<u64>,
+    #[serde(default)]
+    budget_usd: Option<f64>,
+    #[serde(default)]
+    max_steps: Option<usize>,
+    #[serde(default)]
+    items: Option<String>,
+    #[serde(default)]
+    allow_network: bool,
+    #[serde(default)]
+    allow_git_push: bool,
+    #[serde(default)]
+    allow_secrets: bool,
+    #[serde(default)]
+    apply: bool,
+    #[serde(default)]
+    tuned_ollama: Option<usize>,
+    #[serde(default)]
+    num_ctx: Option<u32>,
+}
+
+fn d_pattern() -> String {
+    "fanout".into()
+}
+fn d_agents() -> usize {
+    8
+}
+fn d_kind() -> String {
+    "ollama".into()
+}
+
+pub fn default_model(kind: &str) -> &'static str {
+    match kind {
+        "anthropic" => throng_harness::llm::anthropic::DEFAULT_MODEL,
+        "openai" => "gpt-4o-mini",
+        "claude-code" => "opus",
+        _ => "qwen3.8:27b",
+    }
+}
+
+impl Core {
+    pub fn new(data_dir: Option<PathBuf>) -> Arc<Core> {
+        let dir = data_dir.unwrap_or_else(throng_engine::default_data_dir);
+        let engine = Engine::new(EngineConfig::default_in(dir));
+        let (hub, _) = broadcast::channel(4096);
+        let core = Arc::new(Core {
+            engine,
+            sched: Arc::new(LlmScheduler::new()),
+            swarms: Mutex::new(HashMap::new()),
+            order: Mutex::new(Vec::new()),
+            results: Mutex::new(HashMap::new()),
+            hub,
+            pending: Mutex::new(Pending::default()),
+            history: Mutex::new(HashMap::new()),
+            activity: Mutex::new(HashMap::new()),
+            notable: Mutex::new(HashMap::new()),
+            keys: Mutex::new(HashMap::new()),
+            ollama: tokio::sync::Mutex::new(None),
+            started: Instant::now(),
+        });
+        core.clone().spawn_pumps();
+        core
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<Arc<String>> {
+        self.hub.subscribe()
+    }
+
+    fn spawn_pumps(self: Arc<Self>) {
+        // Engine events -> pending batch.
+        let me = self.clone();
+        let mut erx = self.engine.subscribe();
+        tokio::spawn(async move {
+            loop {
+                match erx.recv().await {
+                    Ok(e) => {
+                        let keep = !matches!(e, EngineEvent::JobPhase { .. });
+                        if keep || true {
+                            me.pending.lock().engine.push(serde_json::to_value(&e).unwrap_or(Value::Null));
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => break,
+                }
+            }
+        });
+        // Flush batches at 20 Hz, metrics at 2 Hz, field at 10 Hz.
+        let me = self.clone();
+        tokio::spawn(async move {
+            let mut tick = 0u64;
+            let mut iv = tokio::time::interval(Duration::from_millis(50));
+            iv.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                iv.tick().await;
+                tick += 1;
+                me.flush();
+                if tick % 2 == 0 {
+                    me.send_field();
+                }
+                if tick % 10 == 0 {
+                    let m = me.metrics();
+                    let _ = me.hub.send(Arc::new(m.to_string()));
+                }
+            }
+        });
+    }
+
+    fn flush(&self) {
+        let p = std::mem::take(&mut *self.pending.lock());
+        if p.events.is_empty() && p.tokens.is_empty() && p.engine.is_empty() {
+            return;
+        }
+        // Coalesce token deltas per agent into one string per batch.
+        let mut merged: Vec<(String, String, String)> = Vec::new();
+        for (s, a, t) in p.tokens {
+            if let Some(last) = merged.iter_mut().find(|x| x.0 == s && x.1 == a) {
+                last.2.push_str(&t);
+            } else {
+                merged.push((s, a, t));
+            }
+        }
+        let tokens: Vec<Value> = merged.into_iter().map(|(s, a, t)| json!({"swarm": s, "agent": a, "text": t})).collect();
+        let msg = json!({"t": "batch", "events": p.events, "tokens": tokens, "engine": p.engine});
+        let _ = self.hub.send(Arc::new(msg.to_string()));
+    }
+
+    fn active_swarm(&self) -> Option<Arc<Swarm>> {
+        let order = self.order.lock();
+        let swarms = self.swarms.lock();
+        order.last().and_then(|id| swarms.get(id).cloned())
+    }
+
+    fn send_field(&self) {
+        let Some(s) = self.active_swarm() else { return };
+        let snap = s.snapshot.lock().clone();
+        if snap.agents.is_empty() {
+            return;
+        }
+        let act = self.activity.lock().remove(&s.id).unwrap_or_default();
+        let states: String = snap.agents.iter().map(|a| char::from(b'0' + a.state.code())).collect();
+        let activity: String = snap.agents.iter().map(|a| {
+            let n = act.get(&a.id).copied().unwrap_or(0);
+            char::from(b'0' + (n.min(9) as u8))
+        }).collect();
+        let ids: Vec<&str> = snap.agents.iter().map(|a| a.id.as_str()).collect();
+        let msg = json!({"t": "field", "swarm": s.id, "ids": ids, "states": states, "activity": activity});
+        let _ = self.hub.send(Arc::new(msg.to_string()));
+    }
+
+    pub fn metrics(&self) -> Value {
+        let llm = self.sched.metrics();
+        let es = self.engine.snapshot();
+        let running = es.jobs.iter().filter(|j| j.running).count();
+        let queued = es.jobs.len() - running;
+        let swarm = self.active_swarm().map(|s| {
+            let snap = s.snapshot.lock();
+            let count = |f: &dyn Fn(AgentState) -> bool| snap.agents.iter().filter(|a| f(a.state)).count();
+            json!({
+                "id": s.id,
+                "status": snap.status,
+                "total": snap.agents.len(),
+                "alive": count(&|st| !st.is_terminal()),
+                "verified": count(&|st| st == AgentState::Verified),
+                "failed": count(&|st| st == AgentState::Failed),
+                "blocked": snap.agents.iter().map(|a| a.blocked).sum::<usize>(),
+                "tokens": s.budget.tokens(),
+                "cost": s.budget.cost_usd(),
+                "budget_tokens": s.budget.cfg.max_tokens,
+                "budget_usd": s.budget.cfg.max_cost_usd,
+                "stop_reason": s.budget.stopped(),
+                "elapsed_ms": crate::core::now_ms().saturating_sub(snap.started_ms),
+            })
+        });
+        let mem = throng_engine::cpu::memory().map(|(a, t)| json!({"avail": a, "total": t}));
+        json!({
+            "t": "metrics",
+            "uptime_ms": self.started.elapsed().as_millis() as u64,
+            "llm": llm,
+            "engine": es.stats,
+            "cache_entries": es.cache_entries,
+            "jobs_running": running,
+            "jobs_queued": queued,
+            "swarm": swarm,
+            "mem": mem,
+            "process_mem": process_memory(),
+        })
+    }
+
+    fn attach(self: &Arc<Self>, s: Arc<Swarm>) {
+        let me = self.clone();
+        let mut rx = s.subscribe();
+        let sid = s.id.clone();
+        tokio::spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(e) => {
+                        me.record(&sid, &e);
+                        let done = matches!(e, SwarmEvent::SwarmDone { .. });
+                        if let SwarmEvent::Token { agent, text } = e {
+                            me.pending.lock().tokens.push((sid.clone(), agent, text));
+                        } else {
+                            let mut v = serde_json::to_value(&e).unwrap_or(Value::Null);
+                            v["swarm"] = json!(sid);
+                            me.pending.lock().events.push(v);
+                        }
+                        if done {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(n)) => {
+                        me.pending.lock().events.push(json!({"type": "log", "level": "warn", "text": format!("UI skipped {n} events under load"), "swarm": sid}));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+    }
+
+    /// The swarm's recent notable events, oldest first.
+    pub fn notable(&self, sid: &str, n: usize) -> Vec<String> {
+        self.notable.lock().get(sid).map(|q| q.iter().rev().take(n).rev().cloned().collect()).unwrap_or_default()
+    }
+
+    fn note(&self, sid: &str, line: String) {
+        let mut m = self.notable.lock();
+        let q = m.entry(sid.to_string()).or_default();
+        q.push_back(line);
+        while q.len() > 300 {
+            q.pop_front();
+        }
+    }
+
+    fn record(&self, sid: &str, e: &SwarmEvent) {
+        let t = (crate::core::now_ms() / 1000) % 86_400;
+        let ts = format!("{:02}:{:02}:{:02}Z", t / 3600, (t / 60) % 60, t % 60);
+        match e {
+            SwarmEvent::Check { agent, check } => self.note(sid, format!("{ts} {agent} check: {}", check.summary)),
+            SwarmEvent::Guard { event } if event.blocked => self.note(sid, format!("{ts} {} guard blocked [{}]: {}", event.agent, event.rule, event.detail.chars().take(160).collect::<String>())),
+            SwarmEvent::AgentDone { agent, state, summary, files_changed, added, removed, steps, .. } => {
+                self.note(sid, format!("{ts} {agent} {state:?} after {steps} steps, {files_changed} file(s) +{added} -{removed}: {}", summary.chars().take(200).collect::<String>()))
+            }
+            SwarmEvent::Merge { agents, ok, detail } => self.note(sid, format!("{ts} merge of {} agent(s) {}: {}", agents.len(), if *ok { "ok" } else { "failed" }, detail.chars().take(200).collect::<String>())),
+            SwarmEvent::Log { level, text } => self.note(sid, format!("{ts} [{level}] {}", text.chars().take(240).collect::<String>())),
+            SwarmEvent::ToolRequested { agent, name, why, votes, .. } => self.note(sid, format!("{ts} {agent} asks the user to install {name} ({votes} vote(s)): {}", why.chars().take(160).collect::<String>())),
+            SwarmEvent::Learned { agent, lessons, added } => self.note(sid, format!("{ts} {agent} learned {} ({} new): {}", lessons.len(), added, lessons.iter().map(|l| l.chars().take(120).collect::<String>()).collect::<Vec<_>>().join(" | "))),
+            SwarmEvent::Bus { message } => self.note(sid, format!("{ts} {} -> {}: {}", message.from, message.to, message.text.chars().take(200).collect::<String>())),
+            SwarmEvent::SwarmDone { status, summary, wall_ms, .. } => self.note(sid, format!("{ts} swarm {status} in {:.1}s: {}", *wall_ms as f64 / 1000.0, summary.chars().take(240).collect::<String>())),
+            _ => {}
+        }
+        let key = |a: &str| format!("{sid}/{a}");
+        let mut h = self.history.lock();
+        match e {
+            SwarmEvent::Token { agent, text } => {
+                h.entry(key(agent)).or_default().token(text);
+                *self.activity.lock().entry(sid.to_string()).or_default().entry(agent.clone()).or_default() += 1;
+            }
+            SwarmEvent::ToolCall { agent, call_id, name, args } => h.entry(key(agent)).or_default().push(json!({"kind": "tool", "call_id": call_id, "name": name, "args": args})),
+            SwarmEvent::ToolResult { agent, call_id, ok, preview, diff, .. } => {
+                let hist = h.entry(key(agent)).or_default();
+                if let Some(item) = hist.items.iter_mut().rev().find(|i| i["kind"] == "tool" && i["call_id"] == json!(call_id)) {
+                    item["ok"] = json!(ok);
+                    item["result"] = json!(preview);
+                    item["diff"] = json!(diff);
+                }
+            }
+            SwarmEvent::Check { agent, check } => h.entry(key(agent)).or_default().push(json!({"kind": "check", "check": check})),
+            SwarmEvent::AgentState { agent, state, detail } => {
+                if matches!(state, AgentState::Blocked | AgentState::Verified | AgentState::Failed | AgentState::Stopped) {
+                    h.entry(key(agent)).or_default().push(json!({"kind": "state", "state": state, "detail": detail}));
+                }
+            }
+            SwarmEvent::Guard { event } => h.entry(key(&event.agent)).or_default().push(json!({"kind": "guard", "event": event})),
+            SwarmEvent::AgentSpawned { agent, task, role, .. } => h.entry(key(agent)).or_default().push(json!({"kind": "task", "task": task, "role": role})),
+            SwarmEvent::AgentDone { agent, state, summary, .. } => h.entry(key(agent)).or_default().push(json!({"kind": "done", "state": state, "summary": summary})),
+            SwarmEvent::Learned { agent, lessons, added } => h.entry(key(agent)).or_default().push(json!({"kind": "learned", "lessons": lessons, "added": added})),
+            _ => {}
+        }
+    }
+
+    pub async fn start(self: &Arc<Self>, args: Value) -> Result<String> {
+        let mut a: StartArgs = serde_json::from_value(args)?;
+        let pattern: Pattern = a.pattern.parse()?;
+        let ambition = throng_harness::Ambition::parse(a.ambition.as_deref().unwrap_or(""))?;
+        if a.goal.trim().is_empty() {
+            if pattern == Pattern::Improve {
+                a.goal = match ambition {
+                    throng_harness::Ambition::Fix => DEFAULT_IMPROVE_GOAL,
+                    throng_harness::Ambition::Grow => DEFAULT_GROW_GOAL,
+                    throng_harness::Ambition::Both => DEFAULT_BOTH_GOAL,
+                }
+                .to_string();
+            } else {
+                return Err(anyhow!("a goal is required for this pattern"));
+            }
+        }
+        let kind = a.provider.to_ascii_lowercase();
+        let mut key = a.api_key.clone().filter(|k| !k.is_empty());
+        if let Some(k) = &key {
+            self.keys.lock().insert(kind.clone(), k.clone());
+        } else {
+            key = self.keys.lock().get(&kind).cloned();
+        }
+        let mut base_url = a.base_url.clone().filter(|b| !b.is_empty());
+        if kind == "ollama" && base_url.is_none() {
+            if let Some(par) = a.tuned_ollama.filter(|p| *p > 0) {
+                base_url = Some(self.ensure_tuned_ollama(par).await?);
+            }
+        }
+        let provider = ProviderConfig {
+            kind: kind.clone(),
+            base_url,
+            api_key: key,
+            model: a.model.clone().filter(|m| !m.is_empty()).unwrap_or_else(|| default_model(&kind).to_string()),
+            concurrency: a.concurrency.or(a.tuned_ollama.filter(|p| *p > 0)),
+            rpm: a.rpm,
+            price_in: None,
+            price_out: None,
+        };
+        let mut spec = SwarmSpec::new(PathBuf::from(&a.repo), &a.goal, pattern, a.agents.clamp(1, 5000), provider);
+        spec.budget = Budget { max_tokens: a.budget_tokens, max_cost_usd: a.budget_usd, per_agent_tokens: None };
+        spec.guard.allow_network = a.allow_network;
+        spec.guard.allow_git_push = a.allow_git_push;
+        spec.guard.allow_secrets = a.allow_secrets;
+        spec.apply = a.apply;
+        spec.items = a.items.filter(|s| !s.is_empty());
+        spec.num_ctx = a.num_ctx;
+        if let Some(m) = a.max_steps {
+            spec.max_steps = m.clamp(2, 200);
+        }
+        if let Some(r) = a.rounds {
+            spec.max_rounds = r.clamp(1, 1000);
+        } else if pattern == Pattern::Improve {
+            spec.max_rounds = 3;
+        }
+        if let Some(l) = a.learn {
+            spec.learn = l;
+        }
+        spec.ambition = ambition;
+        spec.writable = a.writable.iter().map(|w| w.trim().replace('\\', "/")).filter(|w| !w.is_empty()).collect();
+        spec.ledger = a.ledger;
+        spec.round_secs = a.round_minutes.filter(|m| *m > 0.0).map(|m| (m * 60.0) as u64);
+        spec.time_limit_secs = a.minutes.filter(|m| *m > 0.0).map(|m| (m * 60.0) as u64);
+
+        let swarm = Swarm::prepare(spec, self.engine.clone(), self.sched.clone()).await?;
+        let id = swarm.id.clone();
+        self.swarms.lock().insert(id.clone(), swarm.clone());
+        self.order.lock().push(id.clone());
+        self.attach(swarm.clone());
+        let me = self.clone();
+        tokio::spawn(async move {
+            match swarm.run().await {
+                Ok(r) => {
+                    me.results.lock().insert(r.id.clone(), r);
+                }
+                Err(e) => tracing::error!("swarm failed: {e:#}"),
+            }
+        });
+        Ok(id)
+    }
+
+    pub async fn ensure_tuned_ollama(&self, parallel: usize) -> Result<String> {
+        let mut g = self.ollama.lock().await;
+        if let Some(m) = g.as_ref() {
+            if m.parallel == parallel {
+                return Ok(m.base_url.clone());
+            }
+        }
+        *g = None;
+        let m = ManagedOllama::start(11435, parallel).await?;
+        let url = m.base_url.clone();
+        *g = Some(m);
+        Ok(url)
+    }
+
+    pub fn swarm(&self, id: Option<&str>) -> Option<Arc<Swarm>> {
+        match id {
+            Some(i) if !i.is_empty() => self.swarms.lock().get(i).cloned(),
+            _ => self.active_swarm(),
+        }
+    }
+
+    pub fn result(&self, id: &str) -> Option<SwarmResult> {
+        self.results.lock().get(id).cloned()
+    }
+
+    /// Single entry point for the UI (Tauri invoke or bridge POST).
+    pub async fn call(self: &Arc<Self>, cmd: &str, args: Value) -> Result<Value> {
+        let s = |k: &str| args.get(k).and_then(|v| v.as_str()).map(String::from);
+        match cmd {
+            "env" => Ok(self.env_info().await),
+            "models" => {
+                let kind = s("kind").unwrap_or_else(|| "ollama".into());
+                let key = s("api_key").filter(|k| !k.is_empty()).or_else(|| self.keys.lock().get(&kind).cloned());
+                let cfg = ProviderConfig { kind: kind.clone(), base_url: s("base_url").filter(|b| !b.is_empty()), api_key: key, model: String::new(), concurrency: None, rpm: None, price_in: None, price_out: None };
+                if kind == "anthropic" {
+                    return Ok(json!(["claude-opus-5", "claude-sonnet-5", "claude-haiku-4-5", "claude-opus-5-5", "claude-fable-5-1"]));
+                }
+                let p = build_provider(&cfg)?;
+                let models = tokio::time::timeout(Duration::from_secs(5), p.list_models()).await.map_err(|_| anyhow!("timed out listing models"))??;
+                Ok(json!(models))
+            }
+            "set_key" => {
+                let kind = s("kind").ok_or_else(|| anyhow!("kind required"))?;
+                self.keys.lock().insert(kind, s("key").unwrap_or_default());
+                Ok(json!(true))
+            }
+            "start" => Ok(json!({"id": self.start(args).await?})),
+            "stop" => {
+                let sw = self.swarm(s("id").as_deref()).ok_or_else(|| anyhow!("no such swarm"))?;
+                sw.stop();
+                Ok(json!(true))
+            }
+            "snapshot" => {
+                let sw = self.swarm(s("id").as_deref());
+                match sw {
+                    Some(sw) => {
+                        let snap = sw.snapshot.lock().clone();
+                        let result = self.result(&sw.id);
+                        // `patch` is a file in the run folder; send its text for the UI.
+                        let patch_text = result.as_ref().and_then(|r| r.patch.as_ref()).and_then(|p| std::fs::read_to_string(p).ok()).map(|t| t.chars().take(200_000).collect::<String>());
+                        Ok(json!({"swarm": snap, "result": result, "patch_text": patch_text, "spec": {"repo": sw.spec.repo, "provider": sw.spec.provider.kind, "model": sw.spec.provider.model, "agents": sw.spec.agents, "pattern": sw.spec.pattern, "budget": sw.spec.budget}}))
+                    }
+                    None => Ok(Value::Null),
+                }
+            }
+            "agent" => {
+                let sw = self.swarm(s("id").as_deref()).ok_or_else(|| anyhow!("no such swarm"))?;
+                let agent = s("agent").ok_or_else(|| anyhow!("agent required"))?;
+                let row = sw.snapshot.lock().agents.iter().find(|a| a.id == agent).cloned();
+                let items: Vec<Value> = self.history.lock().get(&format!("{}/{}", sw.id, agent)).map(|h| h.items.iter().cloned().collect()).unwrap_or_default();
+                Ok(json!({"row": row, "items": items}))
+            }
+            "engine" => Ok(serde_json::to_value(self.engine.snapshot())?),
+            "guard" => {
+                let sw = self.swarm(s("id").as_deref()).ok_or_else(|| anyhow!("no such swarm"))?;
+                Ok(serde_json::to_value(sw.guard.log())?)
+            }
+            "bus" => {
+                let sw = self.swarm(s("id").as_deref()).ok_or_else(|| anyhow!("no such swarm"))?;
+                Ok(serde_json::to_value(sw.bus.all())?)
+            }
+            "runs" => {
+                let order = self.order.lock().clone();
+                let swarms = self.swarms.lock();
+                let v: Vec<Value> = order
+                    .iter()
+                    .rev()
+                    .filter_map(|id| swarms.get(id))
+                    .map(|sw| {
+                        let snap = sw.snapshot.lock();
+                        json!({"id": sw.id, "goal": snap.goal, "status": snap.status, "agents": snap.agents.len(), "started_ms": snap.started_ms})
+                    })
+                    .collect();
+                Ok(json!(v))
+            }
+            "engine_check" => {
+                let repo = PathBuf::from(s("repo").ok_or_else(|| anyhow!("repo required"))?);
+                let profile = s("profile");
+                let r = self.engine_check(&repo, profile.as_deref(), "external").await?;
+                Ok(serde_json::to_value(r)?)
+            }
+            "metrics" => Ok(self.metrics()),
+            "history" => Ok(json!(self.history_list(args.get("limit").and_then(|v| v.as_u64()).unwrap_or(60) as usize))),
+            "run_result" => {
+                let id = s("id").ok_or_else(|| anyhow!("id required"))?;
+                self.run_result(&id)
+            }
+            "tool_requests" => Ok(serde_json::to_value(self.tool_requests().list())?),
+            "tool_request" => {
+                let id = s("id").ok_or_else(|| anyhow!("id required"))?;
+                let status = match s("status").as_deref() {
+                    Some("installed") => throng_harness::requests::RequestStatus::Installed,
+                    Some("dismissed") => throng_harness::requests::RequestStatus::Dismissed,
+                    _ => throng_harness::requests::RequestStatus::Open,
+                };
+                Ok(json!(self.tool_requests().set_status(&id, status)))
+            }
+            "knowledge" => {
+                let repo = PathBuf::from(s("repo").ok_or_else(|| anyhow!("repo required"))?);
+                Ok(self.knowledge(&repo).view())
+            }
+            "forget" => {
+                let repo = PathBuf::from(s("repo").ok_or_else(|| anyhow!("repo required"))?);
+                self.knowledge(&repo).forget();
+                Ok(json!(true))
+            }
+            "apply" => {
+                let files = self.apply(s("id").as_deref())?;
+                Ok(json!({"applied": files}))
+            }
+            other => Err(anyhow!("unknown command '{other}'")),
+        }
+    }
+
+    /// Write a finished swarm's verified change into the user's repo, refusing
+    /// if any file it touches was edited since the swarm's snapshot.
+    pub fn apply(&self, id: Option<&str>) -> Result<Vec<String>> {
+        let sw = self.swarm(id).ok_or_else(|| anyhow!("no such swarm"))?;
+        let r = self.result(&sw.id).ok_or_else(|| anyhow!("swarm {} has not finished", sw.id))?;
+        if r.applied {
+            return Err(anyhow!("already applied"));
+        }
+        if !r.verified.as_ref().map(|v| v.ok).unwrap_or(false) {
+            return Err(anyhow!("swarm {} has no verified change to apply (status: {})", sw.id, r.status));
+        }
+        let state = sw.final_state.lock().clone().ok_or_else(|| anyhow!("no change recorded"))?;
+        let files = throng_harness::repo::apply_checked(&sw.spec.repo, &state)?;
+        if let Some(r) = self.results.lock().get_mut(&sw.id) {
+            r.applied = true;
+        }
+        Ok(files)
+    }
+
+    /// Past runs from any throng process (app, terminal, MCP), newest first,
+    /// read from the run folders on disk.
+    pub fn history_list(&self, limit: usize) -> Vec<Value> {
+        let dir = self.engine.config().data_dir.join("runs");
+        let Ok(rd) = std::fs::read_dir(&dir) else { return vec![] };
+        let mut runs: Vec<(std::time::SystemTime, PathBuf)> = rd.flatten().filter(|e| e.path().is_dir()).map(|e| (e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), e.path())).collect();
+        runs.sort_by(|a, b| b.0.cmp(&a.0));
+        runs.into_iter()
+            .take(limit)
+            .map(|(when, path)| {
+                let id = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                // The first event names the goal, repo and model.
+                let started: Value = std::fs::read_to_string(path.join("events.jsonl"))
+                    .ok()
+                    .and_then(|t| t.lines().next().and_then(|l| serde_json::from_str(l).ok()))
+                    .unwrap_or(Value::Null);
+                let result: Value = std::fs::read_to_string(path.join("result.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+                let modified_ms = when.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+                json!({
+                    "id": id,
+                    "goal": started["goal"],
+                    "repo": started["repo"],
+                    "pattern": started["pattern"],
+                    "agents": started["agents"],
+                    "model": format!("{}/{}", started["provider"].as_str().unwrap_or(""), started["model"].as_str().unwrap_or("")),
+                    "status": result["status"].as_str().unwrap_or(if self.swarms.lock().contains_key(&id) { "running" } else { "interrupted" }),
+                    "summary": result["summary"],
+                    "wall_ms": result["wall_ms"],
+                    "tokens": result["tokens"],
+                    "verified_agents": result["verified_agents"],
+                    "modified_ms": modified_ms,
+                })
+            })
+            .collect()
+    }
+
+    /// A finished run's result and patch, from disk.
+    pub fn run_result(&self, id: &str) -> Result<Value> {
+        if id.contains(['/', '\\', '.']) {
+            return Err(anyhow!("bad run id"));
+        }
+        let dir = self.engine.config().data_dir.join("runs").join(id);
+        let result: Value = std::fs::read_to_string(dir.join("result.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).ok_or_else(|| anyhow!("run {id} has no result"))?;
+        let patch = result["patch"].as_str().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| t.chars().take(200_000).collect::<String>());
+        Ok(json!({"result": result, "patch_text": patch}))
+    }
+
+    /// Tools agents have asked the user to install.
+    pub fn tool_requests(&self) -> Arc<throng_harness::requests::ToolRequests> {
+        throng_harness::requests::ToolRequests::open(&self.engine.config().data_dir)
+    }
+
+    /// The knowledge base for a repository (what swarms have learned about it).
+    pub fn knowledge(&self, repo: &std::path::Path) -> Arc<throng_harness::knowledge::Knowledge> {
+        throng_harness::knowledge::Knowledge::open(&self.engine.config().data_dir, repo)
+    }
+
+    /// Wait until a swarm has a result, or the timeout passes.
+    pub async fn wait_result(&self, id: &str, timeout: Duration) -> Option<SwarmResult> {
+        let t0 = Instant::now();
+        loop {
+            if let Some(r) = self.result(id) {
+                return Some(r);
+            }
+            if t0.elapsed() >= timeout {
+                return None;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+
+    /// Text of a finished swarm's patch file, if it produced one.
+    pub fn patch_text(&self, id: &str) -> Option<String> {
+        self.result(id).and_then(|r| r.patch).and_then(|p| std::fs::read_to_string(p).ok())
+    }
+
+    pub async fn engine_check(&self, repo: &std::path::Path, profile: Option<&str>, agent: &str) -> Result<CheckBrief> {
+        Ok(CheckBrief::from(&self.engine_check_full(repo, profile, agent).await?, agent))
+    }
+
+    /// A check of a directory through the shared engine, with full per-test detail.
+    pub async fn engine_check_full(&self, repo: &std::path::Path, profile: Option<&str>, agent: &str) -> Result<throng_engine::CheckResult> {
+        let base = throng_harness::repo::snapshot(repo, &self.engine.instance_dir())?;
+        let name = repo.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        let project = self.engine.open_project(&base, &name)?;
+        self.engine.ensure_ready(&project).await?;
+        let st = throng_engine::tree::WorkspaceState::new(project.base.clone());
+        let prof = profile.unwrap_or(project.default_profile()).to_string();
+        self.engine.check(&project, &st, &prof, agent, throng_engine::Priority::Blocking, false).await
+    }
+
+    pub async fn env_info(&self) -> Value {
+        let topo = self.engine.topology().clone();
+        let ollama_url = std::env::var("OLLAMA_HOST").ok().map(|h| if h.starts_with("http") { h } else { format!("http://{h}") }).unwrap_or_else(|| "http://127.0.0.1:11434".into());
+        let reachable = throng_harness::ollama_mgr::reachable(&ollama_url).await;
+        let models = if reachable {
+            let p = throng_harness::llm::ollama::Ollama::new(Some(ollama_url.clone()));
+            use throng_harness::llm::Provider;
+            tokio::time::timeout(Duration::from_secs(3), p.list_models()).await.ok().and_then(|r| r.ok()).unwrap_or_default()
+        } else {
+            vec![]
+        };
+        let limits_path = self.engine.config().data_dir.join("limits.json");
+        let limits: Value = std::fs::read_to_string(&limits_path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+        json!({
+            "version": VERSION,
+            "topology": topo,
+            "memory": throng_engine::cpu::memory().map(|(a, t)| json!({"avail": a, "total": t})),
+            "ollama": {"url": ollama_url, "reachable": reachable, "models": models},
+            "keys": {
+                "anthropic": std::env::var("ANTHROPIC_API_KEY").is_ok() || self.keys.lock().contains_key("anthropic"),
+                "openai": std::env::var("OPENAI_API_KEY").is_ok() || self.keys.lock().contains_key("openai"),
+            },
+            "data_dir": self.engine.config().data_dir,
+            "limits": limits,
+            "default_models": {"ollama": default_model("ollama"), "anthropic": default_model("anthropic"), "openai": default_model("openai")},
+        })
+    }
+}
+
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// (working set, private bytes) of this process.
+#[cfg(windows)]
+pub fn process_memory() -> Value {
+    use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    unsafe {
+        let mut c: PROCESS_MEMORY_COUNTERS_EX = std::mem::zeroed();
+        c.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+        if GetProcessMemoryInfo(GetCurrentProcess(), &mut c as *mut _ as *mut _, c.cb) == 0 {
+            return Value::Null;
+        }
+        json!({"working_set": c.WorkingSetSize, "private": c.PrivateUsage})
+    }
+}
+
+#[cfg(not(windows))]
+pub fn process_memory() -> Value {
+    Value::Null
+}

@@ -1,0 +1,215 @@
+{
+  "mode": "naive",
+  "agents": 5,
+  "slots": 5,
+  "setup_ms": 689,
+  "rounds": [
+    {
+      "name": "r1",
+      "wall_ms": 163049,
+      "cpu_ms": 2080763,
+      "samples": [
+        {
+          "agent": 0,
+          "ms": 162381,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "ran"
+        },
+        {
+          "agent": 1,
+          "ms": 163049,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "ran"
+        },
+        {
+          "agent": 2,
+          "ms": 141744,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "ran"
+        },
+        {
+          "agent": 3,
+          "ms": 162511,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "ran"
+        },
+        {
+          "agent": 4,
+          "ms": 127088,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "ran"
+        }
+      ],
+      "p50_ms": 162381,
+      "p95_ms": 163049,
+      "max_ms": 163049
+    },
+    {
+      "name": "r2",
+      "wall_ms": 154194,
+      "cpu_ms": 1186280,
+      "samples": [
+        {
+          "agent": 0,
+          "ms": 153647,
+          "ok": true,
+          "passed": 1771,
+          "failed": 0,
+          "outcome": "ran"
+        },
+        {
+          "agent": 1,
+          "ms": 150491,
+          "ok": true,
+          "passed": 1771,
+          "failed": 0,
+          "outcome": "ran"
+        },
+        {
+          "agent": 2,
+          "ms": 154193,
+          "ok": true,
+          "passed": 1771,
+          "failed": 0,
+          "outcome": "ran"
+        },
+        {
+          "agent": 3,
+          "ms": 153927,
+          "ok": true,
+          "passed": 1771,
+          "failed": 0,
+          "outcome": "ran"
+        },
+        {
+          "agent": 4,
+          "ms": 154041,
+          "ok": true,
+          "passed": 1771,
+          "failed": 0,
+          "outcome": "ran"
+        }
+      ],
+      "p50_ms": 153927,
+      "p95_ms": 154193,
+      "max_ms": 154193
+    },
+    {
+      "name": "r3",
+      "wall_ms": 329458,
+      "cpu_ms": 2077123,
+      "samples": [
+        {
+          "agent": 0,
+          "ms": 328966,
+          "ok": false,
+          "passed": 1765,
+          "failed": 5,
+          "outcome": "ran"
+        },
+        {
+          "agent": 1,
+          "ms": 329312,
+          "ok": false,
+          "passed": 1769,
+          "failed": 1,
+          "outcome": "ran"
+        },
+        {
+          "agent": 2,
+          "ms": 329222,
+          "ok": false,
+          "passed": 1767,
+          "failed": 3,
+          "outcome": "ran"
+        },
+        {
+          "agent": 3,
+          "ms": 328966,
+          "ok": false,
+          "passed": 1765,
+          "failed": 5,
+          "outcome": "ran"
+        },
+        {
+          "agent": 4,
+          "ms": 329457,
+          "ok": false,
+          "passed": 1767,
+          "failed": 3,
+          "outcome": "ran"
+        }
+      ],
+      "p50_ms": 329222,
+      "p95_ms": 329457,
+      "max_ms": 329457
+    },
+    {
+      "name": "r4",
+      "wall_ms": 389954,
+      "cpu_ms": 2314888,
+      "samples": [
+        {
+          "agent": 0,
+          "ms": 388781,
+          "ok": false,
+          "passed": 1767,
+          "failed": 3,
+          "outcome": "ran"
+        },
+        {
+          "agent": 1,
+          "ms": 389648,
+          "ok": false,
+          "passed": 1766,
+          "failed": 4,
+          "outcome": "ran"
+        },
+        {
+          "agent": 2,
+          "ms": 389722,
+          "ok": false,
+          "passed": 1763,
+          "failed": 7,
+          "outcome": "ran"
+        },
+        {
+          "agent": 3,
+          "ms": 389953,
+          "ok": false,
+          "passed": 1766,
+          "failed": 4,
+          "outcome": "ran"
+        },
+        {
+          "agent": 4,
+          "ms": 389852,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "ran"
+        }
+      ],
+      "p50_ms": 389722,
+      "p95_ms": 389953,
+      "max_ms": 389953
+    }
+  ],
+  "total_wall_ms": 1036716,
+  "total_cpu_ms": 7659054,
+  "disk_bytes": 13949778968,
+  "peak_ram_delta_bytes": 25021198336,
+  "min_available_ram_bytes": 0,
+  "priority_agent_ms": 388781,
+  "engine_stats": null
+}

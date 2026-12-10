@@ -1,0 +1,407 @@
+//! `throng mcp`: a Model Context Protocol server on stdio.
+//!
+//! Lets Claude Code (or any MCP client) run swarms and use the verification
+//! engine as tools. Register it once:
+//!
+//!   claude mcp add throng --scope user -- throng mcp
+//!
+//! stdout carries only JSON-RPC messages (one per line); everything else goes
+//! to stderr.
+
+use crate::core::Core;
+use anyhow::{anyhow, Result};
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+const PROTOCOLS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
+
+fn tools() -> Value {
+    let repo = json!({"type": "string", "description": "Absolute path of the repository folder. Never modified unless you call throng_apply."});
+    let id = json!({"type": "string", "description": "Swarm id from throng_swarm. Omit for the most recent swarm."});
+    json!([
+        {
+            "name": "throng_swarm",
+            "description": "Start a swarm of coding agents on a repository. Each agent works in its own isolated overlay of the repo; every build/test goes through throng's shared verification engine (content-addressed cache, merged identical runs, hidden desktop so tests never open windows). Fan-out: all agents attack the same goal and the best verified change wins. Returns immediately with an id; follow with throng_status (it can block until done). The user's files are not touched until throng_apply.",
+            "inputSchema": {"type": "object", "required": ["repo", "goal"], "properties": {
+                "repo": repo,
+                "goal": {"type": "string", "description": "What the swarm must achieve, stated so a test run can confirm it."},
+                "agents": {"type": "integer", "minimum": 1, "maximum": 5000, "description": "Number of agents (default 6)."},
+                "pattern": {"type": "string", "enum": ["fanout", "map", "pipeline", "continuous", "improve"], "description": "fanout (default): same goal, best verified wins. map: one agent per item. pipeline: plan, implement, review. continuous: coordinator keeps spawning work until the budget ends. improve: self-improving rounds (see throng_improve)."},
+                "items": {"type": "string", "description": "map pattern: newline-separated work items (or a glob of files)."},
+                "provider": {"type": "string", "enum": ["ollama", "anthropic", "openai"], "description": "Model provider (default ollama, local and free)."},
+                "model": {"type": "string", "description": "Model name (default: qwen3.8:27b for ollama)."},
+                "base_url": {"type": "string", "description": "openai provider: base URL of an OpenAI-compatible server."},
+                "max_steps": {"type": "integer", "description": "Tool steps per agent (default 24)."},
+                "budget_tokens": {"type": "integer", "description": "Stop the swarm after this many tokens."},
+                "budget_usd": {"type": "number", "description": "Stop the swarm after this spend (hosted providers)."},
+                "concurrency": {"type": "integer", "description": "Max concurrent model requests."}
+            }}
+        },
+        {
+            "name": "throng_improve",
+            "description": "\"Make it better\": start a self-improving swarm on a repository. Each round a planner picks the most valuable work using what earlier rounds learned: new features, commands, tools and integrations (ambition grow), fixes for bugs, missing tests and error handling (ambition fix), or a mix (both, the default), as many agents as needed work them in parallel, only engine-verified changes are merged, and a reflection agent writes lessons into the project's knowledge base. Lessons are measured (shown to some agents, withheld from others) so only ones that raise the success rate survive. Returns an id; follow with throng_status. Nothing touches the user's files until throng_apply.",
+            "inputSchema": {"type": "object", "required": ["repo"], "properties": {
+                "repo": repo,
+                "focus": {"type": "string", "description": "Optional: what to prioritise (e.g. 'error handling in the parser'). Default: general improvement."},
+                "agents": {"type": "integer", "minimum": 1, "maximum": 5000, "description": "Agents working in parallel per round (default 6)."},
+                "rounds": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "Plan -> work -> reflect rounds (default 3)."},
+                "ambition": {"type": "string", "enum": ["both", "grow", "fix"], "description": "grow: build new features, commands, tools and integrations. fix: harden what exists. both (default): about half each."},
+                "provider": {"type": "string", "enum": ["ollama", "anthropic", "openai"]},
+                "model": {"type": "string"},
+                "budget_tokens": {"type": "integer"},
+                "budget_usd": {"type": "number"}
+            }}
+        },
+        {
+            "name": "throng_knowledge",
+            "description": "What swarms have learned about a repository: lessons with their measured effect on agent success, how many agents have worked on it, recent attempts and why they failed, files that tend to break tests, flaky tests. Read this before working on a repo throng has seen.",
+            "inputSchema": {"type": "object", "required": ["repo"], "properties": {"repo": repo, "attempts": {"type": "integer", "description": "How many recent attempts to include (default 15)."}}}
+        },
+        {
+            "name": "throng_forge",
+            "description": "Forge a new command-line tool. Describe it and give examples (arguments, optional stdin, the exact expected stdout and exit code); the examples become acceptance tests the swarm cannot edit. throng scaffolds a Rust crate in ~/throng-tools/<name>, runs a swarm (Claude Code agents by default) until every acceptance test passes, then builds it and installs it in ~/throng-tools/bin, where later swarms and Claude Code can use it. The tool's git history records every round. Returns the swarm id; follow with throng_status, then throng_forged.",
+            "inputSchema": {"type": "object", "required": ["name", "description", "usage", "examples"], "properties": {
+                "name": {"type": "string", "description": "a-z, 0-9 and '-', e.g. 'csv-stats'."},
+                "description": {"type": "string", "description": "What the tool does, precisely."},
+                "usage": {"type": "string", "description": "Command-line usage, e.g. 'csv-stats <file> [--column NAME]'."},
+                "examples": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["stdout"], "properties": {
+                    "args": {"type": "array", "items": {"type": "string"}},
+                    "stdin": {"type": "string"},
+                    "stdout": {"type": "string", "description": "Exact expected output (trailing whitespace ignored)."},
+                    "exit": {"type": "integer", "description": "Expected exit code (default 0)."}
+                }}},
+                "provider": {"type": "string", "enum": ["claude-code", "ollama", "anthropic", "openai"], "description": "Who builds it (default claude-code: Claude Code agents on the user's login)."},
+                "model": {"type": "string", "description": "e.g. opus or sonnet for claude-code."},
+                "agents": {"type": "integer", "minimum": 1, "maximum": 16, "description": "Agents per round (default 2)."},
+                "minutes": {"type": "number", "description": "Time limit (default 30)."}
+            }}
+        },
+        {
+            "name": "throng_forged",
+            "description": "Tools throng has forged: name, what it does, usage, status (building, ready, failed), acceptance tests passed, and the installed binary's path. Ready tools can be run directly from that path.",
+            "inputSchema": {"type": "object", "properties": {}}
+        },
+        {
+            "name": "throng_tool_requests",
+            "description": "Open-source tools the swarm's agents asked the user to install, with why and a suggested install command, most requested first. throng never installs anything itself; relay these to the user if they would help.",
+            "inputSchema": {"type": "object", "properties": {}}
+        },
+        {
+            "name": "throng_status",
+            "description": "Progress of a swarm: counts by agent state, each agent's state and last check, and recent notable events. Pass wait_seconds to block until the swarm finishes (or that many seconds pass); when finished the result is included.",
+            "inputSchema": {"type": "object", "properties": {"id": id, "wait_seconds": {"type": "integer", "minimum": 0, "maximum": 600, "description": "Block up to this long for the swarm to finish (default 0)."}}}
+        },
+        {
+            "name": "throng_result",
+            "description": "Final result of a finished swarm: status, winner, the engine's verification of the final change, and the full patch text.",
+            "inputSchema": {"type": "object", "properties": {"id": id}}
+        },
+        {
+            "name": "throng_agent",
+            "description": "One agent's transcript: its task, reasoning text, tool calls with results and diffs, and checks. Use it to see why an agent failed.",
+            "inputSchema": {"type": "object", "required": ["agent"], "properties": {"id": id, "agent": {"type": "string", "description": "Agent id, e.g. w-3."}, "last": {"type": "integer", "description": "Only the last N items (default 40)."}}}
+        },
+        {
+            "name": "throng_apply",
+            "description": "Write a finished swarm's verified change into the repository's working tree. Refuses, writing nothing, if any file it touches was edited since the swarm started. Only call this when the user wants the change applied.",
+            "inputSchema": {"type": "object", "properties": {"id": id}}
+        },
+        {
+            "name": "throng_stop",
+            "description": "Stop a running swarm. Agents finish their current step; the result is still recorded.",
+            "inputSchema": {"type": "object", "properties": {"id": id}}
+        },
+        {
+            "name": "throng_verify",
+            "description": "Run a repository's build and tests through the verification engine and return real results (exit codes, pass/fail counts, failing test names, output tails). Results are cached by content, so re-running unchanged code is instant, and a changed file re-runs only the test units that depend on it. Rust projects are understood natively; other languages via a throng.toml [check.NAME] run=... entry. Test processes run on a hidden desktop and cannot open windows.",
+            "inputSchema": {"type": "object", "required": ["repo"], "properties": {"repo": repo, "profile": {"type": "string", "description": "Check profile: test (default for Rust), check, clippy, fmt, build, or a throng.toml name."}}}
+        },
+        {
+            "name": "throng_env",
+            "description": "What throng can use on this machine: CPU lanes, memory, whether Ollama is running and which models it has, which hosted-provider keys are set.",
+            "inputSchema": {"type": "object", "properties": {}}
+        }
+    ])
+}
+
+fn text(v: impl Into<String>) -> Value {
+    json!({"content": [{"type": "text", "text": v.into()}]})
+}
+
+fn error_text(v: impl Into<String>) -> Value {
+    json!({"content": [{"type": "text", "text": v.into()}], "isError": true})
+}
+
+fn clip(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        s.to_string()
+    } else {
+        format!("{}… [{} more chars]", s.chars().take(n).collect::<String>(), s.chars().count() - n)
+    }
+}
+
+async fn status(core: &Arc<Core>, id: Option<&str>, wait: u64) -> Result<Value> {
+    let sw = core.swarm(id).ok_or_else(|| anyhow!("no swarm yet; start one with throng_swarm"))?;
+    if wait > 0 {
+        core.wait_result(&sw.id, Duration::from_secs(wait)).await;
+    }
+    let snap = sw.snapshot.lock().clone();
+    let mut counts = std::collections::BTreeMap::<String, usize>::new();
+    for a in &snap.agents {
+        *counts.entry(format!("{:?}", a.state).to_lowercase()).or_default() += 1;
+    }
+    let agents: Vec<Value> = snap
+        .agents
+        .iter()
+        .take(60)
+        .map(|a| {
+            json!({"id": a.id, "role": a.role, "state": a.state, "steps": a.steps, "tokens": a.tokens, "checks": a.checks, "last_check_ok": a.check_ok,
+                   "files": a.files, "added": a.added, "removed": a.removed, "detail": clip(&a.detail, 160), "summary": clip(&a.summary, 240)})
+        })
+        .collect();
+    let result = core.result(&sw.id);
+    Ok(json!({
+        "id": sw.id,
+        "status": snap.status,
+        "goal": snap.goal,
+        "agents_total": snap.agents.len(),
+        "by_state": counts,
+        "tokens": sw.budget.tokens(),
+        "cost_usd": sw.budget.cost_usd(),
+        "agents": agents,
+        "recent_events": core.notable(&sw.id, 25),
+        "finished": result.is_some(),
+        "result": result.map(|r| json!({"status": r.status, "winner": r.winner, "verified_agents": r.verified_agents, "summary": r.summary, "verified": r.verified.map(|v| v.summary), "applied": r.applied, "wall_ms": r.wall_ms})),
+        "next": if core.result(&sw.id).is_some() { "call throng_result for the patch, then throng_apply if the user wants it" } else { "call throng_status again with wait_seconds to block until done" },
+    }))
+}
+
+async fn call(core: &Arc<Core>, name: &str, a: &Value) -> Result<Value> {
+    let s = |k: &str| a.get(k).and_then(|v| v.as_str()).map(String::from).filter(|x| !x.is_empty());
+    match name {
+        "throng_swarm" => {
+            let repo = s("repo").ok_or_else(|| anyhow!("repo is required"))?;
+            let goal = s("goal").ok_or_else(|| anyhow!("goal is required"))?;
+            let mut args = json!({"repo": repo, "goal": goal, "agents": a.get("agents").and_then(|v| v.as_u64()).unwrap_or(6)});
+            for k in ["pattern", "items", "provider", "model", "base_url"] {
+                if let Some(v) = s(k) {
+                    args[k] = json!(v);
+                }
+            }
+            for k in ["max_steps", "budget_tokens", "concurrency"] {
+                if let Some(v) = a.get(k).and_then(|v| v.as_u64()) {
+                    args[k] = json!(v);
+                }
+            }
+            if let Some(v) = a.get("budget_usd").and_then(|v| v.as_f64()) {
+                args["budget_usd"] = json!(v);
+            }
+            let id = core.start(args).await?;
+            let sw = core.swarm(Some(&id)).expect("swarm");
+            Ok(text(serde_json::to_string_pretty(&json!({
+                "id": id, "agents": sw.spec.agents, "pattern": format!("{:?}", sw.spec.pattern).to_lowercase(), "provider": sw.spec.provider.kind, "model": sw.spec.provider.model,
+                "next": "call throng_status with this id and wait_seconds (up to 600) to follow it"
+            }))?))
+        }
+        "throng_improve" => {
+            let repo = s("repo").ok_or_else(|| anyhow!("repo is required"))?;
+            let mut args = json!({"repo": repo, "goal": s("focus").unwrap_or_default(), "pattern": "improve", "agents": a.get("agents").and_then(|v| v.as_u64()).unwrap_or(6)});
+            for k in ["provider", "model", "ambition"] {
+                if let Some(v) = s(k) {
+                    args[k] = json!(v);
+                }
+            }
+            for k in ["rounds", "budget_tokens"] {
+                if let Some(v) = a.get(k).and_then(|v| v.as_u64()) {
+                    args[k] = json!(v);
+                }
+            }
+            if let Some(v) = a.get("budget_usd").and_then(|v| v.as_f64()) {
+                args["budget_usd"] = json!(v);
+            }
+            let id = core.start(args).await?;
+            let sw = core.swarm(Some(&id)).expect("swarm");
+            let k = sw.knowledge.view();
+            Ok(text(serde_json::to_string_pretty(&json!({
+                "id": id, "agents_per_round": sw.spec.agents, "rounds": sw.spec.max_rounds, "model": format!("{}/{}", sw.spec.provider.kind, sw.spec.provider.model),
+                "knowledge_so_far": {"lessons": k["lessons"].as_array().map(|a| a.len()).unwrap_or(0), "agents_before": k["agents"], "file": format!("{}", sw.knowledge.dir.join("KNOWLEDGE.md").display())},
+                "next": "call throng_status with this id and wait_seconds to follow it; throng_knowledge shows what it learned"
+            }))?))
+        }
+        "throng_tool_requests" => Ok(text(serde_json::to_string_pretty(&core.tool_requests().list())?)),
+        "throng_forge" => {
+            let r: crate::forge::ForgeRequest = serde_json::from_value(a.clone())?;
+            let (id, dir) = crate::forge::start(core, &r).await?;
+            let (c, r2, id2) = (core.clone(), r.clone(), id.clone());
+            tokio::spawn(async move {
+                let _ = crate::forge::finish(&c, &r2, &id2, &dir).await;
+            });
+            Ok(text(serde_json::to_string_pretty(&json!({
+                "id": id, "tool": r.name, "dir": throng_harness::forge::home().join(&r.name),
+                "next": "follow with throng_status (wait_seconds up to 600); when it finishes, throng_forged shows the installed binary"
+            }))?))
+        }
+        "throng_forged" => Ok(text(serde_json::to_string_pretty(&crate::forge::listing())?)),
+        "throng_knowledge" => {
+            let repo = PathBuf::from(s("repo").ok_or_else(|| anyhow!("repo is required"))?);
+            let mut v = core.knowledge(&repo).view();
+            let n = a.get("attempts").and_then(|x| x.as_u64()).unwrap_or(15) as usize;
+            if let Some(arr) = v["attempts"].as_array_mut() {
+                arr.truncate(n);
+            }
+            Ok(text(serde_json::to_string_pretty(&v)?))
+        }
+        "throng_status" => {
+            let wait = a.get("wait_seconds").and_then(|v| v.as_u64()).unwrap_or(0).min(600);
+            Ok(text(serde_json::to_string_pretty(&status(core, s("id").as_deref(), wait).await?)?))
+        }
+        "throng_result" => {
+            let sw = core.swarm(s("id").as_deref()).ok_or_else(|| anyhow!("no such swarm"))?;
+            let r = core.result(&sw.id).ok_or_else(|| anyhow!("swarm {} is still {}; use throng_status with wait_seconds", sw.id, sw.snapshot.lock().status))?;
+            let patch = core.patch_text(&sw.id);
+            let v = json!({
+                "id": r.id, "status": r.status, "winner": r.winner, "verified_agents": r.verified_agents, "agents": r.agents,
+                "verified": r.verified, "applied": r.applied, "branch": r.branch, "wall_ms": r.wall_ms, "tokens": r.tokens, "cost_usd": r.cost_usd,
+                "summary": r.summary, "run_dir": r.run_dir,
+                "patch": patch.map(|p| clip(&p, 60_000)),
+            });
+            Ok(text(serde_json::to_string_pretty(&v)?))
+        }
+        "throng_agent" => {
+            let agent = s("agent").ok_or_else(|| anyhow!("agent is required"))?;
+            let v = core.call("agent", json!({"id": s("id"), "agent": agent})).await?;
+            let last = a.get("last").and_then(|v| v.as_u64()).unwrap_or(40) as usize;
+            let items = v["items"].as_array().cloned().unwrap_or_default();
+            let skip = items.len().saturating_sub(last);
+            let lines: Vec<String> = items[skip..]
+                .iter()
+                .map(|it| match it["kind"].as_str().unwrap_or("") {
+                    "text" => format!("[text] {}", clip(it["text"].as_str().unwrap_or("").trim(), 1500)),
+                    "tool" => format!(
+                        "[tool {}] {} -> {}{}",
+                        it["name"].as_str().unwrap_or(""),
+                        clip(it["args"].as_str().unwrap_or(""), 300),
+                        match it["ok"].as_bool() { Some(true) => "ok: ", Some(false) => "error: ", None => "(running)" },
+                        clip(it["result"].as_str().unwrap_or(""), 800)
+                    ) + &it["diff"].as_str().map(|d| format!("\n{}", clip(d, 3000))).unwrap_or_default(),
+                    "check" => format!("[check] {}", it["check"]["summary"].as_str().unwrap_or("")),
+                    "state" => format!("[state] {} {}", it["state"].as_str().unwrap_or(""), it["detail"].as_str().unwrap_or("")),
+                    "guard" => format!("[guard] {}", it["event"]["detail"].as_str().unwrap_or("")),
+                    "task" => format!("[task] {}", it["task"].as_str().unwrap_or("")),
+                    "done" => format!("[done] {} {}", it["state"].as_str().unwrap_or(""), it["summary"].as_str().unwrap_or("")),
+                    k => format!("[{k}]"),
+                })
+                .collect();
+            let row = &v["row"];
+            Ok(text(format!("{} ({}) state={} steps={} tokens={}\n\n{}", agent, row["role"].as_str().unwrap_or("?"), row["state"].as_str().unwrap_or("?"), row["steps"], row["tokens"], lines.join("\n\n"))))
+        }
+        "throng_apply" => {
+            let files = core.apply(s("id").as_deref())?;
+            Ok(text(format!("applied to the working tree: {}", files.join(", "))))
+        }
+        "throng_stop" => {
+            let sw = core.swarm(s("id").as_deref()).ok_or_else(|| anyhow!("no such swarm"))?;
+            sw.stop();
+            Ok(text(format!("stopping swarm {}", sw.id)))
+        }
+        "throng_verify" => {
+            let repo = PathBuf::from(s("repo").ok_or_else(|| anyhow!("repo is required"))?);
+            let r = core.engine_check(&repo, s("profile").as_deref(), "claude").await?;
+            let mut out = format!("{}\n", r.summary);
+            for u in &r.units {
+                out.push_str(&format!(
+                    "\n{} {}  exit {}  {} passed, {} failed{}{}",
+                    if u.ok { "ok  " } else { "FAIL" },
+                    u.unit,
+                    u.exit_code,
+                    u.passed,
+                    u.failed,
+                    if u.cached { "  (cached)" } else { "" },
+                    if u.flaky.is_empty() { String::new() } else { format!("  flaky: {}", u.flaky.join(", ")) }
+                ));
+                if !u.ok {
+                    if !u.failing.is_empty() {
+                        out.push_str(&format!("\n  failing: {}", u.failing.join(", ")));
+                    }
+                    out.push_str(&format!("\n  output tail:\n{}", u.output_tail.lines().map(|l| format!("    {l}")).collect::<Vec<_>>().join("\n")));
+                }
+            }
+            Ok(if r.ok { text(out) } else { error_text(out) })
+        }
+        "throng_env" => Ok(text(serde_json::to_string_pretty(&core.env_info().await)?)),
+        other => Err(anyhow!("unknown tool {other}")),
+    }
+}
+
+pub async fn serve(data_dir: Option<PathBuf>) -> Result<i32> {
+    let core = Core::new(data_dir);
+    let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    // One writer so concurrent tool calls never interleave on stdout.
+    let writer = tokio::spawn(async move {
+        let mut out = tokio::io::stdout();
+        while let Some(m) = rx.recv().await {
+            if out.write_all(m.as_bytes()).await.is_err() || out.write_all(b"\n").await.is_err() || out.flush().await.is_err() {
+                break;
+            }
+        }
+    });
+    while let Ok(Some(line)) = lines.next_line().await {
+        let line = line.trim().to_string();
+        if line.is_empty() {
+            continue;
+        }
+        let msg: Value = match serde_json::from_str(&line) {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = tx.send(json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": format!("parse error: {e}")}}).to_string());
+                continue;
+            }
+        };
+        let id = msg.get("id").cloned();
+        let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("").to_string();
+        let params = msg.get("params").cloned().unwrap_or(Value::Null);
+        let Some(id) = id else { continue }; // notifications need no reply
+        let core = core.clone();
+        let tx = tx.clone();
+        // Tool calls can block (throng_status wait_seconds), so each request runs on its own task.
+        tokio::spawn(async move {
+            let reply = match method.as_str() {
+                "initialize" => {
+                    let asked = params["protocolVersion"].as_str().unwrap_or(PROTOCOLS[0]);
+                    let v = if PROTOCOLS.contains(&asked) { asked } else { PROTOCOLS[0] };
+                    Ok(json!({
+                        "protocolVersion": v,
+                        "capabilities": {"tools": {"listChanged": false}},
+                        "serverInfo": {"name": "throng", "version": crate::core::VERSION},
+                        "instructions": "throng runs swarms of coding agents on a repo and verifies every result with real builds and tests. Typical flow: throng_swarm -> throng_status(wait_seconds) -> throng_result -> throng_apply (only if the user wants the change). throng_verify runs a repo's tests through the cached engine and is useful on its own.",
+                    }))
+                }
+                "ping" => Ok(json!({})),
+                "tools/list" => Ok(json!({"tools": tools()})),
+                "tools/call" => {
+                    let name = params["name"].as_str().unwrap_or("").to_string();
+                    let args = params.get("arguments").cloned().unwrap_or(json!({}));
+                    Ok(match call(&core, &name, &args).await {
+                        Ok(v) => v,
+                        Err(e) => error_text(format!("{e:#}")),
+                    })
+                }
+                "resources/list" => Ok(json!({"resources": []})),
+                "prompts/list" => Ok(json!({"prompts": []})),
+                m => Err(json!({"code": -32601, "message": format!("method not found: {m}")})),
+            };
+            let out = match reply {
+                Ok(r) => json!({"jsonrpc": "2.0", "id": id, "result": r}),
+                Err(e) => json!({"jsonrpc": "2.0", "id": id, "error": e}),
+            };
+            let _ = tx.send(out.to_string());
+        });
+    }
+    drop(tx);
+    let _ = writer.await;
+    Ok(0)
+}

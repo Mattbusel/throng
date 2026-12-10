@@ -1,0 +1,708 @@
+{
+  "mode": "engine",
+  "agents": 20,
+  "slots": 6,
+  "setup_ms": 202,
+  "rounds": [
+    {
+      "name": "r1",
+      "wall_ms": 205907,
+      "cpu_ms": 2591303,
+      "samples": [
+        {
+          "agent": 0,
+          "ms": 88791,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Ran"
+        },
+        {
+          "agent": 1,
+          "ms": 90735,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Ran"
+        },
+        {
+          "agent": 2,
+          "ms": 106562,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Ran"
+        },
+        {
+          "agent": 3,
+          "ms": 106545,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Ran"
+        },
+        {
+          "agent": 4,
+          "ms": 205907,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Ran"
+        },
+        {
+          "agent": 5,
+          "ms": 96376,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Ran"
+        },
+        {
+          "agent": 6,
+          "ms": 55640,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Ran"
+        },
+        {
+          "agent": 7,
+          "ms": 151910,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Ran"
+        },
+        {
+          "agent": 8,
+          "ms": 104020,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Ran"
+        },
+        {
+          "agent": 9,
+          "ms": 134263,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Ran"
+        },
+        {
+          "agent": 10,
+          "ms": 159749,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Ran"
+        },
+        {
+          "agent": 11,
+          "ms": 179383,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Ran"
+        },
+        {
+          "agent": 12,
+          "ms": 134373,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Ran"
+        },
+        {
+          "agent": 13,
+          "ms": 188564,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Ran"
+        },
+        {
+          "agent": 14,
+          "ms": 199857,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Ran"
+        },
+        {
+          "agent": 15,
+          "ms": 199748,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Ran"
+        },
+        {
+          "agent": 16,
+          "ms": 144361,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Ran"
+        },
+        {
+          "agent": 17,
+          "ms": 180216,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Ran"
+        },
+        {
+          "agent": 18,
+          "ms": 159757,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Ran"
+        },
+        {
+          "agent": 19,
+          "ms": 193619,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Ran"
+        }
+      ],
+      "p50_ms": 151910,
+      "p95_ms": 199857,
+      "max_ms": 205907
+    },
+    {
+      "name": "r2",
+      "wall_ms": 38021,
+      "cpu_ms": 172914,
+      "samples": [
+        {
+          "agent": 0,
+          "ms": 7633,
+          "ok": true,
+          "passed": 1771,
+          "failed": 0,
+          "outcome": "Partial"
+        },
+        {
+          "agent": 1,
+          "ms": 11970,
+          "ok": true,
+          "passed": 1771,
+          "failed": 0,
+          "outcome": "Partial"
+        },
+        {
+          "agent": 2,
+          "ms": 7679,
+          "ok": true,
+          "passed": 1771,
+          "failed": 0,
+          "outcome": "Partial"
+        },
+        {
+          "agent": 3,
+          "ms": 11164,
+          "ok": true,
+          "passed": 1771,
+          "failed": 0,
+          "outcome": "Partial"
+        },
+        {
+          "agent": 4,
+          "ms": 20246,
+          "ok": true,
+          "passed": 1771,
+          "failed": 0,
+          "outcome": "Partial"
+        },
+        {
+          "agent": 5,
+          "ms": 12545,
+          "ok": true,
+          "passed": 1771,
+          "failed": 0,
+          "outcome": "Partial"
+        },
+        {
+          "agent": 6,
+          "ms": 12543,
+          "ok": true,
+          "passed": 1771,
+          "failed": 0,
+          "outcome": "Partial"
+        },
+        {
+          "agent": 7,
+          "ms": 28178,
+          "ok": true,
+          "passed": 1771,
+          "failed": 0,
+          "outcome": "Partial"
+        },
+        {
+          "agent": 8,
+          "ms": 26519,
+          "ok": true,
+          "passed": 1771,
+          "failed": 0,
+          "outcome": "Partial"
+        },
+        {
+          "agent": 9,
+          "ms": 17478,
+          "ok": true,
+          "passed": 1771,
+          "failed": 0,
+          "outcome": "Partial"
+        },
+        {
+          "agent": 10,
+          "ms": 26822,
+          "ok": true,
+          "passed": 1771,
+          "failed": 0,
+          "outcome": "Partial"
+        },
+        {
+          "agent": 11,
+          "ms": 31862,
+          "ok": true,
+          "passed": 1771,
+          "failed": 0,
+          "outcome": "Partial"
+        },
+        {
+          "agent": 12,
+          "ms": 33040,
+          "ok": true,
+          "passed": 1771,
+          "failed": 0,
+          "outcome": "Partial"
+        },
+        {
+          "agent": 13,
+          "ms": 28948,
+          "ok": true,
+          "passed": 1771,
+          "failed": 0,
+          "outcome": "Partial"
+        },
+        {
+          "agent": 14,
+          "ms": 31470,
+          "ok": true,
+          "passed": 1771,
+          "failed": 0,
+          "outcome": "Partial"
+        },
+        {
+          "agent": 15,
+          "ms": 36277,
+          "ok": true,
+          "passed": 1771,
+          "failed": 0,
+          "outcome": "Partial"
+        },
+        {
+          "agent": 16,
+          "ms": 38020,
+          "ok": true,
+          "passed": 1771,
+          "failed": 0,
+          "outcome": "Partial"
+        },
+        {
+          "agent": 17,
+          "ms": 33350,
+          "ok": true,
+          "passed": 1771,
+          "failed": 0,
+          "outcome": "Partial"
+        },
+        {
+          "agent": 18,
+          "ms": 35548,
+          "ok": true,
+          "passed": 1771,
+          "failed": 0,
+          "outcome": "Partial"
+        },
+        {
+          "agent": 19,
+          "ms": 37917,
+          "ok": true,
+          "passed": 1771,
+          "failed": 0,
+          "outcome": "Partial"
+        }
+      ],
+      "p50_ms": 28178,
+      "p95_ms": 37917,
+      "max_ms": 38020
+    },
+    {
+      "name": "r3",
+      "wall_ms": 13073,
+      "cpu_ms": 99828,
+      "samples": [
+        {
+          "agent": 0,
+          "ms": 13073,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Coalesced"
+        },
+        {
+          "agent": 1,
+          "ms": 13073,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Coalesced"
+        },
+        {
+          "agent": 2,
+          "ms": 13073,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Coalesced"
+        },
+        {
+          "agent": 3,
+          "ms": 13073,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Coalesced"
+        },
+        {
+          "agent": 4,
+          "ms": 13073,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Coalesced"
+        },
+        {
+          "agent": 5,
+          "ms": 13073,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Ran"
+        },
+        {
+          "agent": 6,
+          "ms": 13073,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Coalesced"
+        },
+        {
+          "agent": 7,
+          "ms": 13073,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Coalesced"
+        },
+        {
+          "agent": 8,
+          "ms": 13073,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Coalesced"
+        },
+        {
+          "agent": 9,
+          "ms": 13073,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Coalesced"
+        },
+        {
+          "agent": 10,
+          "ms": 13073,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Coalesced"
+        },
+        {
+          "agent": 11,
+          "ms": 13072,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Coalesced"
+        },
+        {
+          "agent": 12,
+          "ms": 13073,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Coalesced"
+        },
+        {
+          "agent": 13,
+          "ms": 13073,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Coalesced"
+        },
+        {
+          "agent": 14,
+          "ms": 13073,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Coalesced"
+        },
+        {
+          "agent": 15,
+          "ms": 13073,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Coalesced"
+        },
+        {
+          "agent": 16,
+          "ms": 13072,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Coalesced"
+        },
+        {
+          "agent": 17,
+          "ms": 13072,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Coalesced"
+        },
+        {
+          "agent": 18,
+          "ms": 13072,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Coalesced"
+        },
+        {
+          "agent": 19,
+          "ms": 13072,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Coalesced"
+        }
+      ],
+      "p50_ms": 13073,
+      "p95_ms": 13073,
+      "max_ms": 13073
+    },
+    {
+      "name": "r4",
+      "wall_ms": 178736,
+      "cpu_ms": 2021068,
+      "samples": [
+        {
+          "agent": 0,
+          "ms": 35370,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Ran"
+        },
+        {
+          "agent": 1,
+          "ms": 55554,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Ran"
+        },
+        {
+          "agent": 2,
+          "ms": 118834,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Ran"
+        },
+        {
+          "agent": 3,
+          "ms": 96926,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Ran"
+        },
+        {
+          "agent": 4,
+          "ms": 166776,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Ran"
+        },
+        {
+          "agent": 5,
+          "ms": 55886,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Ran"
+        },
+        {
+          "agent": 6,
+          "ms": 64939,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Ran"
+        },
+        {
+          "agent": 7,
+          "ms": 136528,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Ran"
+        },
+        {
+          "agent": 8,
+          "ms": 55838,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Ran"
+        },
+        {
+          "agent": 9,
+          "ms": 96880,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Ran"
+        },
+        {
+          "agent": 10,
+          "ms": 121048,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Ran"
+        },
+        {
+          "agent": 11,
+          "ms": 64572,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Ran"
+        },
+        {
+          "agent": 12,
+          "ms": 157142,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Ran"
+        },
+        {
+          "agent": 13,
+          "ms": 95504,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Ran"
+        },
+        {
+          "agent": 14,
+          "ms": 129011,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Ran"
+        },
+        {
+          "agent": 15,
+          "ms": 135014,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Ran"
+        },
+        {
+          "agent": 16,
+          "ms": 178735,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Ran"
+        },
+        {
+          "agent": 17,
+          "ms": 164090,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Ran"
+        },
+        {
+          "agent": 18,
+          "ms": 158060,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Ran"
+        },
+        {
+          "agent": 19,
+          "ms": 170577,
+          "ok": true,
+          "passed": 1770,
+          "failed": 0,
+          "outcome": "Ran"
+        }
+      ],
+      "p50_ms": 121048,
+      "p95_ms": 170577,
+      "max_ms": 178735
+    }
+  ],
+  "total_wall_ms": 435957,
+  "total_cpu_ms": 4885113,
+  "disk_bytes": 12012737679,
+  "peak_ram_delta_bytes": 18255216640,
+  "min_available_ram_bytes": 2088960,
+  "priority_agent_ms": 35370,
+  "engine_stats": {
+    "requests": 80,
+    "hits": 0,
+    "coalesced": 19,
+    "partial": 20,
+    "ran": 41,
+    "units_run": 430,
+    "units_cached": 180,
+    "jobs_cancelled": 0,
+    "cpu_ms": 4885113,
+    "saved_ms": 0,
+    "commands": 0
+  },
+  "aborted": null
+}

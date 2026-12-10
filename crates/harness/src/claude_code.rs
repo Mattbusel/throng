@@ -1,0 +1,362 @@
+//! Claude Code as a throng worker.
+//!
+//! Instead of throng's own model loop, each agent is a headless Claude Code
+//! session (`claude -p`, the user's own login) running in a private copy of
+//! the repository. throng streams the session's tool calls and text into its
+//! events, reads the files it changed back into a workspace state, and grades
+//! that state through the shared engine exactly like any other agent. Agents
+//! measure their own progress with `throng grade`, which goes through the same
+//! engine and cache, so parallel agents share every build and test result.
+
+use crate::agent::{AgentResult, AgentSpec, Grade, Role, Runtime};
+use crate::events::{AgentState, CheckBrief, SwarmEvent};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use throng_engine::tree::WorkspaceState;
+use throng_engine::Priority;
+use tokio::io::{AsyncBufReadExt, BufReader};
+
+/// Longest one Claude Code worker may run before it is stopped.
+pub const WORKER_TIMEOUT: Duration = Duration::from_secs(90 * 60);
+
+/// Directories never copied into or read back from a worker's copy.
+const SKIP: &[&str] = &["target", ".git", ".throng"];
+
+/// Where the `claude` executable is: THRONG_CLAUDE, then PATH, then npm's
+/// global install.
+pub fn claude_exe() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("THRONG_CLAUDE") {
+        return Some(PathBuf::from(p));
+    }
+    let names: &[&str] = if cfg!(windows) { &["claude.exe"] } else { &["claude"] };
+    for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
+        for n in names {
+            let p = dir.join(n);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    let npm = std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("npm").join("node_modules").join("@anthropic-ai").join("claude-code").join("bin").join("claude.exe"));
+    npm.filter(|p| p.is_file())
+}
+
+/// Write every file of `state` under `dir`.
+pub fn materialize(state: &WorkspaceState, dir: &Path) -> std::io::Result<()> {
+    for (rel, _) in state.files() {
+        if SKIP.iter().any(|s| rel == *s || rel.starts_with(&format!("{s}/"))) {
+            continue;
+        }
+        let dest = dir.join(&rel);
+        if let Some(p) = dest.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        std::fs::write(dest, state.read(&rel)?)?;
+    }
+    Ok(())
+}
+
+/// The state `start` becomes when `dir` (a materialized copy) is read back:
+/// changed and new files replace, missing files are deleted.
+pub fn read_back(start: &WorkspaceState, dir: &Path) -> std::io::Result<WorkspaceState> {
+    fn walk(base: &Path, d: &Path, out: &mut Vec<String>) {
+        let Ok(rd) = std::fs::read_dir(d) else { return };
+        for e in rd.flatten() {
+            let p = e.path();
+            let rel = p.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
+            if SKIP.iter().any(|s| rel == *s) {
+                continue;
+            }
+            if p.is_dir() {
+                walk(base, &p, out);
+            } else {
+                out.push(rel);
+            }
+        }
+    }
+    let mut now = Vec::new();
+    walk(dir, dir, &mut now);
+    let mut st = start.clone();
+    let present: std::collections::HashSet<&String> = now.iter().collect();
+    for rel in &now {
+        let data = std::fs::read(dir.join(rel))?;
+        if start.read(rel).ok().as_deref() != Some(data.as_slice()) {
+            st = st.with_file(rel, data);
+        }
+    }
+    for (rel, _) in start.files() {
+        if !present.contains(&rel) && !SKIP.iter().any(|s| rel.starts_with(&format!("{s}/"))) {
+            st = st.with_deleted(&rel);
+        }
+    }
+    Ok(st)
+}
+
+fn prompt(spec: &AgentSpec, baseline: Option<&Path>) -> String {
+    let grade = match baseline {
+        Some(b) => format!("throng grade --repo . --baseline \"{}\"", b.display()),
+        None => "throng grade --repo .".to_string(),
+    };
+    let writable = if spec.writable.is_empty() { String::new() } else { format!("Only change files under {}; everything else is read-only and changes there are discarded. ", spec.writable.join(", ")) };
+    let forged = crate::forge::brief();
+    let forged = if forged.is_empty() { String::new() } else { format!("\n\n{forged}") };
+    format!(
+        "{task}\n\nYou are one agent in a throng swarm, working in your own private copy of the repository (the current directory). Other agents work on other parts in parallel. {writable}\n\nMeasure your work with this command, and only this one, to build and test:\n    {grade}\nIt builds and runs the whole test suite through throng's shared verification engine (results are cached by content, so re-running it is cheap) and prints SCORE, a PROGRESS line, and the remaining failures grouped by cause. Your work is kept only if PROGRESS says yes: more tests pass than when you started, and no test that passed before fails. Iterate until PROGRESS is yes and you cannot easily make more of your assigned tests pass, then stop and reply with a short summary of what you changed. Do not use the internet.{forged}",
+        task = spec.task
+    )
+}
+
+/// Run one agent as a headless Claude Code session.
+pub async fn run(spec: AgentSpec, rt: Runtime, work_root: &Path) -> AgentResult {
+    let t0 = Instant::now();
+    let id = spec.id.clone();
+    let emit = rt.emit.clone();
+    let set_state = |s: AgentState, d: &str| emit(SwarmEvent::AgentState { agent: id.clone(), state: s, detail: d.chars().take(160).collect() });
+    let mut error: Option<String> = None;
+    let mut summary = String::new();
+    let mut steps = 0usize;
+    let mut tokens = 0u64;
+    let dir = work_root.join(&id);
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(work_root);
+    let baseline = spec.target.as_ref().map(|g| {
+        let p = work_root.join(format!("{id}.baseline.json"));
+        let v = serde_json::json!({"passed": g.passed, "ran": g.ran, "failing": g.failing});
+        let _ = std::fs::write(&p, v.to_string());
+        p
+    });
+    let mut final_state = spec.start.clone();
+    set_state(AgentState::Thinking, "copying the repository");
+    match (std::fs::create_dir_all(&dir).and_then(|_| materialize(&spec.start, &dir)), claude_exe()) {
+        (Err(e), _) => error = Some(format!("could not prepare the working copy: {e}")),
+        (_, None) => error = Some("Claude Code (claude.exe) was not found; install it or set THRONG_CLAUDE".into()),
+        (Ok(()), Some(exe)) => {
+            let text = prompt(&spec, baseline.as_deref());
+            // Forged tools: on PATH, and allowed like `throng grade`.
+            let forged = crate::forge::ready();
+            let mut allowed: Vec<String> = ["Read", "Write", "Edit", "Glob", "Grep", "Bash(throng grade:*)"].iter().map(|s| s.to_string()).collect();
+            allowed.extend(forged.iter().map(|t| format!("Bash({}:*)", t.name)));
+            let path = std::env::join_paths(std::iter::once(crate::forge::bin_dir()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()))).unwrap_or_default();
+            let mut cmd = tokio::process::Command::new(exe);
+            cmd.env("PATH", path);
+            cmd.current_dir(&dir)
+                .arg("-p")
+                .args(["--output-format", "stream-json", "--verbose"])
+                .args(["--model", &rt.model])
+                .args(["--permission-mode", "acceptEdits"])
+                .arg("--allowedTools")
+                .args(&allowed)
+                .args(["--disallowedTools", "WebSearch", "WebFetch", "Task"])
+                .args(["--no-session-persistence", "--strict-mcp-config", "--disable-slash-commands"])
+                .args(["--settings", r#"{"disableAllHooks": true}"#])
+                .arg(text)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .kill_on_drop(true);
+            // The worker and everything it starts live in a job object that is
+            // killed when throng exits, so a closed or crashed throng never
+            // leaves Claude Code sessions running on the user's quota.
+            let job = throng_engine::proc::JobObject::new(0, false).ok();
+            #[cfg(windows)]
+            {
+                // No console window; start suspended so it enters the job first.
+                cmd.creation_flags(0x0800_0000 | if job.is_some() { 0x0000_0004 } else { 0 });
+            }
+            match cmd.spawn() {
+                Err(e) => error = Some(format!("could not start Claude Code: {e}")),
+                Ok(mut child) => {
+                    if let Some(j) = &job {
+                        if let Err(e) = j.adopt(&child) {
+                            emit(SwarmEvent::Log { level: "warn".into(), text: format!("{id}: could not tie Claude Code to throng's lifetime: {e:#}") });
+                        }
+                    }
+                    let stdout = child.stdout.take().unwrap();
+                    let stderr = child.stderr.take().unwrap();
+                    let err_tail = tokio::spawn(async move {
+                        let mut lines = BufReader::new(stderr).lines();
+                        let mut tail = std::collections::VecDeque::new();
+                        while let Ok(Some(l)) = lines.next_line().await {
+                            tail.push_back(l);
+                            if tail.len() > 20 {
+                                tail.pop_front();
+                            }
+                        }
+                        tail.into_iter().collect::<Vec<_>>().join("\n")
+                    });
+                    let mut lines = BufReader::new(stdout).lines();
+                    // The full session, kept as the record of how the work was done.
+                    let mut transcript = std::fs::File::create(work_root.join(format!("{id}.claude.jsonl"))).ok();
+                    let mut names: HashMap<String, String> = HashMap::new();
+                    let mut result_seen = false;
+                    let deadline = tokio::time::sleep(WORKER_TIMEOUT);
+                    tokio::pin!(deadline);
+                    loop {
+                        let line = tokio::select! {
+                            l = lines.next_line() => l,
+                            _ = rt.cancel.cancelled() => { error = Some("stopped".into()); break; }
+                            _ = &mut deadline => { error = Some(format!("timed out after {} minutes", WORKER_TIMEOUT.as_secs() / 60)); break; }
+                        };
+                        let Ok(Some(line)) = line else { break };
+                        if let Some(f) = transcript.as_mut() {
+                            use std::io::Write;
+                            let _ = writeln!(f, "{line}");
+                        }
+                        let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+                        match v["type"].as_str().unwrap_or("") {
+                            "assistant" => {
+                                let u = &v["message"]["usage"];
+                                let t = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens"].iter().map(|k| u[*k].as_u64().unwrap_or(0)).sum::<u64>();
+                                tokens += t;
+                                rt.budget.record_external(&id, t, 0.0);
+                                for b in v["message"]["content"].as_array().into_iter().flatten() {
+                                    match b["type"].as_str().unwrap_or("") {
+                                        "text" => {
+                                            let s = b["text"].as_str().unwrap_or("");
+                                            if !s.is_empty() {
+                                                set_state(AgentState::Thinking, "writing");
+                                                emit(SwarmEvent::Token { agent: id.clone(), text: format!("{s}\n") });
+                                            }
+                                        }
+                                        "tool_use" => {
+                                            steps += 1;
+                                            let name = b["name"].as_str().unwrap_or("tool").to_string();
+                                            let call = b["id"].as_str().unwrap_or("").to_string();
+                                            let args = b["input"].to_string();
+                                            let grading = name == "Bash" && b["input"]["command"].as_str().is_some_and(|c| c.contains("throng grade"));
+                                            set_state(if grading { AgentState::Checking } else { AgentState::Tool }, &name);
+                                            emit(SwarmEvent::ToolCall { agent: id.clone(), call_id: call.clone(), name: name.clone(), args: args.chars().take(240).collect() });
+                                            names.insert(call, name);
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                            "user" => {
+                                for b in v["message"]["content"].as_array().into_iter().flatten() {
+                                    if b["type"] == "tool_result" {
+                                        let call = b["tool_use_id"].as_str().unwrap_or("").to_string();
+                                        let content = match &b["content"] {
+                                            Value::String(s) => s.clone(),
+                                            Value::Array(a) => a.iter().filter_map(|x| x["text"].as_str()).collect::<Vec<_>>().join("\n"),
+                                            o => o.to_string(),
+                                        };
+                                        emit(SwarmEvent::ToolResult {
+                                            agent: id.clone(),
+                                            call_id: call.clone(),
+                                            name: names.get(&call).cloned().unwrap_or_default(),
+                                            ok: !b["is_error"].as_bool().unwrap_or(false),
+                                            preview: content.chars().take(600).collect(),
+                                            diff: None,
+                                        });
+                                        set_state(AgentState::Thinking, "reading the result");
+                                    }
+                                }
+                            }
+                            "result" => {
+                                result_seen = true;
+                                summary = v["result"].as_str().unwrap_or("").to_string();
+                                let cost = v["total_cost_usd"].as_f64().unwrap_or(0.0);
+                                rt.budget.record_external(&id, 0, cost);
+                                if v["is_error"].as_bool().unwrap_or(false) {
+                                    error = Some(format!("Claude Code ended with an error: {}", v["subtype"].as_str().unwrap_or("")));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    if error.is_some() {
+                        let _ = child.start_kill();
+                    }
+                    let _ = child.wait().await;
+                    drop(job);
+                    let tail = err_tail.await.unwrap_or_default();
+                    if !result_seen && error.is_none() {
+                        error = Some(format!("Claude Code exited without a result. {}", tail.chars().rev().take(600).collect::<String>().chars().rev().collect::<String>()));
+                    }
+                }
+            }
+            match read_back(&spec.start, &dir) {
+                Ok(st) => final_state = st,
+                Err(e) => {
+                    error.get_or_insert(format!("could not read the working copy back: {e}"));
+                }
+            }
+        }
+    }
+    // Changes outside the writable paths are discarded, and noted.
+    if !spec.writable.is_empty() {
+        let outside: Vec<String> = crate::swarm::changed_between(&spec.start, &final_state).into_iter().filter(|p| !spec.writable.iter().any(|w| p.starts_with(w.as_str()))).collect();
+        for p in &outside {
+            final_state = match spec.start.read(p) {
+                Ok(b) => final_state.with_file(p, b),
+                Err(_) => final_state.with_deleted(p),
+            };
+        }
+        if !outside.is_empty() {
+            summary.push_str(&format!("\n[throng discarded changes to read-only files: {}]", outside.join(", ")));
+        }
+    }
+    let (files_changed, added, removed) = crate::agent::diff_stats(&final_state);
+    let mut check = None;
+    // Stopped target work is still graded: at a time limit, whatever an agent
+    // has built so far counts if it is real progress.
+    let state = if error.as_deref() == Some("stopped") && spec.target.is_none() {
+        AgentState::Stopped
+    } else if spec.verify && spec.role != Role::Planner && spec.role != Role::Reflector {
+        set_state(AgentState::Checking, "final verification");
+        match rt.engine.check(&rt.project, &final_state, rt.project.default_profile(), &id, Priority::Blocking, false).await {
+            Ok(r) => {
+                emit(SwarmEvent::Check { agent: id.clone(), check: CheckBrief::from(&r, &id) });
+                let ok = match &spec.target {
+                    Some(base) => {
+                        let (gain, detail) = base.improved_by(&Grade::of(&r));
+                        if gain {
+                            summary = format!("{summary} [{detail}]");
+                        } else {
+                            error.get_or_insert(format!("no progress ({detail})"));
+                        }
+                        gain && files_changed > 0
+                    }
+                    None => r.ok && files_changed > 0,
+                };
+                check = Some(r);
+                if ok {
+                    AgentState::Verified
+                } else {
+                    AgentState::Failed
+                }
+            }
+            Err(e) => {
+                error.get_or_insert(format!("verification failed to run: {e:#}"));
+                AgentState::Failed
+            }
+        }
+    } else if error.is_some() {
+        AgentState::Failed
+    } else {
+        AgentState::Done
+    };
+    set_state(state, &summary);
+    emit(SwarmEvent::AgentDone { agent: id.clone(), state, summary: summary.chars().take(600).collect(), files_changed, added, removed, steps, tokens });
+    let _ = std::fs::remove_dir_all(&dir);
+    AgentResult {
+        id,
+        role: spec.role,
+        state,
+        summary,
+        final_state,
+        check,
+        steps,
+        tokens,
+        files_changed,
+        added,
+        removed,
+        error,
+        wall_ms: t0.elapsed().as_millis() as u64,
+        transcript: vec![],
+        lessons: vec![],
+    }
+}

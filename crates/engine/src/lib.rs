@@ -1,0 +1,1717 @@
+//! throng-engine: the multi-core verification engine.
+//!
+//! One engine owns the machine's cores and serves build/test/lint checks to
+//! every agent. Results are content addressed (key = hash of the exact input
+//! files the check depends on + command + toolchain), identical checks from
+//! any agent coalesce onto one run, blocking work is pinned to the fast cores
+//! while speculative pre-checks use the slow ones, and every result records
+//! the real exit code and output that backs it.
+
+pub mod cache;
+pub mod cpu;
+#[cfg(windows)]
+pub mod hidden;
+pub mod lanes;
+pub mod proc;
+pub mod rust;
+pub mod slots;
+pub mod tree;
+
+use anyhow::{anyhow, Result};
+use cache::{Cache, UnitResult};
+use cpu::Topology;
+use parking_lot::Mutex;
+use proc::{mask_of, run_in_job, tokio_util_cancel::Token, JobObject, Spawn};
+use rust::{RustModel, UnitKind, UnitSpec};
+use serde::{Deserialize, Serialize};
+use slots::Slot;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::{broadcast, watch, Notify};
+use tree::{hex, BaseTree, Hash, HashMemo, WorkspaceState};
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Priority {
+    /// An agent is waiting on this result right now.
+    Blocking = 0,
+    /// Pre-check of an agent's latest edit, run on idle cores.
+    Speculative = 1,
+}
+
+#[derive(Clone, Debug)]
+pub struct EngineConfig {
+    pub data_dir: PathBuf,
+    /// Build slots per project (each has its own warm target dir).
+    pub slots_per_project: usize,
+    /// Upper bound on concurrently running jobs across all projects.
+    pub max_running: usize,
+    /// Run every job at below-normal OS priority so the desktop stays smooth.
+    pub below_normal: bool,
+    pub job_timeout: Duration,
+    /// Disable outbound network for agent-requested commands (cargo offline,
+    /// proxies pointed at a dead port). Warm-up builds may still fetch.
+    pub offline: bool,
+    /// Pin jobs to core lanes (Windows job objects). Off = let the OS decide.
+    pub pin_lanes: bool,
+    /// Persist results on disk.
+    pub persist_cache: bool,
+}
+
+impl EngineConfig {
+    pub fn default_in(data_dir: PathBuf) -> EngineConfig {
+        let lanes = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(8);
+        EngineConfig {
+            data_dir,
+            slots_per_project: (lanes / 4).clamp(2, 8),
+            max_running: (lanes / 2).max(2),
+            below_normal: true,
+            job_timeout: Duration::from_secs(20 * 60),
+            offline: true,
+            pin_lanes: true,
+            persist_cache: true,
+        }
+    }
+}
+
+pub fn default_data_dir() -> PathBuf {
+    std::env::var_os("THRONG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("throng")))
+        .unwrap_or_else(|| std::env::temp_dir().join("throng"))
+}
+
+/// Everything the UI needs to animate the engine, emitted as it happens.
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum EngineEvent {
+    JobQueued { job: u64, agent: String, profile: String, priority: Priority, units: Vec<String> },
+    JobStarted { job: u64, slot: usize, lanes: Vec<usize> },
+    Lanes { map: Vec<(u64, Vec<usize>)> },
+    JobPhase { job: u64, phase: String },
+    JobFinished { job: u64, ok: bool, ms: u64, cpu_ms: u64, units: usize, cancelled: bool },
+    Promoted { job: u64 },
+    CacheHit { agent: String, profile: String, units: usize, saved_ms: u64 },
+    Coalesced { agent: String, job: u64 },
+    ProjectReady { project: String, units: usize, ms: u64 },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    /// Every unit came from the cache; nothing ran.
+    Hit,
+    /// Waited on runs another agent had already started.
+    Coalesced,
+    /// Some units cached, the rest ran now.
+    Partial,
+    /// Everything ran now.
+    Ran,
+}
+
+/// A verified check result. `units` hold the real exit codes and output.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CheckResult {
+    pub profile: String,
+    pub agent: String,
+    pub ok: bool,
+    pub outcome: Outcome,
+    pub units: Vec<UnitResult>,
+    pub units_cached: usize,
+    pub units_ran: usize,
+    pub wait_ms: u64,
+    pub state_id: String,
+    pub summary: String,
+}
+
+impl CheckResult {
+    pub fn counts(&self) -> rust::TestCounts {
+        let mut t = rust::TestCounts::default();
+        for u in &self.units {
+            if let Some(c) = &u.counts {
+                t.passed += c.passed;
+                t.failed += c.failed;
+                t.ignored += c.ignored;
+            }
+        }
+        t
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CommandOutput {
+    pub exit_code: i32,
+    pub output: String,
+    pub duration_ms: u64,
+    pub timed_out: bool,
+    /// Files the command changed in the workspace (path, new content or None if deleted).
+    #[serde(skip)]
+    pub changed: Vec<(String, Option<Vec<u8>>)>,
+    pub changed_paths: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ProjectKind {
+    Rust,
+    Generic,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Profile {
+    pub name: String,
+    pub program: String,
+    pub args: Vec<String>,
+    /// Glob patterns of input files (generic projects). Empty = every file.
+    pub inputs: Vec<String>,
+    pub rust_test: bool,
+}
+
+#[derive(Default, Debug, Serialize, Clone)]
+pub struct EngineStats {
+    pub requests: u64,
+    pub hits: u64,
+    pub coalesced: u64,
+    pub partial: u64,
+    pub ran: u64,
+    pub units_run: u64,
+    pub units_cached: u64,
+    pub jobs_cancelled: u64,
+    pub cpu_ms: u64,
+    pub saved_ms: u64,
+    pub commands: u64,
+}
+
+#[derive(Default)]
+struct Counters {
+    requests: AtomicU64,
+    hits: AtomicU64,
+    coalesced: AtomicU64,
+    partial: AtomicU64,
+    ran: AtomicU64,
+    units_run: AtomicU64,
+    units_cached: AtomicU64,
+    jobs_cancelled: AtomicU64,
+    cpu_ms: AtomicU64,
+    saved_ms: AtomicU64,
+    commands: AtomicU64,
+}
+
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    pub base: Arc<BaseTree>,
+    pub kind: ProjectKind,
+    pub profiles: Vec<Profile>,
+    dir: PathBuf,
+    model: Mutex<Option<Arc<RustModel>>>,
+    ready: tokio::sync::OnceCell<std::result::Result<(), String>>,
+    warmed: std::sync::atomic::AtomicBool,
+    /// Largest job memory peak seen for this project (bytes), from job objects.
+    peak_mem: AtomicU64,
+    pool: Mutex<SlotPool>,
+}
+
+struct SlotPool {
+    idle: Vec<Slot>,
+    created: usize,
+    max: usize,
+    template: Option<PathBuf>,
+}
+
+impl Project {
+    pub fn model(&self) -> Option<Arc<RustModel>> {
+        self.model.lock().clone()
+    }
+
+    pub fn profile(&self, name: &str) -> Option<&Profile> {
+        self.profiles.iter().find(|p| p.name == name)
+    }
+
+    pub fn default_profile(&self) -> &str {
+        self.profiles.first().map(|p| p.name.as_str()).unwrap_or("test")
+    }
+
+    fn free_capacity(&self) -> usize {
+        let p = self.pool.lock();
+        p.idle.len() + p.max.saturating_sub(p.created)
+    }
+
+    pub fn slots_created(&self) -> usize {
+        self.pool.lock().created
+    }
+}
+
+enum SlotTicket {
+    Ready(Slot),
+    New(usize),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum JobEnd {
+    Done,
+    Cancelled,
+}
+
+enum Payload {
+    Check { units: Vec<(UnitSpec, Hash)> },
+    Command { argv: Vec<String>, timeout: Duration, network: bool, reply: Mutex<Option<tokio::sync::oneshot::Sender<Result<CommandOutput>>>> },
+    Warmup,
+}
+
+struct JobShared {
+    id: u64,
+    agent: String,
+    profile: String,
+    priority: Priority,
+    requesters: HashSet<String>,
+    state_id: Hash,
+    cancel: Token,
+    job_obj: Option<Arc<JobObject>>,
+    unit_keys: Vec<Hash>,
+    enq: Instant,
+    started: Option<Instant>,
+    /// Why the job ended without producing results (environment failures).
+    note: Option<String>,
+}
+
+struct Job {
+    shared: Arc<Mutex<JobShared>>,
+    done: watch::Sender<Option<JobEnd>>,
+    project: Arc<Project>,
+    state: WorkspaceState,
+    payload: Payload,
+}
+
+#[derive(Default)]
+struct Sched {
+    next_id: u64,
+    queue: Vec<Arc<Job>>,
+    running: Vec<Arc<Job>>,
+    inflight_units: HashMap<Hash, Arc<Job>>,
+}
+
+struct Inner {
+    cfg: EngineConfig,
+    topo: Topology,
+    salt: Vec<u8>,
+    memo: HashMemo,
+    cache: Cache,
+    sched: Mutex<Sched>,
+    wake: Notify,
+    events: broadcast::Sender<EngineEvent>,
+    projects: Mutex<HashMap<String, Arc<Project>>>,
+    /// Which build-slot namespace this process owns, and the lock that holds it.
+    instance: usize,
+    _instance_lock: Option<std::fs::File>,
+    counters: Counters,
+    lanes_now: Mutex<HashMap<u64, Vec<usize>>>,
+}
+
+#[derive(Clone)]
+pub struct Engine {
+    inner: Arc<Inner>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct JobView {
+    pub id: u64,
+    pub agent: String,
+    pub profile: String,
+    pub priority: Priority,
+    pub running: bool,
+    pub lanes: Vec<usize>,
+    pub age_ms: u64,
+    pub units: usize,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct EngineSnapshot {
+    pub topology: Topology,
+    pub jobs: Vec<JobView>,
+    pub stats: EngineStats,
+    pub cache_entries: usize,
+}
+
+/// Take the lowest free instance number in `data_dir`, held by an exclusively
+/// opened lock file for the life of the process (the OS releases it on exit,
+/// even after a crash).
+fn claim_instance(data_dir: &Path) -> (usize, Option<std::fs::File>) {
+    let dir = data_dir.join("instances");
+    let _ = std::fs::create_dir_all(&dir);
+    for n in 0..64 {
+        let mut o = std::fs::OpenOptions::new();
+        o.create(true).truncate(false).write(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            o.share_mode(0);
+        }
+        if let Ok(f) = o.open(dir.join(format!("{n}.lock"))) {
+            #[cfg(not(windows))]
+            {
+                use std::os::unix::io::AsRawFd;
+                if unsafe { libc_flock(f.as_raw_fd()) } != 0 {
+                    continue;
+                }
+            }
+            return (n, Some(f));
+        }
+    }
+    (64 + (std::process::id() as usize % 1000), None)
+}
+
+#[cfg(not(windows))]
+unsafe fn libc_flock(fd: i32) -> i32 {
+    extern "C" {
+        fn flock(fd: i32, op: i32) -> i32;
+    }
+    flock(fd, 2 | 4) // LOCK_EX | LOCK_NB
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+fn toolchain_salt() -> Vec<u8> {
+    let mut s = Vec::new();
+    for (prog, arg) in [("rustc", "-vV"), ("cargo", "-V")] {
+        let mut c = std::process::Command::new(prog);
+        c.arg(arg);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            c.creation_flags(0x0800_0000);
+        }
+        if let Ok(o) = c.output() {
+            s.extend_from_slice(&o.stdout);
+        }
+    }
+    s.extend_from_slice(b"throng-engine-v1");
+    s
+}
+
+impl Engine {
+    pub fn new(cfg: EngineConfig) -> Engine {
+        let topo = Topology::detect();
+        let cache_dir = if cfg.persist_cache { Some(cfg.data_dir.join("cache")) } else { None };
+        let (tx, _) = broadcast::channel(8192);
+        let (instance, lock) = claim_instance(&cfg.data_dir);
+        let inner = Arc::new(Inner {
+            instance,
+            _instance_lock: lock,
+            topo,
+            salt: toolchain_salt(),
+            memo: HashMemo::default(),
+            cache: Cache::new(cache_dir),
+            sched: Mutex::new(Sched::default()),
+            wake: Notify::new(),
+            events: tx,
+            projects: Mutex::new(HashMap::new()),
+            counters: Counters::default(),
+            lanes_now: Mutex::new(HashMap::new()),
+            cfg,
+        });
+        let e = Engine { inner };
+        let d = e.clone();
+        tokio::spawn(async move { d.dispatch_loop().await });
+        e
+    }
+
+    pub fn config(&self) -> &EngineConfig {
+        &self.inner.cfg
+    }
+
+    /// A directory only this process writes to (per-instance scratch space).
+    pub fn instance_dir(&self) -> PathBuf {
+        if self.inner.instance == 0 {
+            self.inner.cfg.data_dir.clone()
+        } else {
+            self.inner.cfg.data_dir.join("instances").join(format!("i{}", self.inner.instance))
+        }
+    }
+
+    pub fn topology(&self) -> &Topology {
+        &self.inner.topo
+    }
+
+    pub fn memo(&self) -> &HashMemo {
+        &self.inner.memo
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<EngineEvent> {
+        self.inner.events.subscribe()
+    }
+
+    fn emit(&self, e: EngineEvent) {
+        let _ = self.inner.events.send(e);
+    }
+
+    pub fn stats(&self) -> EngineStats {
+        let c = &self.inner.counters;
+        EngineStats {
+            requests: c.requests.load(Ordering::Relaxed),
+            hits: c.hits.load(Ordering::Relaxed),
+            coalesced: c.coalesced.load(Ordering::Relaxed),
+            partial: c.partial.load(Ordering::Relaxed),
+            ran: c.ran.load(Ordering::Relaxed),
+            units_run: c.units_run.load(Ordering::Relaxed),
+            units_cached: c.units_cached.load(Ordering::Relaxed),
+            jobs_cancelled: c.jobs_cancelled.load(Ordering::Relaxed),
+            cpu_ms: c.cpu_ms.load(Ordering::Relaxed),
+            saved_ms: c.saved_ms.load(Ordering::Relaxed),
+            commands: c.commands.load(Ordering::Relaxed),
+        }
+    }
+
+    pub fn snapshot(&self) -> EngineSnapshot {
+        let s = self.inner.sched.lock();
+        let lanes = self.inner.lanes_now.lock();
+        let mut jobs = Vec::new();
+        for (running, list) in [(true, &s.running), (false, &s.queue)] {
+            for j in list.iter() {
+                let sh = j.shared.lock();
+                jobs.push(JobView {
+                    id: sh.id,
+                    agent: sh.agent.clone(),
+                    profile: sh.profile.clone(),
+                    priority: sh.priority,
+                    running,
+                    lanes: lanes.get(&sh.id).cloned().unwrap_or_default(),
+                    age_ms: sh.enq.elapsed().as_millis() as u64,
+                    units: sh.unit_keys.len(),
+                });
+            }
+        }
+        EngineSnapshot { topology: self.inner.topo.clone(), jobs, stats: self.stats(), cache_entries: self.inner.cache.len() }
+    }
+
+    /// Register a source tree the engine will verify. `root` must be a stable
+    /// snapshot directory the engine can read from while agents work.
+    pub fn open_project(&self, root: &Path, name: &str) -> Result<Arc<Project>> {
+        let base = BaseTree::index(root, &self.inner.memo)?;
+        let id = hex(&tree::hash_bytes(base.root.to_string_lossy().to_lowercase().as_bytes()))[..16].to_string();
+        {
+            let projects = self.inner.projects.lock();
+            if let Some(p) = projects.get(&id) {
+                if p.base.id == base.id {
+                    return Ok(p.clone());
+                }
+            }
+        }
+        let kind = if base.files.contains_key("Cargo.toml") { ProjectKind::Rust } else { ProjectKind::Generic };
+        let mut profiles = Vec::new();
+        if kind == ProjectKind::Rust {
+            let p = |n: &str, args: &[&str]| Profile {
+                name: n.into(),
+                program: "cargo".into(),
+                args: args.iter().map(|s| s.to_string()).collect(),
+                inputs: vec![],
+                rust_test: false,
+            };
+            let mut t = p("test", &["test"]);
+            t.rust_test = true;
+            profiles.push(t);
+            profiles.push(p("check", &["check", "--all-targets", "--message-format=short"]));
+            profiles.push(p("clippy", &["clippy", "--all-targets", "--message-format=short", "--", "-D", "warnings"]));
+            profiles.push(p("fmt", &["fmt", "--all", "--", "--check"]));
+            profiles.push(p("build", &["build", "--message-format=short"]));
+        }
+        profiles.extend(read_custom_profiles(&base.root));
+        // Several throng processes (desktop app, terminal, MCP) can share one
+        // data dir: the result cache is shared, build slots are per process.
+        let dir_name = if self.inner.instance == 0 { id.clone() } else { format!("{id}-i{}", self.inner.instance) };
+        let dir = self.inner.cfg.data_dir.join("projects").join(dir_name);
+        std::fs::create_dir_all(&dir)?;
+        let template = dir.join("slots").join("0").join("target");
+        let pool = SlotPool {
+            idle: Vec::new(),
+            created: 0,
+            max: self.inner.cfg.slots_per_project.max(1),
+            template: if template.exists() { Some(template) } else { None },
+        };
+        let proj = Arc::new(Project {
+            id: id.clone(),
+            name: name.to_string(),
+            base,
+            kind,
+            profiles,
+            dir,
+            model: Mutex::new(None),
+            ready: tokio::sync::OnceCell::new(),
+            warmed: std::sync::atomic::AtomicBool::new(kind != ProjectKind::Rust),
+            peak_mem: AtomicU64::new(0),
+            pool: Mutex::new(pool),
+        });
+        self.inner.projects.lock().insert(id, proj.clone());
+        Ok(proj)
+    }
+
+    /// Build the project once in slot 0 and learn its test units from the
+    /// compiler's dep-info. Idempotent; concurrent callers share one warm-up.
+    pub async fn ensure_ready(&self, project: &Arc<Project>) -> Result<()> {
+        if project.kind != ProjectKind::Rust {
+            return Ok(());
+        }
+        let r = project
+            .ready
+            .get_or_init(|| async {
+                let t0 = Instant::now();
+                let state = WorkspaceState::new(project.base.clone());
+                let (job, mut rx) = self.enqueue(project.clone(), state, "warmup", "engine", Priority::Blocking, Payload::Warmup, vec![]);
+                let _ = job;
+                wait_end(&mut rx).await;
+                match project.model() {
+                    Some(m) => {
+                        self.emit(EngineEvent::ProjectReady { project: project.name.clone(), units: m.units.len(), ms: t0.elapsed().as_millis() as u64 });
+                        Ok(())
+                    }
+                    None => {
+                        // The base does not build (for example a seeded compile error).
+                        // Checks still work, as whole-crate runs without per-unit caching.
+                        tracing::warn!("warm-up build failed for {}; running checks without test-unit model", project.name);
+                        self.emit(EngineEvent::ProjectReady { project: project.name.clone(), units: 0, ms: t0.elapsed().as_millis() as u64 });
+                        Ok(())
+                    }
+                }
+            })
+            .await;
+        r.clone().map_err(|e| anyhow!(e))
+    }
+
+    fn plan(&self, project: &Project, state: &WorkspaceState, profile: &Profile) -> Vec<(UnitSpec, Hash)> {
+        let salt = [&self.inner.salt[..], profile.name.as_bytes(), profile.program.as_bytes(), profile.args.join("\u{1}").as_bytes()].concat();
+        if profile.rust_test {
+            if let Some(m) = project.model() {
+                let units = m.units_for(state);
+                let keys = m.unit_keys(&units, state, &salt);
+                return units.into_iter().zip(keys).collect();
+            }
+        }
+        let unit = UnitSpec {
+            id: profile.name.clone(),
+            kind: UnitKind::Test,
+            name: profile.name.clone(),
+            src: String::new(),
+            deps: BTreeSet::new(),
+            needs_lib: false,
+        };
+        let key = if let (Some(m), true) = (project.model(), profile.inputs.is_empty()) {
+            let fmt = profile.name == "fmt";
+            m.whole_key(state, &salt, |p| !fmt || p.ends_with(".rs") || p.ends_with("rustfmt.toml"))
+        } else {
+            generic_key(state, &salt, &profile.inputs)
+        };
+        vec![(unit, key)]
+    }
+
+    /// Run (or fetch from cache) a check for an agent's workspace state.
+    pub async fn check(&self, project: &Arc<Project>, state: &WorkspaceState, profile: &str, agent: &str, priority: Priority, fresh: bool) -> Result<CheckResult> {
+        let t0 = Instant::now();
+        self.inner.counters.requests.fetch_add(1, Ordering::Relaxed);
+        self.ensure_ready(project).await?;
+        let prof = project.profile(profile).cloned().ok_or_else(|| anyhow!("unknown check profile '{profile}'"))?;
+        let mut attempts = 0;
+        let mut last_note: Option<String> = None;
+        loop {
+            attempts += 1;
+            let plan = self.plan(project, state, &prof);
+            let mut missing = Vec::new();
+            let mut cached = 0usize;
+            for (u, k) in &plan {
+                if fresh && attempts == 1 {
+                    missing.push((u.clone(), *k));
+                } else if self.inner.cache.get(k).is_some() {
+                    cached += 1;
+                } else {
+                    missing.push((u.clone(), *k));
+                }
+            }
+            if missing.is_empty() {
+                let units: Vec<UnitResult> = plan.iter().filter_map(|(_, k)| self.inner.cache.get(k)).map(|r| (*r).clone()).collect();
+                let saved: u64 = units.iter().map(|u| u.duration_ms).sum();
+                let outcome = if attempts == 1 { Outcome::Hit } else { Outcome::Coalesced };
+                if outcome == Outcome::Hit {
+                    self.inner.counters.hits.fetch_add(1, Ordering::Relaxed);
+                    self.inner.counters.saved_ms.fetch_add(saved, Ordering::Relaxed);
+                    self.inner.counters.units_cached.fetch_add(units.len() as u64, Ordering::Relaxed);
+                    self.emit(EngineEvent::CacheHit { agent: agent.to_string(), profile: profile.to_string(), units: units.len(), saved_ms: saved });
+                }
+                return Ok(compose(profile, agent, state, units, plan.len(), 0, outcome, t0));
+            }
+            // Split missing units into ones already running for someone else and ones we must run.
+            let mut waits: Vec<watch::Receiver<Option<JobEnd>>> = Vec::new();
+            let mut watched: Vec<Arc<Job>> = Vec::new();
+            let mut to_run = Vec::new();
+            let mut coalesced_jobs = Vec::new();
+            {
+                let s = self.inner.sched.lock();
+                for (u, k) in &missing {
+                    if let Some(j) = s.inflight_units.get(k) {
+                        let mut sh = j.shared.lock();
+                        sh.requesters.insert(agent.to_string());
+                        if priority < sh.priority {
+                            sh.priority = priority;
+                            coalesced_jobs.push((sh.id, true));
+                        } else {
+                            coalesced_jobs.push((sh.id, false));
+                        }
+                        waits.push(j.done.subscribe());
+                    watched.push(j.clone());
+                    } else {
+                        to_run.push((u.clone(), *k));
+                    }
+                }
+            }
+            let mut own: Option<watch::Receiver<Option<JobEnd>>> = None;
+            if !to_run.is_empty() {
+                let (oj, rx) = self.enqueue(project.clone(), state.clone(), profile, agent, priority, Payload::Check { units: to_run.clone() }, to_run.iter().map(|x| x.1).collect());
+                own = Some(rx);
+                watched.push(oj);
+            }
+            let mut promoted = false;
+            coalesced_jobs.sort();
+            coalesced_jobs.dedup();
+            for (id, p) in &coalesced_jobs {
+                self.emit(EngineEvent::Coalesced { agent: agent.to_string(), job: *id });
+                if *p {
+                    promoted = true;
+                    self.emit(EngineEvent::Promoted { job: *id });
+                }
+            }
+            if promoted {
+                self.rebalance();
+            }
+            self.inner.wake.notify_one();
+            let mut own_cancelled = false;
+            if let Some(mut rx) = own {
+                own_cancelled = wait_end(&mut rx).await == JobEnd::Cancelled;
+            }
+            for mut w in waits {
+                wait_end(&mut w).await;
+            }
+            if own_cancelled {
+                return Err(anyhow!("check cancelled: superseded by a newer edit"));
+            }
+            // Re-plan: everything should now be cached. If a job we waited on
+            // was cancelled, the next loop iteration runs those units itself.
+            for j in &watched {
+                if let Some(n) = j.shared.lock().note.clone() {
+                    last_note = Some(n);
+                }
+            }
+            let all_there = plan.iter().all(|(_, k)| self.inner.cache.get(k).is_some());
+            if all_there || attempts >= 4 {
+                let units: Vec<UnitResult> = plan
+                    .iter()
+                    .map(|(u, k)| {
+                        self.inner.cache.get(k).map(|r| (*r).clone()).unwrap_or_else(|| UnitResult {
+                            unit: u.id.clone(),
+                            key: hex(k),
+                            ok: false,
+                            exit_code: -1,
+                            counts: None,
+                            failing: vec![],
+                            flaky: vec![],
+                            output: match &last_note {
+                                Some(n) => format!("engine: unit did not produce a result after {attempts} attempt(s); last failure:
+{n}"),
+                                None => "engine: unit did not produce a result (run was cancelled or crashed)".into(),
+                            },
+                            duration_ms: 0,
+                            ran_at_ms: now_ms(),
+                            ran_for: agent.to_string(),
+                        })
+                    })
+                    .collect();
+                let ran = to_run.len();
+                let outcome = if ran == 0 {
+                    self.inner.counters.coalesced.fetch_add(1, Ordering::Relaxed);
+                    Outcome::Coalesced
+                } else if cached > 0 || ran < plan.len() {
+                    self.inner.counters.partial.fetch_add(1, Ordering::Relaxed);
+                    Outcome::Partial
+                } else {
+                    self.inner.counters.ran.fetch_add(1, Ordering::Relaxed);
+                    Outcome::Ran
+                };
+                self.inner.counters.units_cached.fetch_add(cached as u64, Ordering::Relaxed);
+                return Ok(compose(profile, agent, state, units, plan.len(), ran, outcome, t0));
+            }
+        }
+    }
+
+    /// Start a speculative pre-check of an agent's newest state on idle
+    /// cores, cancelling that agent's older speculative work.
+    pub fn speculate(&self, project: &Arc<Project>, state: &WorkspaceState, agent: &str) {
+        let keep = state.id();
+        self.cancel_stale(agent, keep);
+        let e = self.clone();
+        let p = project.clone();
+        let s = state.clone();
+        let a = agent.to_string();
+        let prof = project.default_profile().to_string();
+        tokio::spawn(async move {
+            let _ = e.check(&p, &s, &prof, &a, Priority::Speculative, false).await;
+        });
+    }
+
+    /// Cancel speculative jobs for `agent` whose state is not `keep`, unless
+    /// another agent or a blocking request depends on them.
+    pub fn cancel_stale(&self, agent: &str, keep: Hash) {
+        let mut victims = Vec::new();
+        {
+            let mut s = self.inner.sched.lock();
+            let mut drop_queued = Vec::new();
+            for (i, j) in s.queue.iter().enumerate() {
+                let sh = j.shared.lock();
+                if sh.agent == agent && sh.priority == Priority::Speculative && sh.state_id != keep && sh.requesters.len() <= 1 {
+                    drop_queued.push(i);
+                }
+            }
+            for i in drop_queued.into_iter().rev() {
+                let j = s.queue.remove(i);
+                let keys = j.shared.lock().unit_keys.clone();
+                for k in keys {
+                    s.inflight_units.remove(&k);
+                }
+                victims.push((j, false));
+            }
+            for j in s.running.iter() {
+                let sh = j.shared.lock();
+                if sh.agent == agent && sh.priority == Priority::Speculative && sh.state_id != keep && sh.requesters.len() <= 1 {
+                    sh.cancel.cancel();
+                    if let Some(o) = &sh.job_obj {
+                        o.terminate();
+                    }
+                    victims.push((j.clone(), true));
+                }
+            }
+        }
+        for (j, running) in victims {
+            self.inner.counters.jobs_cancelled.fetch_add(1, Ordering::Relaxed);
+            if !running {
+                let id = j.shared.lock().id;
+                let _ = j.done.send(Some(JobEnd::Cancelled));
+                self.emit(EngineEvent::JobFinished { job: id, ok: false, ms: 0, cpu_ms: 0, units: 0, cancelled: true });
+            }
+        }
+    }
+
+    /// Run an arbitrary command in a slot synced to the agent's state. Not
+    /// cached. Files the command changes are returned so the caller can fold
+    /// them back into the agent's overlay.
+    /// `network`: let this command reach the network (installs, downloads).
+    /// Otherwise it runs with the offline environment when the engine is offline.
+    pub async fn run_command(&self, project: &Arc<Project>, state: &WorkspaceState, agent: &str, argv: Vec<String>, timeout: Duration, network: bool) -> Result<CommandOutput> {
+        self.inner.counters.commands.fetch_add(1, Ordering::Relaxed);
+        self.ensure_ready(project).await?;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let payload = Payload::Command { argv: argv.clone(), timeout, network, reply: Mutex::new(Some(tx)) };
+        let label = format!("run: {}", argv.join(" ").chars().take(40).collect::<String>());
+        self.enqueue(project.clone(), state.clone(), &label, agent, Priority::Blocking, payload, vec![]);
+        self.inner.wake.notify_one();
+        rx.await.map_err(|_| anyhow!("command job dropped"))?
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn enqueue(&self, project: Arc<Project>, state: WorkspaceState, profile: &str, agent: &str, priority: Priority, payload: Payload, unit_keys: Vec<Hash>) -> (Arc<Job>, watch::Receiver<Option<JobEnd>>) {
+        let (done, rx) = watch::channel(None);
+        let units: Vec<String> = match &payload {
+            Payload::Check { units } => units.iter().map(|u| u.0.id.clone()).collect(),
+            _ => vec![],
+        };
+        let job;
+        {
+            let mut s = self.inner.sched.lock();
+            s.next_id += 1;
+            let id = s.next_id;
+            let shared = JobShared {
+                id,
+                agent: agent.to_string(),
+                profile: profile.to_string(),
+                priority,
+                requesters: [agent.to_string()].into_iter().collect(),
+                state_id: state.id(),
+                cancel: Token::default(),
+                job_obj: None,
+                unit_keys: unit_keys.clone(),
+                enq: Instant::now(),
+                started: None,
+                note: None,
+            };
+            job = Arc::new(Job { shared: Arc::new(Mutex::new(shared)), done, project, state, payload });
+            for k in unit_keys {
+                s.inflight_units.insert(k, job.clone());
+            }
+            s.queue.push(job.clone());
+            self.emit(EngineEvent::JobQueued { job: id, agent: agent.to_string(), profile: profile.to_string(), priority, units });
+        }
+        self.inner.wake.notify_one();
+        (job, rx)
+    }
+
+    async fn dispatch_loop(self) {
+        loop {
+            self.dispatch_once();
+            tokio::select! {
+                _ = self.inner.wake.notified() => {}
+                _ = tokio::time::sleep(Duration::from_millis(250)) => {}
+            }
+        }
+    }
+
+    fn dispatch_once(&self) {
+        loop {
+            let picked = {
+                let mut s = self.inner.sched.lock();
+                if s.running.len() >= self.inner.cfg.max_running || s.queue.is_empty() || (!s.running.is_empty() && memory_tight()) {
+                    None
+                } else {
+                    // Blocking before speculative, then oldest first.
+                    let mut order: Vec<usize> = (0..s.queue.len()).collect();
+                    order.sort_by_key(|&i| {
+                        let sh = s.queue[i].shared.lock();
+                        (sh.priority, sh.enq)
+                    });
+                    let mut chosen = None;
+                    for i in order {
+                        let j = &s.queue[i];
+                        // Warm-up must finish before checks can use the project's slots.
+                        let is_warm = matches!(j.payload, Payload::Warmup);
+                        if !is_warm && !j.project.warmed.load(Ordering::SeqCst) {
+                            continue;
+                        }
+                        if j.project.free_capacity() == 0 {
+                            continue;
+                        }
+                        // Admission by measured memory: only start a job if the
+                        // largest peak seen for this project still fits.
+                        // Jobs that just started have not allocated yet, so free
+                        // memory alone over-admits when several start at once:
+                        // reserve what each running job is still expected to take.
+                        if !s.running.is_empty() {
+                            let need = j.project.peak_mem.load(Ordering::Relaxed);
+                            if need > 0 {
+                                if let Some((avail, _)) = cpu::memory() {
+                                    let reserved: u64 = s
+                                        .running
+                                        .iter()
+                                        .map(|r| {
+                                            let expect = r.project.peak_mem.load(Ordering::Relaxed);
+                                            let used = r.shared.lock().job_obj.as_ref().map(|o| o.peak_memory()).unwrap_or(0);
+                                            expect.saturating_sub(used)
+                                        })
+                                        .sum();
+                                    if avail.saturating_sub(reserved) < need + need / 5 + (1 << 30) {
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
+                        // Keep one slot per project free of speculative work so a
+                        // blocked agent never queues behind pre-checks.
+                        let spec = j.shared.lock().priority == Priority::Speculative;
+                        if spec {
+                            let max = j.project.pool.lock().max;
+                            let spec_running = s
+                                .running
+                                .iter()
+                                .filter(|r| Arc::ptr_eq(&r.project, &j.project) && r.shared.lock().priority == Priority::Speculative)
+                                .count();
+                            if max > 1 && spec_running >= max - 1 {
+                                continue;
+                            }
+                        }
+                        chosen = Some(i);
+                        break;
+                    }
+                    chosen.map(|i| {
+                        let j = s.queue.remove(i);
+                        s.running.push(j.clone());
+                        j
+                    })
+                }
+            };
+            let Some(job) = picked else { break };
+            let ticket = {
+                let agent = job.shared.lock().agent.clone();
+                let mut pool = job.project.pool.lock();
+                let pos = pool
+                    .idle
+                    .iter()
+                    .position(|s| s.last_agent.as_deref() == Some(agent.as_str()))
+                    .or_else(|| if pool.idle.is_empty() { None } else { Some(pool.idle.len() - 1) });
+                if matches!(job.payload, Payload::Warmup) && pool.created == 0 {
+                    pool.created = 1;
+                    SlotTicket::New(0)
+                } else if let Some(i) = pos {
+                    SlotTicket::Ready(pool.idle.remove(i))
+                } else {
+                    let id = pool.created;
+                    pool.created += 1;
+                    SlotTicket::New(id)
+                }
+            };
+            job.shared.lock().started = Some(Instant::now());
+            self.rebalance();
+            let e = self.clone();
+            tokio::spawn(async move { e.run_job(job, ticket).await });
+        }
+    }
+
+    /// Recompute and apply the core-lane allocation for all running jobs.
+    fn rebalance(&self) {
+        let s = self.inner.sched.lock();
+        let mut jobs: Vec<(u64, Priority, Instant)> = s
+            .running
+            .iter()
+            .map(|j| {
+                let sh = j.shared.lock();
+                (sh.id, sh.priority, sh.started.unwrap_or(sh.enq))
+            })
+            .collect();
+        jobs.sort_by_key(|j| j.2);
+        let alloc = lanes::allocate(&self.inner.topo, &jobs.iter().map(|j| (j.0, j.1)).collect::<Vec<_>>());
+        if self.inner.cfg.pin_lanes {
+            for j in s.running.iter() {
+                let sh = j.shared.lock();
+                if let (Some(o), Some(l)) = (&sh.job_obj, alloc.get(&sh.id)) {
+                    let _ = o.set_affinity(mask_of(l));
+                }
+            }
+        }
+        let mut map: Vec<(u64, Vec<usize>)> = alloc.iter().map(|(k, v)| (*k, v.clone())).collect();
+        map.sort();
+        *self.inner.lanes_now.lock() = alloc;
+        drop(s);
+        self.emit(EngineEvent::Lanes { map });
+    }
+
+    fn lanes_for(&self, id: u64) -> Vec<usize> {
+        self.inner.lanes_now.lock().get(&id).cloned().unwrap_or_default()
+    }
+
+    async fn run_job(&self, job: Arc<Job>, ticket: SlotTicket) {
+        let t0 = Instant::now();
+        let id = job.shared.lock().id;
+        let lanes = self.lanes_for(id);
+        let mask = if self.inner.cfg.pin_lanes { mask_of(&lanes) } else { 0 };
+        let obj = match JobObject::new(mask, self.inner.cfg.below_normal) {
+            Ok(o) => Arc::new(o),
+            Err(e) => {
+                tracing::error!("job object: {e}");
+                Arc::new(JobObject::new(0, false).expect("job object"))
+            }
+        };
+        job.shared.lock().job_obj = Some(obj.clone());
+        // Apply the current allocation now that the job object exists.
+        self.rebalance();
+        let project = job.project.clone();
+        let slot_res = self.materialize(&project, ticket).await;
+        let mut ok = false;
+        let mut units_done = 0usize;
+        let mut slot_back = None;
+        match slot_res {
+            Err(e) => {
+                self.fail_units(&job, &format!("engine: could not prepare build slot: {e:#}"));
+            }
+            Ok(mut slot) => {
+                self.emit(EngineEvent::JobStarted { job: id, slot: slot.id, lanes: self.lanes_for(id) });
+                let st = job.state.clone();
+                let synced = tokio::task::spawn_blocking(move || {
+                    let r = slot.sync(&st);
+                    (slot, r)
+                })
+                .await;
+                match synced {
+                    Ok((s, Ok(_))) => {
+                        let mut s = s;
+                        let r = self.execute(&job, &mut s, &obj).await;
+                        ok = r.0;
+                        units_done = r.1;
+                        s.last_agent = Some(job.shared.lock().agent.clone());
+                        s.builds += 1;
+                        let memo_slot = tokio::task::spawn_blocking(move || {
+                            s.refresh(&HashMemo::default());
+                            s
+                        })
+                        .await;
+                        slot_back = memo_slot.ok();
+                    }
+                    Ok((s, Err(e))) => {
+                        self.fail_units(&job, &format!("engine: sync failed: {e:#}"));
+                        slot_back = Some(s);
+                    }
+                    Err(e) => self.fail_units(&job, &format!("engine: sync panicked: {e}")),
+                }
+            }
+        }
+        let cancelled = job.shared.lock().cancel.is_cancelled();
+        let cpu = obj.cpu_time().as_millis() as u64;
+        if !cancelled && !matches!(job.payload, Payload::Warmup) {
+            project.peak_mem.fetch_max(obj.peak_memory(), Ordering::Relaxed);
+        }
+        self.inner.counters.cpu_ms.fetch_add(cpu, Ordering::Relaxed);
+        {
+            let mut pool = project.pool.lock();
+            match slot_back {
+                Some(s) => pool.idle.push(s),
+                None => pool.created = pool.created.saturating_sub(1),
+            }
+        }
+        {
+            let mut s = self.inner.sched.lock();
+            s.running.retain(|j| !Arc::ptr_eq(j, &job));
+            let keys = job.shared.lock().unit_keys.clone();
+            for k in keys {
+                if s.inflight_units.get(&k).map(|j| Arc::ptr_eq(j, &job)).unwrap_or(false) {
+                    s.inflight_units.remove(&k);
+                }
+            }
+        }
+        self.inner.lanes_now.lock().remove(&id);
+        let _ = job.done.send(Some(if cancelled { JobEnd::Cancelled } else { JobEnd::Done }));
+        self.emit(EngineEvent::JobFinished { job: id, ok, ms: t0.elapsed().as_millis() as u64, cpu_ms: cpu, units: units_done, cancelled });
+        self.rebalance();
+        self.inner.wake.notify_one();
+    }
+
+    fn fail_units(&self, job: &Job, msg: &str) {
+        job.shared.lock().note = Some(msg.to_string());
+        if let Payload::Command { reply, .. } = &job.payload {
+            if let Some(tx) = reply.lock().take() {
+                let _ = tx.send(Err(anyhow!(msg.to_string())));
+            }
+        }
+        tracing::warn!("{msg}");
+    }
+
+    async fn materialize(&self, project: &Arc<Project>, ticket: SlotTicket) -> Result<Slot> {
+        match ticket {
+            SlotTicket::Ready(s) => Ok(s),
+            SlotTicket::New(n) => {
+                let root = project.dir.join("slots").join(n.to_string());
+                let state = WorkspaceState::new(project.base.clone());
+                let (template, local) = {
+                    let pool = project.pool.lock();
+                    (pool.template.clone(), project.model().map(|m| m.local_names.clone()).unwrap_or_default())
+                };
+                tokio::task::spawn_blocking(move || -> Result<Slot> {
+                    let slot = Slot::create(n, root.clone(), &state)?;
+                    if n != 0 {
+                        if let Some(t) = template {
+                            let (l, c) = slots::clone_warm_target(&t, &slot.target, &local)?;
+                            tracing::info!("slot {n}: linked {l} warm artifacts, copied {c}");
+                        }
+                    }
+                    Ok(slot)
+                })
+                .await
+                .map_err(|e| anyhow!("slot task: {e}"))?
+            }
+        }
+    }
+
+    fn job_env(&self, slot: &Slot, offline: bool, test_threads: usize) -> Vec<(String, String)> {
+        // Compile with as many processes as this job has lanes. Giving every
+        // job the whole machine meant six concurrent slot builds started ~144
+        // rustc processes between them and ran the box out of memory.
+        // Headroom of 2x the lanes (lanes grow as other jobs finish) and never
+        // less than an even share of the machine per slot.
+        let lanes = self.inner.topo.len().max(2);
+        let share = lanes / self.inner.cfg.slots_per_project.max(1);
+        let n = if test_threads == 0 { lanes } else { (test_threads * 2).max(share).clamp(2, lanes) }.to_string();
+        let mut env = vec![
+            ("CARGO_TARGET_DIR".to_string(), slot.target.to_string_lossy().to_string()),
+            ("CARGO_TERM_COLOR".to_string(), "never".to_string()),
+            ("CARGO_BUILD_JOBS".to_string(), n),
+            // Test threads follow the lanes this job was given, so parallel
+            // doctest compiles do not multiply across concurrent jobs.
+            ("RUST_TEST_THREADS".to_string(), test_threads.max(2).to_string()),
+            ("RUST_BACKTRACE".to_string(), "0".to_string()),
+            ("THRONG_SLOT".to_string(), slot.id.to_string()),
+        ];
+        if offline {
+            env.extend(offline_env());
+        }
+        env
+    }
+
+    /// Returns (all ok, units finished).
+    async fn execute(&self, job: &Job, slot: &mut Slot, obj: &Arc<JobObject>) -> (bool, usize) {
+        let cancel = job.shared.lock().cancel.clone();
+        let agent = job.shared.lock().agent.clone();
+        let id = job.shared.lock().id;
+        let timeout = self.inner.cfg.job_timeout;
+        let threads = self.lanes_for(id).len();
+        match &job.payload {
+            Payload::Warmup => {
+                self.emit(EngineEvent::JobPhase { job: id, phase: "warm-up build".into() });
+                let env = self.job_env(slot, false, threads);
+                let args: Vec<String> = ["test", "--no-run", "--message-format=json-render-diagnostics"].iter().map(|s| s.to_string()).collect();
+                let (cap, lines) = run_capturing_json(obj, "cargo", &args, &slot.src, &env, timeout, &cancel).await;
+                let _ = std::fs::write(job.project.dir.join("warmup.log"), &cap.output);
+                job.project.pool.lock().template = Some(slot.target.clone());
+                if cap.exit_code != 0 {
+                    job.project.warmed.store(true, Ordering::SeqCst);
+                    return (false, 0);
+                }
+                let arts = rust::parse_artifacts(&lines);
+                let model = RustModel::from_build(&arts, &slot.src, &job.state);
+                let _ = std::fs::write(job.project.dir.join("model.json"), serde_json::to_string_pretty(&model).unwrap_or_default());
+                *job.project.model.lock() = Some(Arc::new(model));
+                job.project.warmed.store(true, Ordering::SeqCst);
+                (true, 0)
+            }
+            Payload::Command { argv, timeout, network, reply } => {
+                self.emit(EngineEvent::JobPhase { job: id, phase: "command".into() });
+                let env = self.job_env(slot, self.inner.cfg.offline && !*network, threads);
+                let (prog, args) = shell_argv(argv);
+                let t = Instant::now();
+                let r = run_in_job(obj, Spawn { program: &prog, args: &args, cwd: &slot.src, env: &env, timeout: *timeout }, &cancel).await;
+                // Pick up files the command changed.
+                slot.refresh(&self.inner.memo);
+                let diff = slot.diff_against(&job.state);
+                let changed: Vec<(String, Option<Vec<u8>>)> = diff
+                    .into_iter()
+                    .map(|(p, h)| {
+                        let data = h.and_then(|_| std::fs::read(slot.src.join(&p)).ok());
+                        (p, data)
+                    })
+                    .collect();
+                let out = r.map(|c| CommandOutput {
+                    exit_code: c.exit_code,
+                    output: c.output,
+                    duration_ms: t.elapsed().as_millis() as u64,
+                    timed_out: c.timed_out,
+                    changed_paths: changed.iter().map(|c| c.0.clone()).collect(),
+                    changed,
+                });
+                let ok = out.as_ref().map(|o| o.exit_code == 0).unwrap_or(false);
+                if let Some(tx) = reply.lock().take() {
+                    let _ = tx.send(out);
+                }
+                (ok, 1)
+            }
+            Payload::Check { units } => {
+                let profile = job.project.profile(&job.shared.lock().profile).cloned();
+                let Some(profile) = profile else { return (false, 0) };
+                let env = self.job_env(slot, self.inner.cfg.offline, threads);
+                if profile.rust_test && job.project.model().is_some() {
+                    self.execute_rust_test(job, slot, obj, units, &env, &cancel, &agent, id).await
+                } else {
+                    self.emit(EngineEvent::JobPhase { job: id, phase: profile.name.clone() });
+                    let t = Instant::now();
+                    let (prog, args) = if profile.program == "cargo" {
+                        let mut a = profile.args.clone();
+                        if profile.rust_test {
+                            a.push("--no-fail-fast".into());
+                        }
+                        ("cargo".to_string(), a)
+                    } else {
+                        shell_argv(&[profile.program.clone()].into_iter().chain(profile.args.clone()).collect::<Vec<_>>())
+                    };
+                    let r = run_in_job(obj, Spawn { program: &prog, args: &args, cwd: &slot.src, env: &env, timeout }, &cancel).await;
+                    if cancel.is_cancelled() {
+                        return (false, 0);
+                    }
+                    let (code, out) = match r {
+                        Ok(c) if !c.timed_out => (c.exit_code, c.output),
+                        Ok(c) => (-2, format!("{}\n[throng: timed out]", c.output)),
+                        Err(e) => (-1, format!("{e:#}")),
+                    };
+                    let (u, k) = &units[0];
+                    let res = UnitResult {
+                        unit: u.id.clone(),
+                        key: hex(k),
+                        ok: code == 0,
+                        exit_code: code,
+                        counts: rust::parse_test_counts(&out),
+                        failing: rust::failing_tests(&out),
+                        flaky: vec![],
+                        output: out,
+                        duration_ms: t.elapsed().as_millis() as u64,
+                        ran_at_ms: now_ms(),
+                        ran_for: agent.clone(),
+                    };
+                    let ok = res.ok;
+                    if code != -2 {
+                        self.inner.cache.put(*k, res);
+                    }
+                    self.inner.counters.units_run.fetch_add(1, Ordering::Relaxed);
+                    (ok, 1)
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_rust_test(&self, _job: &Job, slot: &mut Slot, obj: &Arc<JobObject>, units: &[(UnitSpec, Hash)], env: &[(String, String)], cancel: &Token, agent: &str, id: u64) -> (bool, usize) {
+        let timeout = self.inner.cfg.job_timeout;
+        let build_units: Vec<&(UnitSpec, Hash)> = units.iter().filter(|u| u.0.kind != UnitKind::Doc).collect();
+        let doc_unit: Option<&(UnitSpec, Hash)> = units.iter().find(|u| u.0.kind == UnitKind::Doc);
+        let mut exes: HashMap<String, String> = HashMap::new();
+        let t_build = Instant::now();
+        if !build_units.is_empty() {
+            self.emit(EngineEvent::JobPhase { job: id, phase: format!("build {} unit(s)", build_units.len()) });
+            let mut args: Vec<String> = ["test", "--no-run", "--message-format=json-render-diagnostics"].iter().map(|s| s.to_string()).collect();
+            for (u, _) in &build_units {
+                match u.kind {
+                    UnitKind::Lib => args.push("--lib".into()),
+                    UnitKind::Bin => {
+                        args.push("--bin".into());
+                        args.push(u.name.clone());
+                    }
+                    UnitKind::Test => {
+                        args.push("--test".into());
+                        args.push(u.name.clone());
+                    }
+                    UnitKind::Doc => {}
+                }
+            }
+            let (mut cap, mut lines) = run_capturing_json(obj, "cargo", &args, &slot.src, env, timeout, cancel).await;
+            if cancel.is_cancelled() {
+                return (false, 0);
+            }
+            // Linker crashes, locked files and out-of-memory kills are the
+            // machine's fault, not the code's: wait for memory, retry once.
+            if cap.exit_code != 0 && !is_code_error(&cap.output) {
+                self.emit(EngineEvent::JobPhase { job: id, phase: "retrying after a non-code build failure".into() });
+                for _ in 0..60 {
+                    if !memory_tight() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                let again = run_capturing_json(obj, "cargo", &args, &slot.src, env, timeout, cancel).await;
+                cap = again.0;
+                lines = again.1;
+                if cancel.is_cancelled() {
+                    return (false, 0);
+                }
+            }
+            if cap.exit_code != 0 {
+                // A compile error fails every unit that needed the build.
+                let deterministic = is_code_error(&cap.output);
+                if !deterministic {
+                    _job.shared.lock().note = Some(format!("[build failed, exit {}, not a code error]
+{}", cap.exit_code, cap.output));
+                }
+                for (u, k) in &build_units {
+                    let r = UnitResult {
+                        unit: u.id.clone(),
+                        key: hex(k),
+                        ok: false,
+                        exit_code: cap.exit_code,
+                        counts: None,
+                        failing: vec![],
+                flaky: vec![],
+                        output: format!("[build failed]\n{}", cap.output),
+                        duration_ms: t_build.elapsed().as_millis() as u64,
+                        ran_at_ms: now_ms(),
+                        ran_for: agent.to_string(),
+                    };
+                    if deterministic && !cap.timed_out {
+                        self.inner.cache.put(*k, r);
+                    }
+                }
+                // Doc tests would fail the same way; record them too.
+                if let Some((u, k)) = doc_unit {
+                    if deterministic {
+                        self.inner.cache.put(
+                            *k,
+                            UnitResult {
+                                unit: u.id.clone(),
+                                key: hex(k),
+                                ok: false,
+                                exit_code: cap.exit_code,
+                                counts: None,
+                                failing: vec![],
+                            flaky: vec![],
+                                output: format!("[build failed]\n{}", cap.output),
+                                duration_ms: 0,
+                                ran_at_ms: now_ms(),
+                                ran_for: agent.to_string(),
+                            },
+                        );
+                    }
+                }
+                self.inner.counters.units_run.fetch_add(units.len() as u64, Ordering::Relaxed);
+                return (false, units.len());
+            }
+            for a in rust::parse_artifacts(&lines) {
+                if let (Some((uid, _, _)), Some(exe)) = (rust::unit_id_for(&a), a.executable.clone()) {
+                    exes.insert(uid, exe);
+                }
+            }
+        }
+        let build_ms = t_build.elapsed().as_millis() as u64;
+        self.emit(EngineEvent::JobPhase { job: id, phase: format!("run {} unit(s)", units.len()) });
+        // Run every unit concurrently inside the job object.
+        let mut futs = Vec::new();
+        for (u, k) in units.iter() {
+            let (prog, args): (String, Vec<String>) = if u.kind == UnitKind::Doc {
+                ("cargo".into(), vec!["test".into(), "--doc".into()])
+            } else if let Some(exe) = exes.get(&u.id) {
+                (exe.clone(), vec![])
+            } else {
+                let r = UnitResult {
+                    unit: u.id.clone(),
+                    key: hex(k),
+                    ok: false,
+                    exit_code: -1,
+                    counts: None,
+                    failing: vec![],
+                flaky: vec![],
+                    output: "engine: cargo did not report an executable for this unit".into(),
+                    duration_ms: 0,
+                    ran_at_ms: now_ms(),
+                    ran_for: agent.to_string(),
+                };
+                self.inner.cache.put(*k, r);
+                continue;
+            };
+            let obj = obj.clone();
+            let cwd = slot.src.clone();
+            let mut env = env.to_vec();
+            env.push(("CARGO_MANIFEST_DIR".into(), slot.src.to_string_lossy().to_string()));
+            let cancel = cancel.clone();
+            let u = u.clone();
+            let k = *k;
+            let agent = agent.to_string();
+            futs.push(async move {
+                let t = Instant::now();
+                let r = run_in_job(&obj, Spawn { program: &prog, args: &args, cwd: &cwd, env: &env, timeout }, &cancel).await;
+                (u, k, r, t.elapsed(), agent, prog, cwd, env)
+            });
+        }
+        let results = futures_join_all(futs).await;
+        if cancel.is_cancelled() {
+            return (false, 0);
+        }
+        let mut all_ok = true;
+        let n = results.len();
+        for (u, k, r, dur, agent, prog, cwd, env) in results {
+            let (mut code, mut out, timed_out) = match r {
+                Ok(c) => (c.exit_code, c.output, c.timed_out),
+                Err(e) => (-1, format!("{e:#}"), false),
+            };
+            let mut counts = rust::parse_test_counts(&out);
+            let mut failing = rust::failing_tests(&out);
+            let mut flaky = Vec::new();
+            // Flake guard: re-run just the failing tests once, single-threaded.
+            // A failure is only recorded if it reproduces.
+            if code != 0 && u.kind != UnitKind::Doc && !failing.is_empty() && failing.len() <= 20 && !cancel.is_cancelled() {
+                let mut args: Vec<String> = failing.clone();
+                args.extend(["--exact".to_string(), "--test-threads".to_string(), "1".to_string()]);
+                if let Ok(c2) = run_in_job(obj, Spawn { program: &prog, args: &args, cwd: &cwd, env: &env, timeout }, cancel).await {
+                    let c2counts = rust::parse_test_counts(&c2.output);
+                    if c2.exit_code == 0 && c2counts.as_ref().map(|c| c.passed as usize == failing.len()).unwrap_or(false) {
+                        flaky = std::mem::take(&mut failing);
+                        if let Some(c) = counts.as_mut() {
+                            c.passed += c.failed;
+                            c.failed = 0;
+                        }
+                        out.push_str(&format!("
+[throng] {} test(s) failed, then passed when re-run alone (flaky): {}
+", flaky.len(), flaky.join(", ")));
+                        code = 0;
+                    } else {
+                        out.push_str("
+[throng] failure reproduced on an isolated re-run
+");
+                    }
+                }
+            }
+            // Doctests compile one binary each; under memory pressure some
+            // fail to build. Re-run the doctests single-threaded once and only
+            // keep failures that reproduce.
+            if code != 0 && u.kind == UnitKind::Doc && !cancel.is_cancelled() && !timed_out {
+                let args: Vec<String> = ["test", "--doc", "--", "--test-threads", "1"].iter().map(|s| s.to_string()).collect();
+                if let Ok(c2) = run_in_job(obj, Spawn { program: &prog, args: &args, cwd: &cwd, env: &env, timeout }, cancel).await {
+                    if c2.exit_code == 0 {
+                        flaky = std::mem::take(&mut failing);
+                        counts = rust::parse_test_counts(&c2.output);
+                        out.push_str(&format!("
+[throng] {} doctest(s) failed under load, then passed on a single-threaded re-run (flaky): {}
+", flaky.len(), flaky.join(", ")));
+                        code = 0;
+                    } else {
+                        out = format!("{}
+[throng] doctest failure reproduced on a single-threaded re-run
+", c2.output);
+                        counts = rust::parse_test_counts(&c2.output);
+                        failing = rust::failing_tests(&c2.output);
+                        code = c2.exit_code;
+                    }
+                }
+            }
+            let ok = code == 0;
+            all_ok &= ok;
+            let res = UnitResult {
+                unit: u.id.clone(),
+                key: hex(&k),
+                ok,
+                exit_code: code,
+                counts,
+                failing,
+                flaky,
+                output: out,
+                // Attribute the shared build time to units so saved-time figures stay honest.
+                duration_ms: dur.as_millis() as u64 + build_ms / n.max(1) as u64,
+                ran_at_ms: now_ms(),
+                ran_for: agent,
+            };
+            if !timed_out {
+                self.inner.cache.put(k, res);
+            }
+        }
+        self.inner.counters.units_run.fetch_add(n as u64, Ordering::Relaxed);
+        (all_ok, n)
+    }
+}
+
+/// True when a failed build is the code's fault (rustc diagnostics), as
+/// opposed to the environment (linker crash, OOM, file locks, a rustc that
+/// died without saying why). A code error is an `error` diagnostic that points
+/// at a source location; warnings also carry `-->` lines, so a bare
+/// "could not compile" next to warnings is not evidence of a code error.
+fn is_code_error(out: &str) -> bool {
+    let env_failure = out.contains("linking with")
+        || out.contains("link.exe")
+        || out.contains("LNK1")
+        || out.contains("os error")
+        || out.contains("memory allocation")
+        || out.contains("Access is denied")
+        || out.contains("STATUS_")
+        || out.contains("exit code: 0xc");
+    if env_failure {
+        return false;
+    }
+    let lines: Vec<&str> = out.lines().collect();
+    lines.iter().enumerate().any(|(i, l)| {
+        let l = l.trim_start();
+        let is_error = l.starts_with("error[E") || (l.starts_with("error: ") && !l.starts_with("error: could not compile") && !l.starts_with("error: build failed") && !l.starts_with("error: failed to"));
+        is_error && lines[i + 1..].iter().take(4).any(|n| n.trim_start().starts_with("--> "))
+    })
+}
+
+/// Memory-aware admission: while physical memory is nearly exhausted, running
+/// jobs finish before new ones start, instead of pushing the machine into paging.
+fn memory_tight() -> bool {
+    match cpu::memory() {
+        Some((avail, total)) => avail < (total / 12).max(2 << 30),
+        None => false,
+    }
+}
+
+async fn futures_join_all<F: std::future::Future>(futs: Vec<F>) -> Vec<F::Output> {
+    let mut handles = Vec::with_capacity(futs.len());
+    // Poll them concurrently on the current task.
+    let mut pinned: Vec<std::pin::Pin<Box<F>>> = futs.into_iter().map(Box::pin).collect();
+    let mut outs: Vec<Option<F::Output>> = (0..pinned.len()).map(|_| None).collect();
+    std::future::poll_fn(|cx| {
+        let mut pending = false;
+        for (i, f) in pinned.iter_mut().enumerate() {
+            if outs[i].is_none() {
+                match f.as_mut().poll(cx) {
+                    std::task::Poll::Ready(o) => outs[i] = Some(o),
+                    std::task::Poll::Pending => pending = true,
+                }
+            }
+        }
+        if pending {
+            std::task::Poll::Pending
+        } else {
+            std::task::Poll::Ready(())
+        }
+    })
+    .await;
+    for o in outs {
+        handles.push(o.expect("future output"));
+    }
+    handles
+}
+
+async fn wait_end(rx: &mut watch::Receiver<Option<JobEnd>>) -> JobEnd {
+    loop {
+        if let Some(e) = rx.borrow().clone() {
+            return e;
+        }
+        if rx.changed().await.is_err() {
+            return rx.borrow().clone().unwrap_or(JobEnd::Cancelled);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compose(profile: &str, agent: &str, state: &WorkspaceState, units: Vec<UnitResult>, planned: usize, ran: usize, outcome: Outcome, t0: Instant) -> CheckResult {
+    let ok = !units.is_empty() && units.iter().all(|u| u.ok);
+    let cached = planned.saturating_sub(ran);
+    let mut r = CheckResult {
+        profile: profile.to_string(),
+        agent: agent.to_string(),
+        ok,
+        outcome,
+        units,
+        units_cached: cached,
+        units_ran: ran,
+        wait_ms: t0.elapsed().as_millis() as u64,
+        state_id: hex(&state.id())[..16].to_string(),
+        summary: String::new(),
+    };
+    let c = r.counts();
+    let build_failed = r.units.iter().any(|u| u.output.starts_with("[build failed]"));
+    let verdict = if ok { "PASS" } else if build_failed { "BUILD FAILED" } else { "FAIL" };
+    let tests = if c.passed + c.failed > 0 { format!(", {} passed, {} failed", c.passed, c.failed) } else { String::new() };
+    r.summary = format!(
+        "{verdict} {profile}{tests} ({} unit(s): {} cached, {} ran; {:?}) in {} ms",
+        planned, cached, ran, r.outcome, r.wait_ms
+    );
+    r
+}
+
+fn generic_key(state: &WorkspaceState, salt: &[u8], inputs: &[String]) -> Hash {
+    let set = if inputs.is_empty() {
+        None
+    } else {
+        let mut b = globset::GlobSetBuilder::new();
+        for g in inputs {
+            if let Ok(g) = globset::Glob::new(g) {
+                b.add(g);
+            }
+        }
+        b.build().ok()
+    };
+    let mut h = blake3::Hasher::new();
+    h.update(salt);
+    for (p, hash) in state.files() {
+        if set.as_ref().map(|s| s.is_match(&p)).unwrap_or(true) {
+            h.update(p.as_bytes());
+            h.update(&[0]);
+            h.update(&hash);
+        }
+    }
+    *h.finalize().as_bytes()
+}
+
+/// Environment that keeps agent commands off the network by default.
+pub fn offline_env() -> Vec<(String, String)> {
+    let dead = "http://127.0.0.1:9".to_string();
+    vec![
+        ("CARGO_NET_OFFLINE".into(), "true".into()),
+        ("HTTP_PROXY".into(), dead.clone()),
+        ("HTTPS_PROXY".into(), dead.clone()),
+        ("ALL_PROXY".into(), dead.clone()),
+        ("http_proxy".into(), dead.clone()),
+        ("https_proxy".into(), dead.clone()),
+        ("NO_PROXY".into(), String::new()),
+        ("npm_config_offline".into(), "true".into()),
+        ("PIP_NO_INDEX".into(), "1".into()),
+        ("GIT_TERMINAL_PROMPT".into(), "0".into()),
+        ("GIT_ALLOW_PROTOCOL".into(), "file".into()),
+    ]
+}
+
+/// Commands are run through the platform shell so agents can use pipes.
+fn shell_argv(argv: &[String]) -> (String, Vec<String>) {
+    if argv.len() == 1 {
+        if cfg!(windows) {
+            ("cmd".into(), vec!["/C".into(), argv[0].clone()])
+        } else {
+            ("sh".into(), vec!["-c".into(), argv[0].clone()])
+        }
+    } else {
+        (argv[0].clone(), argv[1..].to_vec())
+    }
+}
+
+/// Run a cargo command, collecting local compiler-artifact JSON lines
+/// separately from human-readable output.
+async fn run_capturing_json(obj: &Arc<JobObject>, prog: &str, args: &[String], cwd: &Path, env: &[(String, String)], timeout: Duration, cancel: &Token) -> (proc::Captured, Vec<String>) {
+    let r = run_in_job(obj, Spawn { program: prog, args, cwd, env, timeout }, cancel).await;
+    match r {
+        Ok(c) => {
+            let mut lines = Vec::new();
+            let mut human = String::new();
+            for l in c.output.lines() {
+                if l.starts_with("{\"reason\":") {
+                    if l.contains("\"compiler-artifact\"") && l.contains("path+file") {
+                        lines.push(l.to_string());
+                    }
+                } else {
+                    human.push_str(l);
+                    human.push('\n');
+                }
+            }
+            (proc::Captured { output: human, ..c }, lines)
+        }
+        Err(e) => (proc::Captured { exit_code: -1, output: format!("{e:#}"), ..Default::default() }, vec![]),
+    }
+}
+
+#[derive(Deserialize)]
+struct ThrongToml {
+    #[serde(default)]
+    check: HashMap<String, CustomCheck>,
+}
+
+#[derive(Deserialize)]
+struct CustomCheck {
+    run: String,
+    #[serde(default)]
+    inputs: Vec<String>,
+}
+
+/// `throng.toml` at the repo root declares checks for any language:
+/// `[check.test] run = "npm test"  inputs = ["src/**", "package.json"]`.
+fn read_custom_profiles(root: &Path) -> Vec<Profile> {
+    let Ok(txt) = std::fs::read_to_string(root.join("throng.toml")) else { return vec![] };
+    let Ok(t) = toml::from_str::<ThrongToml>(&txt) else { return vec![] };
+    let mut v: Vec<Profile> = t
+        .check
+        .into_iter()
+        .map(|(name, c)| Profile { name, program: c.run, args: vec![], inputs: c.inputs, rust_test: false })
+        .collect();
+    v.sort_by(|a, b| a.name.cmp(&b.name));
+    v
+}
+
+
+#[cfg(test)]
+mod code_error_tests {
+    use super::is_code_error;
+
+    #[test]
+    fn warnings_plus_crash_is_not_a_code_error() {
+        let out = "warning: unused variable: `x`
+  --> src/a.rs:3:9
+   |
+
+error: could not compile `foo` (lib test); 10 warnings emitted
+
+Caused by:
+  process didn't exit successfully: `rustc ...`
+";
+        assert!(!is_code_error(out));
+    }
+
+    #[test]
+    fn real_errors_are_code_errors() {
+        assert!(is_code_error("error[E0425]: cannot find value `y` in this scope
+ --> src/a.rs:4:5
+"));
+        assert!(is_code_error("error: expected one of `,` or `}`, found `x`
+  --> src/lib.rs:9:1
+"));
+    }
+
+    #[test]
+    fn crash_codes_are_environment() {
+        assert!(!is_code_error("error[E0425]: x
+ --> a.rs:1:1
+process didn't exit successfully (exit code: 0xc0000409, STATUS_STACK_BUFFER_OVERRUN)"));
+    }
+}
