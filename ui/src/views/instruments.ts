@@ -119,7 +119,7 @@ export class CostView extends View {
     const verified = store.list().filter((a) => a.state === "verified").length;
     const perVerified = verified ? used / verified : 0;
     const agents = store.list().filter((a) => a.role !== "planner" || a.tokens);
-    const tokOf = (a: AgentModel) => a.tokens || Math.round(a.streamed / 4);
+    const tokOf = (a: AgentModel) => store.tokens(a).n;
     const totalTok = agents.reduce((s, a) => s + tokOf(a), 0) || 1;
     const maxTok = Math.max(1, ...agents.map(tokOf));
     const rows = agents
@@ -129,7 +129,7 @@ export class CostView extends View {
       .map((a) => {
         const t = tokOf(a);
         const share = t / totalTok;
-        return `<div class="arow" data-agent="${esc(a.id)}"><span class="aid" style="--c:${theme.stateCss(a.state)}">${esc(a.id)}</span><span class="abar"><i style="width:${((100 * t) / maxTok).toFixed(1)}%;background:${theme.stateCss(a.state, 0.8)}"></i></span><span class="anum">${a.tokens ? "" : "≈"}${fmtInt(t)}</span><span class="anum dim">${priced ? fmtUsd(share * sp.usd) : fmtPct(share)}</span></div>`;
+        return `<div class="arow" data-agent="${esc(a.id)}"><span class="aid" style="--c:${theme.stateCss(a.state)}">${esc(a.id)}</span><span class="abar"><i style="width:${((100 * t) / maxTok).toFixed(1)}%;background:${theme.stateCss(a.state, 0.8)}"></i></span><span class="anum">${store.tokens(a).exact ? "" : "≈"}${fmtInt(t)}</span><span class="anum dim">${priced ? fmtUsd(share * sp.usd) : fmtPct(share)}</span></div>`;
       })
       .join("");
     const compare = COMPARE.map(([name, pi, po]) => {
@@ -148,7 +148,7 @@ export class CostView extends View {
         <div><div class="cap">By model</div><table class="tbl"><thead><tr><th>Model</th><th class="n">Input</th><th class="n">Output</th><th class="n">Cost</th><th></th></tr></thead><tbody>
           <tr class="cur"><td><b>${esc(run.provider)}/${esc(run.model)}</b></td><td class="n">${fmtInt(inTok)}</td><td class="n">${fmtInt(outTok)}</td><td class="n">${priced ? fmtUsd(sp.usd) : "$0"}</td><td class="n dim">${priced ? "your key, no markup" : run.provider === "ollama" ? "runs on this machine" : "price not set"}</td></tr>
           ${compare}</tbody></table></div>
-        <div><div class="cap">By agent <span>${agents.some((a) => !a.tokens) ? "≈ counts streamed text until the agent reports" : "exact, as reported"}</span></div><div class="arows">${rows}</div></div>
+        <div><div class="cap">By agent <span>${agents.some((a) => !a.tokens) ? "≈ the swarm's tokens split by steps until the agent reports" : "exact, as reported"}</span></div><div class="arows">${rows}</div></div>
       </div>`;
     box.querySelectorAll<HTMLElement>("[data-agent]").forEach((r) => (r.onclick = () => store.select(r.dataset.agent!)));
   }
@@ -200,7 +200,7 @@ export class AgentsView extends View {
     const dur = (a: AgentModel) => (a.t1 ?? now) - a.t0;
     // Time to verify: when the agent's first check passed (it may keep polishing after).
     const toGreen = (a: AgentModel) => (a.checks.find((c) => c.ok)?.t ?? a.t1 ?? now) - a.t0;
-    const tok = (a: AgentModel) => a.tokens || Math.round(a.streamed / 4);
+    const tok = (a: AgentModel) => store.tokens(a).n;
     const checks = workers.reduce((s, a) => s + a.checks.length, 0);
     const hits = workers.reduce((s, a) => s + served(a), 0);
     const firstV = ver.length ? Math.min(...ver.map((a) => a.t0 + toGreen(a))) - (store.run?.t0 ?? now) : 0;
@@ -248,7 +248,7 @@ export class AgentsView extends View {
       .map((a) => {
         const ok = a.checks.filter((c) => c.ok).length;
         const bad = a.checks.length - ok;
-        return `<tr data-agent="${esc(a.id)}" class="${a.id === store.selected ? "sel" : ""}"><td><span class="aid" style="--c:${theme.stateCss(a.state)}">${esc(a.id)}</span> <span class="dim">${esc(a.role)}</span></td><td><span class="chip" style="--c:${theme.stateCss(a.state)}">${esc(a.state)}</span></td><td class="n">${a.steps}</td><td class="n">${fmtClock(dur(a))}</td><td class="n">${a.tokens ? "" : "≈"}${fmtInt(tok(a))}</td><td class="n">${ok ? `<i class="add">${ok}✓</i>` : ""} ${bad ? `<i class="del">${bad}✗</i>` : ""}</td><td class="n">${served(a) || ""}</td><td class="n">${a.files ? `${a.files} <i class="add">+${a.added}</i> <i class="del">−${a.removed}</i>` : ""}</td><td class="task">${esc(a.summary || a.task).slice(0, 140)}</td></tr>`;
+        return `<tr data-agent="${esc(a.id)}" class="${a.id === store.selected ? "sel" : ""}"><td><span class="aid" style="--c:${theme.stateCss(a.state)}">${esc(a.id)}</span> <span class="dim">${esc(a.role)}</span></td><td><span class="chip" style="--c:${theme.stateCss(a.state)}">${esc(a.state)}</span></td><td class="n">${a.steps}</td><td class="n">${fmtClock(dur(a))}</td><td class="n">${store.tokens(a).exact ? "" : "≈"}${fmtInt(tok(a))}</td><td class="n">${ok ? `<i class="add">${ok}✓</i>` : ""} ${bad ? `<i class="del">${bad}✗</i>` : ""}</td><td class="n">${served(a) || ""}</td><td class="n">${a.files ? `${a.files} <i class="add">+${a.added}</i> <i class="del">−${a.removed}</i>` : ""}</td><td class="task">${esc(a.summary || a.task).slice(0, 140)}</td></tr>`;
       })
       .join("");
     const th = (k: SortKey, label: string, n = false) => `<th data-sort="${k}" class="${n ? "n" : ""} ${this.sort === k ? "on" : ""}">${label}${this.sort === k ? (this.dir > 0 ? " ↑" : " ↓") : ""}</th>`;

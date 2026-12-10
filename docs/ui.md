@@ -41,3 +41,9 @@ One UI build (`ui/dist`) runs in four places: the desktop app (Tauri IPC), a bro
 - `node editors/vscode/test/webview.mjs`: the webviews exactly as VS Code builds them (CSP, nonce, theme variables, relay) to `docs/shots/vscode/`. Add `--live <throng> --no-model` to relay to a real server, or `--live <throng>` to run a real swarm from the sidebar.
 - `node ui/e2e/run.mjs --exe <throng>`: a real swarm through the browser UI.
 - `npx vsce package --no-dependencies` in `editors/vscode/` builds the `.vsix`.
+
+## Release notes for the extension
+
+- Bundled binary: put `throng` (`throng.exe` on Windows) in `editors/vscode/bin/<platform>-<arch>/`, for example `bin/win32-x64/`, `bin/linux-x64/`, `bin/darwin-arm64/`, then run `npx vsce package --target <platform>-<arch>`. The extension uses it after `throng.path` and before `PATH`.
+- Install commands shown when no binary is found live in `editors/vscode/src/server.ts` (`INSTALL`).
+- Provider kinds sent to `start`: `anthropic`, `openai`, `ollama`; `openrouter`, `gemini` and `lmstudio` are tried natively first and fall back to `openai` with their OpenAI-compatible base URL. Keys reach throng as `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `GEMINI_API_KEY` (and `GOOGLE_API_KEY`).

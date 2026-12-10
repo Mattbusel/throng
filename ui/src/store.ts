@@ -266,6 +266,27 @@ class Store {
     };
   }
 
+  private tokCache: { key: string; map: Map<string, { n: number; exact: boolean }> } | null = null;
+
+  /** Tokens per agent: exact once the agent reports, else the swarm's unreported
+   *  tokens split by steps (every step is one model call carrying the context). */
+  tokens(a: AgentModel): { n: number; exact: boolean } {
+    const key = `${this.v.agents}|${this.v.metrics}`;
+    if (!this.tokCache || this.tokCache.key !== key) {
+      const map = new Map<string, { n: number; exact: boolean }>();
+      let reported = 0;
+      let steps = 0;
+      for (const x of this.agents.values()) {
+        if (x.tokens) reported += x.tokens;
+        else steps += Math.max(1, x.steps);
+      }
+      const rest = Math.max(0, this.spend().tokens - reported);
+      for (const x of this.agents.values()) map.set(x.id, x.tokens ? { n: x.tokens, exact: true } : { n: steps ? Math.round((rest * Math.max(1, x.steps)) / steps) : 0, exact: false });
+      this.tokCache = { key, map };
+    }
+    return this.tokCache.map.get(a.id) ?? { n: a.tokens, exact: !!a.tokens };
+  }
+
   select(id: string | null) {
     if (this.selected === id) return;
     this.selected = id;
