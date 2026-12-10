@@ -119,6 +119,8 @@ pub enum SwarmEvent {
     ToolRequested { agent: String, name: String, why: String, install: String, votes: usize },
     /// An agent (or the reflector) wrote lessons into the project's knowledge base.
     Learned { agent: String, lessons: Vec<String>, added: usize },
+    /// An agent's transcript was compacted to fit the model's context window.
+    Compacted { agent: String, before_chars: usize, after_chars: usize },
     Log { level: String, text: String },
     SwarmDone { swarm: String, status: String, winner: Option<String>, branch: Option<String>, summary: String, verified: Option<CheckBrief>, wall_ms: u64 },
 }

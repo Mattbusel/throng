@@ -2,6 +2,7 @@
 //! call through the global scheduler), act (tools), repeat, then get
 //! verified by the engine. Nothing here blocks a thread.
 
+use crate::compact;
 use crate::events::{AgentState, CheckBrief, SwarmEvent};
 use crate::llm::sched::{BudgetState, LlmError, LlmScheduler};
 use crate::llm::{ChatRequest, Message, ToolCall};
@@ -429,28 +430,6 @@ fn first_json_object(s: &str) -> Option<&str> {
     None
 }
 
-fn approx_chars(msgs: &[Message]) -> usize {
-    msgs.iter().map(|m| m.content.len() + m.tool_calls.iter().map(|c| c.args.to_string().len()).sum::<usize>()).sum()
-}
-
-/// Keep the conversation inside the model's context: elide old tool output.
-fn trim_context(msgs: &mut [Message], budget_chars: usize) {
-    if approx_chars(msgs) <= budget_chars {
-        return;
-    }
-    let n = msgs.len();
-    for i in 2..n.saturating_sub(6) {
-        let is_result = msgs[i].role == crate::llm::Role::Tool || (msgs[i].role == crate::llm::Role::User && msgs[i].content.starts_with("[tool result"));
-        if is_result && msgs[i].content.len() > 200 {
-            let head: String = msgs[i].content.chars().take(160).collect();
-            msgs[i].content = format!("{head}\n[older output elided to save context]");
-        }
-        if approx_chars(msgs) <= budget_chars {
-            return;
-        }
-    }
-}
-
 pub fn diff_stats(state: &WorkspaceState) -> (usize, usize, usize) {
     let mut added = 0;
     let mut removed = 0;
@@ -512,7 +491,25 @@ pub async fn run_agent(spec: AgentSpec, rt: Runtime) -> AgentResult {
         if steps == spec.max_steps && steps > 1 && matches!(spec.role, Role::Planner | Role::Reflector) && !finished {
             msgs.push(Message::user("This is your last step. Stop exploring and call finish now, with summary set to the JSON array you have so far."));
         }
-        trim_context(&mut msgs, ctx_chars);
+        // Keep the transcript inside the model's window: past ~80% of the
+        // budget, older turns become a model-written digest (see crate::compact).
+        if compact::needs_compaction(&msgs, ctx_chars) {
+            let llm = compact::SummaryLlm {
+                sched: &rt.sched,
+                lane: &rt.lane,
+                model: &rt.model,
+                agent: &id,
+                budget: &rt.budget,
+                max_tokens: rt.max_tokens,
+                num_ctx: rt.num_ctx,
+                temperature: spec.temperature,
+            };
+            set_state(AgentState::Thinking, &format!("step {steps}: compacting context"));
+            tokio::select! {
+                _ = compact::compact_and_report(&mut msgs, ctx_chars, &llm, &rt.emit) => {}
+                _ = rt.cancel.cancelled() => {}
+            }
+        }
         let req = ChatRequest {
             model: rt.model.clone(),
             messages: msgs.clone(),
@@ -632,8 +629,12 @@ pub async fn run_agent(spec: AgentSpec, rt: Runtime) -> AgentResult {
             }
             results.push((c.id.clone(), c.name.clone(), out.content));
         }
+        // Oversized output is kept whole in the agent's notes; the transcript
+        // gets its head and tail and a marker saying how much was cut.
+        let limit = compact::tool_output_limit(ctx_chars);
         for (cid, name, content) in results {
-            let body: String = content.chars().take(12_000).collect();
+            let label = format!("[full output of {name}, call {cid}, step {steps}]");
+            let body = compact::shrink_tool_output(&label, &content, limit, &mut ctx.notes.lock());
             if rt.native_tools {
                 msgs.push(Message::tool(cid, body));
             } else {
