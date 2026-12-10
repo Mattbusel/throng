@@ -1,0 +1,12 @@
+{
+  "kind": "mock-ci",
+  "scripts": [
+    {
+      "match": "You are throng",
+      "replies": [
+        { "text": "Reading the manifest.", "calls": [{ "name": "read_file", "args": { "path": "Cargo.toml" } }] },
+        { "text": "pong: the crate is called `demo`." }
+      ]
+    }
+  ]
+}

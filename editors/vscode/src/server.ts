@@ -3,7 +3,7 @@
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, statSync } from "node:fs";
+import { accessSync, chmodSync, constants, existsSync, statSync } from "node:fs";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -40,7 +40,21 @@ export function findThrong(setting: string | undefined, extensionDir: string, en
   const s = (setting ?? "").trim().replace(/^~(?=$|[\\/])/, homedir());
   if (s) return isFile(s) ? { path: s, source: "setting" } : null;
   const bundled = join(extensionDir, "bin", `${process.platform}-${process.arch}`, EXE);
-  if (isFile(bundled)) return { path: bundled, source: "bundled" };
+  if (isFile(bundled)) {
+    // A VSIX does not always keep the executable bit.
+    if (process.platform !== "win32") {
+      try {
+        accessSync(bundled, constants.X_OK);
+      } catch {
+        try {
+          chmodSync(bundled, 0o755);
+        } catch {
+          /* read-only install: spawn reports it */
+        }
+      }
+    }
+    return { path: bundled, source: "bundled" };
+  }
   const exts = process.platform === "win32" ? (env.PATHEXT ?? ".EXE;.CMD;.BAT").split(";").filter(Boolean) : [""];
   for (const dir of (env.PATH ?? env.Path ?? "").split(delimiter)) {
     if (!dir) continue;

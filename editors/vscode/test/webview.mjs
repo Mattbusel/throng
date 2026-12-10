@@ -42,7 +42,9 @@ const srv = createServer((req, res) => {
       host: "vscode",
       mode: u.searchParams.get("mode") === "compact" ? "compact" : "full",
       demo: u.searchParams.get("demo") === "1",
-      demoUrl: `${base}/demo/recording.json.gz${u.searchParams.get("speed") ? "" : ""}`,
+      demoUrl: `${base}/demo/recording.json.gz`,
+      demoSession: u.searchParams.get("demoSession") === "1",
+      demoSessionUrl: `${base}/demo/session.json.gz`,
       defaults: JSON.parse(u.searchParams.get("defaults") ?? "{}"),
     });
     res.writeHead(200, { "content-type": "text/html" });
@@ -104,7 +106,7 @@ async function hostCall(cmd, a) {
   }
 }
 
-async function open({ mode, theme = "dark", demo = false, w, h, defaults = {}, query = "" }) {
+async function open({ mode, theme = "dark", demo = false, demoSession = false, w, h, defaults = {}, query = "" }) {
   const ctx = await browser.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: 1 });
   const p = await ctx.newPage();
   pages.set(p, true);
@@ -136,7 +138,7 @@ async function open({ mode, theme = "dark", demo = false, w, h, defaults = {}, q
     document.addEventListener("readystatechange", apply);
     document.addEventListener("DOMContentLoaded", apply);
   }, t);
-  await p.goto(`http://127.0.0.1:${port}/page.html?mode=${mode}${demo ? "&demo=1" : ""}&defaults=${encodeURIComponent(JSON.stringify(defaults))}${query}`);
+  await p.goto(`http://127.0.0.1:${port}/page.html?mode=${mode}${demo ? "&demo=1" : ""}${demoSession ? "&demoSession=1" : ""}&defaults=${encodeURIComponent(JSON.stringify(defaults))}${query}`);
   return p;
 }
 const shot = async (p, name) => {
@@ -148,24 +150,32 @@ const view = (p, v) => p.evaluate((v) => window.throng.setView(v), v);
 
 try {
   if (!live) {
-    // Demo replay inside the webview, both layouts, both themes.
+    // The sidebar is the chat: replay the recorded chat in it, both themes.
+    // Function predicates only: the webview CSP has no 'unsafe-eval', so string predicates fail.
+    const has = (k) => !!window.throng?.session?.items.some((i) => i.k === k);
     for (const theme of ["dark", "light"]) {
-      const side = await open({ mode: "compact", theme, demo: true, w: 360, h: 860 });
+      const side = await open({ mode: "compact", theme, demo: true, w: 400, h: 900 });
+      await side.waitForFunction(has, "changes", { timeout: 120_000, polling: 100 });
+      await shot(side, `sidebar-chat-${theme}`);
+      await side.waitForFunction(has, "swarm", { timeout: 120_000, polling: 100 });
+      await side.waitForTimeout(2500);
+      await shot(side, `sidebar-chat-swarm-${theme}`);
+      await side.waitForFunction(() => window.throng.session.items.filter((i) => i.k === "end").length >= 2, null, { timeout: 120_000, polling: 100 });
+      await shot(side, `sidebar-chat-done-${theme}`);
+      await side.context().close();
+    }
+    // The panel keeps the swarm views: the recorded swarm, both themes.
+    for (const theme of ["dark", "light"]) {
       const full = await open({ mode: "full", theme, demo: true, w: 1440, h: 860 });
       await full.waitForTimeout(48_000);
-      await shot(side, `sidebar-running-${theme}`);
       for (const v of theme === "dark" ? ["field", "stream", "graph", "timeline", "cost", "agents"] : ["field", "graph"]) {
         await view(full, v);
         await shot(full, `panel-${v}-${theme}`);
       }
-      await side.context().close();
       await full.context().close();
     }
-    const side = await open({ mode: "compact", theme: "dark", demo: true, w: 360, h: 860 });
     const full = await open({ mode: "full", theme: "dark", demo: true, w: 1440, h: 860 });
     await full.waitForFunction(() => window.throng?.store?.result, null, { timeout: 240_000 });
-    await side.waitForFunction(() => window.throng?.store?.result, null, { timeout: 60_000 });
-    await shot(side, "sidebar-done-dark");
     await view(full, "changes");
     await shot(full, "panel-changes-dark");
   } else if (process.argv.includes("--no-model")) {

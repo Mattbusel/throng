@@ -67,6 +67,72 @@ impl Scripted {
     }
 }
 
+/// Register scripted providers from JSON, for end-to-end tests of front ends
+/// (the VS Code extension's CI test runs `throng serve` with
+/// `THRONG_TEST_SCRIPT=<file>`). Shape:
+/// `{"kind": "mock-ci", "delay_ms": 0, "scripts": [{"match": "", "replies": [{"text": "..", "calls": [{"name": "read_file", "args": {..}}]}]}]}`.
+/// The kind must start with `mock` so session model specs accept it.
+pub fn register_json(text: &str) -> anyhow::Result<Arc<Scripted>> {
+    let v: Value = serde_json::from_str(text)?;
+    let kind = v.get("kind").and_then(|k| k.as_str()).unwrap_or("mock-test");
+    if !kind.starts_with("mock") {
+        anyhow::bail!("scripted provider kind must start with 'mock' (got '{kind}')");
+    }
+    let s = Scripted::register(kind);
+    s.delay_ms.store(v.get("delay_ms").and_then(|d| d.as_u64()).unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
+    for sc in v.get("scripts").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
+        let matcher = sc.get("match").and_then(|m| m.as_str()).unwrap_or("");
+        let replies = sc
+            .get("replies")
+            .and_then(|r| r.as_array())
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|r| {
+                let text = r.get("text").and_then(|t| t.as_str()).unwrap_or("");
+                let cs: Vec<(String, Value)> = r
+                    .get("calls")
+                    .and_then(|c| c.as_array())
+                    .cloned()
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|c| Some((c.get("name")?.as_str()?.to_string(), c.get("args").cloned().unwrap_or(Value::Object(Default::default())))))
+                    .collect();
+                if cs.is_empty() {
+                    reply(text)
+                } else {
+                    calls(text, cs.iter().map(|(n, a)| (n.as_str(), a.clone())).collect())
+                }
+            })
+            .collect();
+        s.script(matcher, replies);
+    }
+    Ok(s)
+}
+
+/// Test hook: when `THRONG_TEST_SCRIPT` names a JSON file, register the
+/// scripted provider it describes. Returns the kind registered.
+pub fn register_from_env() -> Option<String> {
+    let path = std::env::var("THRONG_TEST_SCRIPT").ok().filter(|p| !p.trim().is_empty())?;
+    match std::fs::read_to_string(&path).map_err(anyhow::Error::from).and_then(|t| register_json(&t)) {
+        Ok(s) => Some(s.kind.clone()),
+        Err(e) => {
+            eprintln!("throng: THRONG_TEST_SCRIPT {path}: {e:#}");
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn json_scripts_register() {
+        let s = super::register_json(r#"{"kind":"mock-json","scripts":[{"match":"","replies":[{"text":"hi","calls":[{"name":"todo","args":{"items":[]}}]},{"text":"done"}]}]}"#).unwrap();
+        assert_eq!(s.remaining(""), 2);
+        assert!(super::register_json(r#"{"kind":"openai"}"#).is_err());
+    }
+}
+
 #[async_trait::async_trait]
 impl Provider for Scripted {
     fn id(&self) -> &str {

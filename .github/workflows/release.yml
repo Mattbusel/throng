@@ -1,7 +1,8 @@
 name: Release
 
 # A tag `v*` builds every target and publishes a GitHub Release with the
-# archives, their sha256 files, SHA256SUMS and the notes from CHANGELOG.md.
+# archives, one VS Code extension (VSIX) per platform plus a universal one,
+# their sha256 files, SHA256SUMS and the notes from CHANGELOG.md.
 # Run it by hand (workflow_dispatch) for a dry run: same builds, archives kept
 # as workflow artifacts, no release.
 
@@ -111,6 +112,72 @@ jobs:
             dist/${{ matrix.asset }}.*.sha256
           if-no-files-found: error
 
+  # One VSIX per platform with the matching throng binary in bin/<platform>-<arch>/
+  # (the extension uses it before PATH), plus a universal VSIX without a binary
+  # (it finds throng on PATH or offers to install it). Publishing stays manual.
+  vsix:
+    name: VSIX ${{ matrix.vsce }}
+    needs: [ui, build]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { vsce: win32-x64, asset: throng-x86_64-pc-windows-msvc, bin: throng.exe }
+          - { vsce: win32-arm64, asset: throng-aarch64-pc-windows-msvc, bin: throng.exe }
+          - { vsce: linux-x64, asset: throng-x86_64-unknown-linux-musl, bin: throng }
+          - { vsce: linux-arm64, asset: throng-aarch64-unknown-linux-musl, bin: throng }
+          - { vsce: darwin-x64, asset: throng-x86_64-apple-darwin, bin: throng }
+          - { vsce: darwin-arm64, asset: throng-aarch64-apple-darwin, bin: throng }
+          - { vsce: universal, asset: "", bin: "" }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: editors/vscode/package-lock.json
+      - uses: actions/download-artifact@v7
+        with:
+          name: ui-dist
+          path: ui/dist
+      - uses: actions/download-artifact@v7
+        if: matrix.asset != ''
+        with:
+          name: ${{ matrix.asset }}
+          path: dl
+      - name: bundle the binary
+        if: matrix.asset != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dl
+          if [ -f "${{ matrix.asset }}.zip" ]; then unzip -q "${{ matrix.asset }}.zip"; else tar -xzf "${{ matrix.asset }}.tar.gz"; fi
+          dest="../editors/vscode/bin/${{ matrix.vsce }}"
+          mkdir -p "$dest"
+          cp "${{ matrix.asset }}/${{ matrix.bin }}" "$dest/"
+          chmod +x "$dest/${{ matrix.bin }}"
+          ls -la "$dest"
+      - name: package
+        shell: bash
+        working-directory: editors/vscode
+        run: |
+          set -euo pipefail
+          npm ci
+          version=$(node -p "require('./package.json').version")
+          out="throng-${{ matrix.vsce }}-${version}.vsix"
+          if [ "${{ matrix.vsce }}" = "universal" ]; then npx vsce package --no-dependencies -o "$out"; else npx vsce package --no-dependencies --target "${{ matrix.vsce }}" -o "$out"; fi
+          unzip -l "$out" | grep -E "extension/(bin/|webview/index.html|dist/extension.js)"
+          if [ -n "${{ matrix.bin }}" ]; then unzip -l "$out" | grep -q "extension/bin/${{ matrix.vsce }}/${{ matrix.bin }}"; fi
+          sha256sum "$out" > "$out.sha256"
+          cat "$out.sha256"
+          mkdir -p ../../dist && mv "$out" "$out.sha256" ../../dist/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: throng-vsix-${{ matrix.vsce }}
+          path: dist/*.vsix*
+          if-no-files-found: error
+
   crate:
     name: crates.io package check
     needs: ui
@@ -132,7 +199,7 @@ jobs:
 
   release:
     name: GitHub Release
-    needs: [build, crate]
+    needs: [build, crate, vsix]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:

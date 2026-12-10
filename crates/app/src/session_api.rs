@@ -15,6 +15,7 @@
 //! | `session.model` | `{id, role?, model}` | routing |
 //! | `session.budget` | `{id, usd}` | status |
 //! | `session.diff` | `{id}` | `{diff}` (unapplied edits) |
+//! | `session.files` | `{id, query?, limit?}` | workspace paths for @file completion |
 //! | `session.apply`, `session.undo`, `session.discard` | `{id}` | `{files}` |
 //! | `session.verify` | `{id, profile?}` | check |
 //! | `session.swarm` | `{id, goal, pattern?, agents?, items?}` | `{started: true}` |
@@ -143,6 +144,33 @@ pub async fn call(core: &Arc<Core>, cmd: &str, args: Value) -> Result<Value> {
             let session = get(core, &args)?;
             session.set_budget(args.get("usd").and_then(|v| v.as_f64()));
             Ok(serde_json::to_value(session.status())?)
+        }
+        "session.files" => {
+            // Paths for @file completion: basename matches first, then path matches.
+            let session = get(core, &args)?;
+            let q = s(&args, "query").unwrap_or_default().to_lowercase();
+            let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(50).clamp(1, 500) as usize;
+            let mut hits: Vec<(u8, String)> = session
+                .workspace()
+                .files()
+                .into_iter()
+                .filter_map(|(p, _)| {
+                    let low = p.to_lowercase();
+                    let base = low.rsplit('/').next().unwrap_or(low.as_str()).to_string();
+                    let rank = if q.is_empty() || base.starts_with(&q) {
+                        0
+                    } else if base.contains(&q) {
+                        1
+                    } else if low.contains(&q) {
+                        2
+                    } else {
+                        return None;
+                    };
+                    Some((rank, p))
+                })
+                .collect();
+            hits.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.len().cmp(&b.1.len())).then(a.1.cmp(&b.1)));
+            Ok(json!(hits.into_iter().take(limit).map(|(_, p)| p).collect::<Vec<_>>()))
         }
         "session.diff" => Ok(json!({"diff": get(core, &args)?.pending_diff()})),
         "session.apply" => Ok(json!({"files": get(core, &args)?.apply().await?})),

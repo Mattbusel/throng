@@ -9,6 +9,8 @@ import { buildHtml } from "./html";
 export interface Boot {
   mode: "full" | "compact";
   demo?: boolean;
+  /** With demo: replay the recorded chat. */
+  demoSession?: boolean;
   defaults?: Record<string, unknown>;
 }
 
@@ -25,6 +27,8 @@ export function html(webview: vscode.Webview, extensionUri: vscode.Uri, boot: Bo
     mode: boot.mode,
     demo: !!boot.demo,
     demoUrl: `${base}/demo/recording.json.gz`,
+    demoSession: !!boot.demoSession,
+    demoSessionUrl: `${base}/demo/session.json.gz`,
     defaults: boot.defaults ?? {},
   });
 }
