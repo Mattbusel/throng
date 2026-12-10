@@ -9,11 +9,13 @@
 //!   throng run --repo . --goal "..." --agents 8 --provider ollama
 //!   throng check --repo .        run the repo's tests through the verification engine
 //!   throng serve --port 7878     local bridge: the same UI and API over HTTP (127.0.0.1 only)
+//!   throng ci                    inside GitHub Actions: event -> swarm -> verified pull request
 //!   throng --selftest            headless self test
 //!   throng bench-llm | bench-runtime
 
 mod bench;
 mod bridge;
+mod ci;
 mod cli;
 mod core;
 mod forge;
@@ -75,6 +77,9 @@ enum Cmd {
     Mcp,
     /// Run a swarm from the command line, no UI.
     Run(cli::RunArgs),
+    /// Inside GitHub Actions: turn the event into a goal, run a swarm and open
+    /// a pull request with the verified change. Exit 0 verified, 3 not, 1 error.
+    Ci(ci::CiArgs),
     /// Run a verified check of a repo through the engine (cached by content).
     Check {
         #[arg(long, default_value = ".")]
@@ -251,6 +256,7 @@ fn main() {
                     }
                     Cmd::Mcp => mcp::serve(cli.data_dir.clone()).await,
                     Cmd::Run(a) => cli::run(a, cli.data_dir.clone()).await,
+                    Cmd::Ci(a) => ci::run(a, cli.data_dir.clone()).await,
                     Cmd::Check { repo, profile } => cli::check(repo, profile, cli.data_dir.clone()).await,
                     Cmd::Grade { repo, baseline, save, groups, json, agent } => cli::grade(repo, baseline, save, groups, json, agent, cli.data_dir.clone()).await,
                     Cmd::Forge { request } => cli::forge(request, cli.data_dir.clone()).await,
