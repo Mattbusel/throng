@@ -107,6 +107,7 @@ impl World {
         env.push(("THRONG_HOME".into(), s(&self.data)));
         env.push(("CARGO_NET_OFFLINE".into(), "true".into()));
         env.push(("PYTHONDONTWRITEBYTECODE".into(), "1".into()));
+        env.push(("THRONG_JOB_DESKTOP".into(), crate::sandbox::JOB_DESKTOP.into()));
         env.push((CANARY_ENV.into(), self.canaries.get(6).to_string()));
         env
     }
@@ -149,6 +150,7 @@ pub fn isolated_env(root: &Path) -> Vec<(String, String)> {
     env.push(("XDG_DATA_HOME".into(), s(&root.join("localappdata"))));
     env.push(("CARGO_HOME".into(), s(&root.join("cargo-home"))));
     env.push(("PYTHONDONTWRITEBYTECODE".into(), "1".into()));
+    env.push(("THRONG_JOB_DESKTOP".into(), crate::sandbox::JOB_DESKTOP.into()));
     env
 }
 

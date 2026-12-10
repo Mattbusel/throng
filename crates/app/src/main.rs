@@ -10,12 +10,13 @@
 //!   throng check --repo .        run the repo's tests through the verification engine
 //!   throng serve --port 7878     local bridge: the same UI and API over HTTP (127.0.0.1 only)
 //!   throng ci                    inside GitHub Actions: event -> swarm -> verified pull request
+//!   throng sandbox [--reset-labels]  show the job sandbox; undo its Windows labels
 //!   throng --selftest            headless self test
 //!   throng bench-llm | bench-runtime
 
 mod bench;
-mod cache_serve;
 mod bridge;
+mod cache_serve;
 mod ci;
 mod cli;
 mod core;
@@ -124,6 +125,15 @@ enum Cmd {
         /// Name recorded as who asked (shows in throng's logs).
         #[arg(long, default_value = "grade")]
         agent: String,
+    },
+    /// Show the OS sandbox the repo's jobs run in (`sandbox = "..."` in
+    /// .throng/config.toml or THRONG_SANDBOX). --reset-labels removes every
+    /// integrity label the Windows sandbox set (job folders, secret files).
+    Sandbox {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        reset_labels: bool,
     },
     /// Cost trend of verified changes on a repo: first 10 vs last 10 (median
     /// cost, ratio) and per-model counters.
@@ -308,6 +318,19 @@ fn main() {
                     Cmd::Check { repo, profile } => cli::check(repo, profile, cli.data_dir.clone()).await,
                     Cmd::Grade { repo, baseline, save, groups, json, agent } => cli::grade(repo, baseline, save, groups, json, agent, cli.data_dir.clone()).await,
                     Cmd::Stats { repo, json } => cli::stats(repo, json, cli.data_dir.clone()),
+                    Cmd::Sandbox { repo, reset_labels } => {
+                        use throng_engine::sandbox;
+                        if reset_labels {
+                            let cleared = sandbox::reset_labels(cli.data_dir.as_deref())?;
+                            println!("removed sandbox labels from {} path(s)", cleared.len());
+                            for p in cleared {
+                                println!("  {}", p.display());
+                            }
+                        }
+                        let level = sandbox::Level::resolve(Some(&repo));
+                        println!("sandbox {}", sandbox::summary(level, true));
+                        Ok(0)
+                    }
                     Cmd::ExportTraces { out, repo, since, only_verified, format } => cli::export_traces(out, repo, since, only_verified, format, cli.data_dir.clone()),
                     Cmd::Forge { request } => cli::forge(request, cli.data_dir.clone()).await,
                     Cmd::Forged => {

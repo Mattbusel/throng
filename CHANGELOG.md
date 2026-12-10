@@ -2,6 +2,13 @@
 
 Release notes come from this file: the release job publishes the section whose heading matches the tag (`## 0.2.0` for `v0.2.0`).
 
+## Unreleased
+
+- Run every agent command, check and warm-up build inside an OS sandbox. Linux: Landlock (writes only in the job's slot and temp, your secret files unreadable, no signals or /proc reads outside the job) and a loopback-only network namespace. macOS: Seatbelt. Windows: low integrity level plus no-read-up labels on secret files. Secret environment variables never reach a job.
+- Add `sandbox = "off" | "standard" | "strict"` (`.throng/config.toml`, user config or `THRONG_SANDBOX`). Strict limits reads to the repo, toolchains and system folders and adds a seccomp filter on Linux. Check results end with the active sandbox.
+- Add `throng sandbox`: shows the level and what enforces it; `--reset-labels` removes every Windows label throng set.
+- Keep the cargo home read-only for builds: warm-up runs `cargo fetch` first, so build scripts cannot change crate sources other projects use.
+
 ## 0.3.0 (2026-12-10)
 
 - Add the `solve` pattern: agents write a reproduction test that must fail on the original code, others write candidate fixes, every fix runs against every test through the engine, the best one wins. A candidate x test grid shows why.

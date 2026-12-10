@@ -3,6 +3,8 @@
 //! merged with the repo's `.throng/config.toml` (the repo wins, key by key).
 //!
 //! ```toml
+//! sandbox = "standard"                  # off | standard | strict: OS sandbox for every job (top level)
+//!
 //! [models]
 //! lead = "anthropic/claude-opus-5"      # provider/model
 //! worker = "ollama/qwen3.5:9b"
