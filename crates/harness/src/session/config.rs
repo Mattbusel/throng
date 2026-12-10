@@ -1,0 +1,354 @@
+//! Session configuration: `config.toml` in the user's config folder
+//! (`~/.config/throng/config.toml`, Windows `%APPDATA%\throng\config.toml`)
+//! merged with the repo's `.throng/config.toml` (the repo wins, key by key).
+//!
+//! ```toml
+//! [models]
+//! lead = "anthropic/claude-opus-5"      # provider/model
+//! worker = "ollama/qwen3.5:9b"
+//! planner = ""                          # empty: same as worker
+//! reviewer = ""
+//! routing = "auto"                      # auto | fixed
+//! pool = ["anthropic/claude-sonnet-5"]  # extra models auto routing may pick
+//!
+//! [providers.anthropic]
+//! api_key_env = "MY_ANTHROPIC_KEY"      # keys come only from env vars
+//! base_url = "https://api.anthropic.com"
+//!
+//! [providers.ollama]
+//! num_ctx = 16384
+//!
+//! [session]
+//! mode = "ask"                          # ask | verified | plan
+//! budget_usd = 2.0
+//! max_steps = 60
+//! swarm_agents = 3
+//! safe_commands = ["make test"]
+//! allow_network = false
+//! allow_git_push = false
+//! ```
+//!
+//! API keys are never read from or written to config files: a provider
+//! names the environment variable that holds its key.
+
+use crate::llm::ProviderConfig;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// Provider kinds a model spec may start with.
+pub const KINDS: &[&str] = &["ollama", "openai", "anthropic", "gemini", "claude-code", "mock"];
+
+fn is_kind(k: &str) -> bool {
+    KINDS.contains(&k) || crate::llm::preset(k).is_some() || k.starts_with("mock")
+}
+
+/// A model on a provider, written `provider/model` (`openrouter/anthropic/claude-sonnet-4.5`,
+/// `ollama/qwen3.5:9b`). A bare `name:tag` is an Ollama model.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, PartialOrd, Ord)]
+pub struct ModelSpec {
+    pub provider: String,
+    pub model: String,
+}
+
+impl ModelSpec {
+    pub fn new(provider: &str, model: &str) -> ModelSpec {
+        ModelSpec { provider: provider.to_string(), model: model.to_string() }
+    }
+
+    pub fn parse(s: &str) -> Option<ModelSpec> {
+        let s = s.trim();
+        if s.is_empty() {
+            return None;
+        }
+        if let Some((k, m)) = s.split_once('/') {
+            if is_kind(&k.to_ascii_lowercase()) {
+                let kind = k.to_ascii_lowercase();
+                let model = if m.is_empty() { default_model(&kind).to_string() } else { m.to_string() };
+                return Some(ModelSpec { provider: kind, model });
+            }
+        }
+        if is_kind(&s.to_ascii_lowercase()) {
+            let kind = s.to_ascii_lowercase();
+            return Some(ModelSpec { model: default_model(&kind).to_string(), provider: kind });
+        }
+        let lower = s.to_ascii_lowercase();
+        let provider = if lower.starts_with("claude") {
+            "anthropic"
+        } else if lower.starts_with("gpt-") || lower.starts_with("o3") || lower.starts_with("o4") || lower.starts_with("codex") {
+            "openai"
+        } else if lower.starts_with("gemini") {
+            "gemini"
+        } else {
+            "ollama"
+        };
+        Some(ModelSpec { provider: provider.into(), model: s.to_string() })
+    }
+
+    pub fn label(&self) -> String {
+        format!("{}/{}", self.provider, self.model)
+    }
+
+    pub fn is_local(&self) -> bool {
+        matches!(self.provider.as_str(), "ollama" | "lmstudio" | "vllm") || self.provider.starts_with("mock")
+    }
+}
+
+impl std::fmt::Display for ModelSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.provider, self.model)
+    }
+}
+
+pub fn default_model(kind: &str) -> &'static str {
+    match kind {
+        "anthropic" => crate::llm::anthropic::DEFAULT_MODEL,
+        "openai" => "gpt-5",
+        "gemini" => crate::llm::gemini::DEFAULT_MODEL,
+        "claude-code" => "sonnet",
+        "ollama" => "qwen3.5:9b",
+        k => crate::llm::preset(k).map(|p| p.default_model).unwrap_or(""),
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ProviderSettings {
+    pub base_url: Option<String>,
+    /// Name of the environment variable holding the key.
+    pub api_key_env: Option<String>,
+    pub concurrency: Option<usize>,
+    pub rpm: Option<u32>,
+    /// $/Mtok input and output, for endpoints the price table does not know.
+    pub price_in: Option<f64>,
+    pub price_out: Option<f64>,
+    /// Context window for local models (Ollama num_ctx).
+    pub num_ctx: Option<u32>,
+    /// Force native tool calling on or off.
+    pub native_tools: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ModelsSection {
+    pub lead: Option<String>,
+    pub worker: Option<String>,
+    pub planner: Option<String>,
+    pub reviewer: Option<String>,
+    /// "auto" (default when more than one model is configured) or "fixed".
+    pub routing: Option<String>,
+    #[serde(default)]
+    pub pool: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct SessionSection {
+    pub mode: Option<String>,
+    pub budget_usd: Option<f64>,
+    pub max_steps: Option<usize>,
+    pub swarm_agents: Option<usize>,
+    pub worker_steps: Option<usize>,
+    #[serde(default)]
+    pub safe_commands: Vec<String>,
+    pub allow_network: Option<bool>,
+    pub allow_git_push: Option<bool>,
+    /// Automatic fix rounds when the final check fails (default 2).
+    pub fix_rounds: Option<usize>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Config {
+    #[serde(default)]
+    pub models: ModelsSection,
+    #[serde(default)]
+    pub providers: BTreeMap<String, ProviderSettings>,
+    #[serde(default)]
+    pub session: SessionSection,
+    /// Files this config was read from, in order.
+    #[serde(skip)]
+    pub sources: Vec<PathBuf>,
+}
+
+/// The user's config file path.
+pub fn user_config_path() -> PathBuf {
+    if let Some(p) = std::env::var_os("THRONG_CONFIG") {
+        return PathBuf::from(p);
+    }
+    #[cfg(windows)]
+    {
+        if let Some(a) = std::env::var_os("APPDATA") {
+            return PathBuf::from(a).join("throng").join("config.toml");
+        }
+    }
+    let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config"))).unwrap_or_else(|| PathBuf::from("."));
+    base.join("throng").join("config.toml")
+}
+
+pub fn repo_config_path(repo: &Path) -> PathBuf {
+    repo.join(".throng").join("config.toml")
+}
+
+fn merge_opt<T: Clone>(a: &mut Option<T>, b: &Option<T>) {
+    if b.is_some() {
+        *a = b.clone();
+    }
+}
+
+impl Config {
+    pub fn parse(text: &str) -> anyhow::Result<Config> {
+        Ok(toml::from_str(text)?)
+    }
+
+    /// User config, then the repo's (repo values win).
+    pub fn load(repo: &Path) -> Config {
+        let mut c = Config::default();
+        for p in [user_config_path(), repo_config_path(repo)] {
+            if let Ok(t) = std::fs::read_to_string(&p) {
+                match Config::parse(&t) {
+                    Ok(o) => {
+                        c.merge(&o);
+                        c.sources.push(p);
+                    }
+                    Err(e) => tracing::warn!("ignoring {}: {e}", p.display()),
+                }
+            }
+        }
+        c
+    }
+
+    pub fn merge(&mut self, o: &Config) {
+        let (m, om) = (&mut self.models, &o.models);
+        merge_opt(&mut m.lead, &om.lead);
+        merge_opt(&mut m.worker, &om.worker);
+        merge_opt(&mut m.planner, &om.planner);
+        merge_opt(&mut m.reviewer, &om.reviewer);
+        merge_opt(&mut m.routing, &om.routing);
+        m.pool.extend(om.pool.iter().cloned());
+        for (k, v) in &o.providers {
+            let e = self.providers.entry(k.clone()).or_default();
+            merge_opt(&mut e.base_url, &v.base_url);
+            merge_opt(&mut e.api_key_env, &v.api_key_env);
+            merge_opt(&mut e.concurrency, &v.concurrency);
+            merge_opt(&mut e.rpm, &v.rpm);
+            merge_opt(&mut e.price_in, &v.price_in);
+            merge_opt(&mut e.price_out, &v.price_out);
+            merge_opt(&mut e.num_ctx, &v.num_ctx);
+            merge_opt(&mut e.native_tools, &v.native_tools);
+        }
+        let (s, os) = (&mut self.session, &o.session);
+        merge_opt(&mut s.mode, &os.mode);
+        merge_opt(&mut s.budget_usd, &os.budget_usd);
+        merge_opt(&mut s.max_steps, &os.max_steps);
+        merge_opt(&mut s.swarm_agents, &os.swarm_agents);
+        merge_opt(&mut s.worker_steps, &os.worker_steps);
+        merge_opt(&mut s.allow_network, &os.allow_network);
+        merge_opt(&mut s.allow_git_push, &os.allow_git_push);
+        merge_opt(&mut s.fix_rounds, &os.fix_rounds);
+        s.safe_commands.extend(os.safe_commands.iter().cloned());
+    }
+
+    pub fn provider(&self, kind: &str) -> ProviderSettings {
+        self.providers.get(kind).cloned().unwrap_or_default()
+    }
+
+    /// A provider config for a model, keys resolved from the environment.
+    pub fn provider_config(&self, spec: &ModelSpec) -> ProviderConfig {
+        let p = self.provider(&spec.provider);
+        let api_key = p.api_key_env.as_deref().and_then(|e| std::env::var(e).ok()).filter(|k| !k.is_empty());
+        ProviderConfig {
+            kind: spec.provider.clone(),
+            base_url: p.base_url.clone(),
+            api_key,
+            model: spec.model.clone(),
+            concurrency: p.concurrency,
+            rpm: p.rpm,
+            price_in: p.price_in,
+            price_out: p.price_out,
+        }
+    }
+
+    pub fn role(&self, role: &str) -> Option<ModelSpec> {
+        let v = match role {
+            "lead" => &self.models.lead,
+            "worker" => &self.models.worker,
+            "planner" => &self.models.planner,
+            "reviewer" => &self.models.reviewer,
+            _ => return None,
+        };
+        v.as_deref().and_then(ModelSpec::parse)
+    }
+
+    /// Render the effective config (keys are never shown, only where they come from).
+    pub fn describe(&self) -> String {
+        let mut s = String::new();
+        s.push_str(&format!("user config  {}\nrepo config  .throng/config.toml\n", user_config_path().display()));
+        for src in &self.sources {
+            s.push_str(&format!("loaded       {}\n", src.display()));
+        }
+        if let Ok(t) = toml::to_string_pretty(self) {
+            s.push_str("\n");
+            s.push_str(&t);
+        }
+        s
+    }
+}
+
+/// The best default lead model given which provider keys are present.
+pub fn detect_default(env: &dyn Fn(&str) -> Option<String>) -> ModelSpec {
+    let set = |v: &str| env(v).map(|s| !s.is_empty()).unwrap_or(false);
+    if set("ANTHROPIC_API_KEY") {
+        return ModelSpec::new("anthropic", default_model("anthropic"));
+    }
+    if set("OPENAI_API_KEY") {
+        return ModelSpec::new("openai", default_model("openai"));
+    }
+    if set("GEMINI_API_KEY") || set("GOOGLE_API_KEY") {
+        return ModelSpec::new("gemini", default_model("gemini"));
+    }
+    for p in crate::llm::presets() {
+        if let Some(k) = p.key_env {
+            if set(k) && !p.default_model.is_empty() {
+                return ModelSpec::new(p.name, p.default_model);
+            }
+        }
+    }
+    ModelSpec::new("ollama", default_model("ollama"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_model_specs() {
+        assert_eq!(ModelSpec::parse("anthropic/claude-sonnet-5").unwrap(), ModelSpec::new("anthropic", "claude-sonnet-5"));
+        assert_eq!(ModelSpec::parse("openrouter/anthropic/claude-sonnet-4.5").unwrap(), ModelSpec::new("openrouter", "anthropic/claude-sonnet-4.5"));
+        assert_eq!(ModelSpec::parse("qwen3.5:9b").unwrap(), ModelSpec::new("ollama", "qwen3.5:9b"));
+        assert_eq!(ModelSpec::parse("claude-opus-5").unwrap().provider, "anthropic");
+        assert_eq!(ModelSpec::parse("gpt-5").unwrap().provider, "openai");
+        assert_eq!(ModelSpec::parse("ollama").unwrap(), ModelSpec::new("ollama", "qwen3.5:9b"));
+        assert!(ModelSpec::parse("  ").is_none());
+    }
+
+    #[test]
+    fn repo_config_wins_and_keys_come_from_env() {
+        let mut a = Config::parse("[models]\nlead = \"anthropic/claude-opus-5\"\nworker = \"ollama/qwen3.5:9b\"\n[session]\nbudget_usd = 5.0\nsafe_commands = [\"make test\"]\n[providers.anthropic]\napi_key_env = \"THRONG_TEST_KEY_XYZ\"\n").unwrap();
+        let b = Config::parse("[models]\nworker = \"gemma4:12b\"\n[session]\nbudget_usd = 1.5\nsafe_commands = [\"just test\"]\n").unwrap();
+        a.merge(&b);
+        assert_eq!(a.role("lead").unwrap().model, "claude-opus-5");
+        assert_eq!(a.role("worker").unwrap(), ModelSpec::new("ollama", "gemma4:12b"));
+        assert_eq!(a.session.budget_usd, Some(1.5));
+        assert_eq!(a.session.safe_commands, vec!["make test", "just test"]);
+        let pc = a.provider_config(&ModelSpec::new("anthropic", "claude-opus-5"));
+        assert_eq!(pc.api_key, None, "unset env var gives no key");
+        assert!(!a.describe().contains("api_key\""));
+    }
+
+    #[test]
+    fn default_follows_keys() {
+        let none = |_: &str| None;
+        assert_eq!(detect_default(&none).provider, "ollama");
+        let anth = |k: &str| if k == "ANTHROPIC_API_KEY" { Some("x".to_string()) } else { None };
+        assert_eq!(detect_default(&anth).provider, "anthropic");
+        let or = |k: &str| if k == "OPENROUTER_API_KEY" { Some("x".to_string()) } else { None };
+        assert_eq!(detect_default(&or).provider, "openrouter");
+    }
+}

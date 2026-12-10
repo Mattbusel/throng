@@ -19,6 +19,7 @@ pub mod llm;
 pub mod ollama_mgr;
 pub mod repo;
 pub mod requests;
+pub mod session;
 pub mod swarm;
 pub mod tools;
 

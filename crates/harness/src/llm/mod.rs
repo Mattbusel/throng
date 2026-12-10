@@ -193,8 +193,24 @@ pub fn build_provider(cfg: &ProviderConfig) -> Result<Arc<dyn Provider>> {
             let headers = p.headers.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
             Arc::new(openai::OpenAi::with_options(p.name, p.resolve_base(cfg), key, cfg.price_in.zip(cfg.price_out), headers))
         }
+        k if registered(k).is_some() => registered(k).unwrap(),
         k => anyhow::bail!("unknown provider kind '{k}' (use ollama, openai, anthropic, gemini or claude-code)"),
     })
+}
+
+fn registry() -> &'static parking_lot::Mutex<std::collections::HashMap<String, Arc<dyn Provider>>> {
+    static R: std::sync::OnceLock<parking_lot::Mutex<std::collections::HashMap<String, Arc<dyn Provider>>>> = std::sync::OnceLock::new();
+    R.get_or_init(Default::default)
+}
+
+/// Register a provider instance under a kind name, so `build_provider`
+/// (and every swarm) can use it: embedders, plugins and scripted test providers.
+pub fn register_provider(kind: &str, p: Arc<dyn Provider>) {
+    registry().lock().insert(kind.to_string(), p);
+}
+
+fn registered(kind: &str) -> Option<Arc<dyn Provider>> {
+    registry().lock().get(kind).cloned()
 }
 
 pub(crate) fn http_client() -> reqwest::Client {

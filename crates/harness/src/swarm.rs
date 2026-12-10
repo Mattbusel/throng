@@ -119,6 +119,10 @@ pub struct SwarmSpec {
     /// they have, and merge real progress before the next round.
     #[serde(default)]
     pub round_secs: Option<u64>,
+    /// Map: explicit work items (each a self-contained instruction). Files
+    /// named in an item become its edit scope. Takes precedence over `items`.
+    #[serde(default)]
+    pub item_list: Vec<String>,
 }
 
 fn yes() -> bool {
@@ -150,6 +154,7 @@ impl SwarmSpec {
             time_limit_secs: None,
             round_secs: None,
             learn: true,
+            item_list: vec![],
         }
     }
 }
@@ -223,6 +228,10 @@ pub struct Swarm {
     briefs: Mutex<HashMap<String, Briefing>>,
     cycle: std::sync::atomic::AtomicUsize,
     lane: String,
+    /// Start from this project and workspace state instead of snapshotting
+    /// the repo (a session's workspace with unapplied edits). The result is
+    /// handed back in `final_state` only: no branch, no apply.
+    start_from: Mutex<Option<(Arc<throng_engine::Project>, WorkspaceState)>>,
 }
 
 fn now_ms() -> u64 {
@@ -385,10 +394,16 @@ impl Swarm {
             briefs: Mutex::new(HashMap::new()),
             cycle: std::sync::atomic::AtomicUsize::new(0),
             lane,
+            start_from: Mutex::new(None),
         });
         let s2 = s.clone();
         s.guard.on_event(move |e| s2.emit(SwarmEvent::Guard { event: e.clone() }));
         Ok(s)
+    }
+
+    /// Work on `state` (over `project`) instead of a fresh snapshot of the repo.
+    pub fn start_from(&self, project: Arc<throng_engine::Project>, state: WorkspaceState) {
+        *self.start_from.lock() = Some((project, state));
     }
 
     pub fn emit(&self, e: SwarmEvent) {
@@ -567,18 +582,25 @@ impl Swarm {
     }
 
     async fn run_inner(self: &Arc<Self>, t0: Instant) -> Result<SwarmResult> {
-        self.log("snapshotting repository");
-        let base_dir = repo::snapshot(&self.spec.repo, &self.engine.instance_dir())?;
-        let name = self.spec.repo.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "repo".into());
-        let project = self.engine.open_project(&base_dir, &name)?;
-        self.log(format!("warming the verification engine for {name}"));
-        self.engine.ensure_ready(&project).await?;
-        let base = WorkspaceState::new(project.base.clone());
+        let external = self.start_from.lock().clone();
+        let (project, base) = match external.clone() {
+            Some((p, st)) => (p, st),
+            None => {
+                self.log("snapshotting repository");
+                let base_dir = repo::snapshot(&self.spec.repo, &self.engine.instance_dir())?;
+                let name = self.spec.repo.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "repo".into());
+                let project = self.engine.open_project(&base_dir, &name)?;
+                self.log(format!("warming the verification engine for {name}"));
+                self.engine.ensure_ready(&project).await?;
+                let base = WorkspaceState::new(project.base.clone());
+                (project, base)
+            }
+        };
         let tree = repo::tree_summary(&base, 80);
         let (final_state, winner, verified_agents, summary) = match self.spec.pattern {
             Pattern::FanOut => self.fan_out(&project, &base, &tree).await?,
             Pattern::Map => {
-                let items = self.items_from_glob(&base).unwrap_or_default();
+                let items = if self.spec.item_list.is_empty() { self.items_from_glob(&base).unwrap_or_default() } else { self.explicit_items(&base) };
                 let items = if items.is_empty() { self.plan(&project, &base, &tree, &[]).await? } else { items };
                 let (st, n, s) = self.map_items(&project, &base, &tree, items).await?;
                 (st, None, n, s)
@@ -603,7 +625,9 @@ impl Swarm {
             }
         };
         // Final verification of what we would hand back.
-        let verified = if final_state.overlay.is_empty() {
+        // Started from a given state: unchanged means no change.
+        let unchanged = external.as_ref().map(|(_, st)| changed_between(st, &final_state).is_empty()).unwrap_or(false);
+        let verified = if final_state.overlay.is_empty() || unchanged {
             None
         } else {
             let r: Option<CheckResult> = self.engine.check(&project, &final_state, project.default_profile(), "coordinator", Priority::Blocking, false).await.ok();
@@ -612,7 +636,13 @@ impl Swarm {
         let mut branch = None;
         let mut patch = None;
         let mut applied = false;
-        if !final_state.overlay.is_empty() {
+        if external.is_some() {
+            if !unchanged {
+                *self.final_state.lock() = Some(final_state.clone());
+                let p = repo::write_patch(&final_state, &self.run_dir)?;
+                patch = Some(p.display().to_string());
+            }
+        } else if !final_state.overlay.is_empty() {
             *self.final_state.lock() = Some(final_state.clone());
             let p = repo::write_patch(&final_state, &self.run_dir)?;
             patch = Some(p.display().to_string());
@@ -713,6 +743,16 @@ impl Swarm {
             t2.cancel();
         });
         t
+    }
+
+    fn explicit_items(&self, base: &WorkspaceState) -> Vec<(String, Vec<String>)> {
+        let files: Vec<String> = base.files().into_iter().map(|f| f.0).collect();
+        self.spec
+            .item_list
+            .iter()
+            .filter(|i| !i.trim().is_empty())
+            .map(|it| (it.clone(), files.iter().filter(|f| it.contains(f.as_str())).cloned().collect()))
+            .collect()
     }
 
     fn items_from_glob(&self, base: &WorkspaceState) -> Option<Vec<(String, Vec<String>)>> {
