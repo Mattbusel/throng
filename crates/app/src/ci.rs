@@ -107,6 +107,8 @@ pub struct CiConfig {
     pub writable: Vec<String>,
     /// Test tampering policy: "add-only" (default), "allow" or "locked".
     pub test_edits: Option<String>,
+    /// Verification gate profiles (default ["test", "secrets"]).
+    pub gate: Option<Vec<String>>,
     /// Send the run summary (repo, goal, status, tokens, cost) to throng cloud for run history.
     pub report: bool,
 }
@@ -128,6 +130,7 @@ impl Default for CiConfig {
             triggers: vec!["/throng".into(), "@throng-agent".into()],
             writable: vec![],
             test_edits: None,
+            gate: None,
             report: true,
         }
     }
@@ -1202,7 +1205,7 @@ async fn run_swarm(ws: &Path, task: &Task, cfg: &CiConfig, prov: &ProviderPick, 
     let args = json!({
         "repo": ws, "goal": task.goal, "agents": cfg.agents, "provider": prov.kind, "model": prov.model,
         "pattern": cfg.pattern, "max_steps": cfg.max_steps, "budget_usd": cfg.budget_usd, "minutes": cfg.minutes,
-        "writable": cfg.writable, "test_edits": cfg.test_edits, "apply": false,
+        "writable": cfg.writable, "test_edits": cfg.test_edits, "gate": cfg.gate.as_ref().map(|g| g.join(",")), "apply": false,
     });
     let id = core.start(args).await?;
     let swarm = core.swarm(Some(&id)).ok_or_else(|| anyhow!("swarm {id} vanished"))?;

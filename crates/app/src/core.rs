@@ -171,6 +171,9 @@ struct StartArgs {
     /// "adaptive" (default) or "all-at-once"; default from the session config.
     #[serde(default)]
     escalation: Option<String>,
+    /// Gate profiles, comma separated (default from config: test,secrets).
+    #[serde(default)]
+    gate: Option<String>,
 }
 
 fn d_pattern() -> String {
@@ -533,6 +536,10 @@ impl Core {
                 None => cfg.test_edits(),
             };
             spec.test_edits = Some(policy.as_str().to_string());
+            spec.gate = Some(match a.gate.as_deref().map(throng_engine::gate::parse_list).filter(|g| !g.is_empty()) {
+                Some(g) => g,
+                None => cfg.gate(),
+            });
             if let Some(e) = a.escalation.clone().filter(|e| !e.is_empty()).or(cfg.session.escalation.clone()) {
                 spec.escalation = e.parse()?;
             }
@@ -736,10 +743,6 @@ impl Core {
             "knowledge.cost_curve" => {
                 let repo = PathBuf::from(s("repo").ok_or_else(|| anyhow!("repo required"))?);
                 Ok(self.knowledge(&repo).cost_curve_view())
-            }
-            "arena" => {
-                let repo = PathBuf::from(s("repo").ok_or_else(|| anyhow!("repo required"))?);
-                Ok(crate::arena_view::view(&self.engine.config().data_dir, &repo))
             }
             "forget" => {
                 let repo = PathBuf::from(s("repo").ok_or_else(|| anyhow!("repo required"))?);

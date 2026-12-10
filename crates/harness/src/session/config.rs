@@ -30,6 +30,7 @@
 //! allow_git_push = false
 //! strict_verify = false                 # true: pre-existing test failures also block "verified"
 //! test_edits = "add-only"                # or "allow" / "locked": what agents may do to existing tests
+//! gate = ["test", "secrets"]          # profiles that must all pass (also clippy, semgrep, gitleaks, cargo-deny, npm-audit)
 //! mutation_gate = 0.6                   # hand-back also needs this mutation score on changed lines
 //! ```
 //!
@@ -165,6 +166,8 @@ pub struct SessionSection {
     /// Minimum mutation score (killed / (killed + survived)) on the changed
     /// lines for the hand-back gate, when there are mutants (Rust projects).
     pub mutation_gate: Option<f64>,
+    /// Verification gate profiles (default ["test", "secrets"]).
+    pub gate: Option<Vec<String>>,
     /// Test tampering policy: "add-only" (default), "allow" or "locked".
     pub test_edits: Option<String>,
     /// Swarm races: "adaptive" (default; one worker, more only on failure) or "all-at-once".
@@ -175,6 +178,8 @@ pub struct SessionSection {
 pub struct Config {
     /// `mutation_gate` may also be written at the top level of the file.
     pub mutation_gate: Option<f64>,
+    /// `gate` may also be written at the top level of the file.
+    pub gate: Option<Vec<String>>,
     /// `test_edits` may also be written at the top level of the file.
     pub test_edits: Option<String>,
     #[serde(default)]
@@ -266,10 +271,17 @@ impl Config {
         merge_opt(&mut s.fix_rounds, &os.fix_rounds);
         merge_opt(&mut s.strict_verify, &os.strict_verify);
         merge_opt(&mut s.mutation_gate, &os.mutation_gate);
+        merge_opt(&mut s.gate, &os.gate);
+        merge_opt(&mut self.gate, &o.gate);
         merge_opt(&mut s.test_edits, &os.test_edits);
         merge_opt(&mut self.test_edits, &o.test_edits);
         merge_opt(&mut self.mutation_gate, &o.mutation_gate);
         s.safe_commands.extend(os.safe_commands.iter().cloned());
+    }
+
+    /// Gate profiles: every one must pass for a change to be verified.
+    pub fn gate(&self) -> Vec<String> {
+        self.session.gate.clone().or_else(|| self.gate.clone()).filter(|g| !g.is_empty()).unwrap_or_else(throng_engine::gate::default_gate)
     }
 
     /// The configured mutation gate, if any.

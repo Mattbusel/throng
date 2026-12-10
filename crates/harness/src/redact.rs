@@ -6,18 +6,8 @@ use regex::{Captures, Regex};
 use std::borrow::Cow;
 use std::sync::LazyLock;
 
-/// Shapes with a fixed marker, in one alternation (leftmost match wins; the
-/// capture group that matched names the marker).
-const SHAPES: &[(&str, &str)] = &[
-    ("private-key", r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z)"),
-    ("anthropic-key", r"sk-ant-[A-Za-z0-9_\-]{8,}"),
-    ("openai-key", r"sk-(?:proj-)?[A-Za-z0-9_\-]{20,}"),
-    ("github-token", r"gh[pos]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"),
-    ("aws-key", r"\bAKIA[0-9A-Z]{16}\b"),
-    ("google-key", r"AIza[0-9A-Za-z_\-]{35}"),
-    ("stripe-key", r"\b(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{10,}"),
-    ("slack-token", r"xox[abp]-[A-Za-z0-9\-]{10,}"),
-];
+/// Shapes with a fixed marker, shared with the engine's `secrets` gate.
+use throng_engine::secrets::SHAPES;
 
 static SHAPE_RE: LazyLock<Regex> = LazyLock::new(|| {
     let alts: Vec<String> = SHAPES.iter().enumerate().map(|(i, (_, p))| format!("(?P<s{i}>{p})")).collect();

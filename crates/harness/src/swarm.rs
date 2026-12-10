@@ -213,6 +213,9 @@ pub struct SwarmSpec {
     /// or "locked". See `throng_engine::tamper`.
     #[serde(default)]
     pub test_edits: Option<String>,
+    /// Verification gate profiles; every one must pass. Default ["test", "secrets"].
+    #[serde(default)]
+    pub gate: Option<Vec<String>>,
 }
 
 fn yes() -> bool {
@@ -255,6 +258,7 @@ impl SwarmSpec {
             solve_patch: None,
             escalation: Escalation::Adaptive,
             test_edits: None,
+            gate: None,
         }
     }
 
@@ -873,6 +877,51 @@ impl Swarm {
             }
             if !tamper_note.is_empty() {
                 v.summary = format!("{} - {tamper_note}", v.summary);
+            }
+        }
+        // Gate profiles beyond the main check: secrets, clippy, semgrep, ...
+        if let Some(v) = verified.as_mut() {
+            let gate = self.spec.gate.clone().filter(|g| !g.is_empty()).unwrap_or_else(throng_engine::gate::default_gate);
+            let main = project.default_profile().to_string();
+            let primary_ok = v.ok;
+            if !gate.iter().any(|g| g == "test" || *g == main) {
+                v.ok = true;
+            }
+            let mut failed: Vec<String> = Vec::new();
+            for g in &gate {
+                let res = if g == "test" || *g == main {
+                    throng_engine::gate::GateResult { profile: g.clone(), ok: primary_ok, installed: true, summary: String::new() }
+                } else if throng_engine::gate::is_security(g) {
+                    throng_engine::gate::run_security(g, &WorkspaceState::new(project.base.clone()), &final_state).await
+                } else if project.profile(g).is_some() {
+                    let after = self.engine.check(&project, &final_state, g, "coordinator", Priority::Blocking, false).await;
+                    let before = self.engine.check(&project, &WorkspaceState::new(project.base.clone()), g, "baseline", Priority::Blocking, false).await;
+                    match (after, before) {
+                        (Ok(a), Ok(b)) if !a.ok && a.units.iter().all(|u| u.ok || u.counts.is_some()) && crate::agent::Grade::of(&b).ran => {
+                            let (ok, detail) = crate::agent::Grade::of(&b).held_by(&crate::agent::Grade::of(&a));
+                            throng_engine::gate::GateResult { profile: g.clone(), ok, installed: true, summary: detail }
+                        }
+                        (Ok(a), _) => throng_engine::gate::GateResult { profile: g.clone(), ok: a.ok, installed: true, summary: a.summary.clone() },
+                        (Err(e), _) => throng_engine::gate::GateResult { profile: g.clone(), ok: false, installed: true, summary: e.to_string() },
+                    }
+                } else {
+                    throng_engine::gate::GateResult { profile: g.clone(), ok: false, installed: true, summary: format!("unknown gate profile '{g}'") }
+                };
+                if !throng_engine::gate::passes(&res) {
+                    failed.push(if res.installed { format!("{} failed: {}", res.profile, res.summary) } else { format!("{} not installed", res.profile) });
+                }
+                v.gates.push(res);
+            }
+            v.summary = format!("{} [gate: {}]", v.summary, v.gates.iter().map(|g| g.line()).collect::<Vec<_>>().join(", "));
+            if !failed.is_empty() {
+                let text = failed.join("; ");
+                self.log(format!("gate failed: {text}"));
+                if v.ok {
+                    v.ok = false;
+                    v.outcome = "gate".into();
+                }
+                v.summary = format!("{} - not verified, {text}", v.summary);
+                summary = format!("{summary}\ngate failed: {text}");
             }
         }
         let mut branch = None;

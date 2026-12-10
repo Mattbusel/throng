@@ -4441,30 +4441,12 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-dialog",
  "tempfile",
- "throng-arena",
  "throng-engine",
  "throng-harness",
  "tokio",
  "toml 0.8.2",
  "tracing",
  "windows-sys 0.59.0",
-]
-
-[[package]]
-name = "throng-arena"
-version = "0.3.0"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "blake3",
- "parking_lot",
- "serde",
- "serde_json",
- "tempfile",
- "throng-engine",
- "throng-harness",
- "tokio",
- "toml 0.8.2",
 ]
 
 [[package]]
@@ -4482,6 +4464,7 @@ dependencies = [
  "parking_lot",
  "rayon",
  "reflink-copy",
+ "regex",
  "reqwest 0.12.28",
  "seccompiler",
  "serde",

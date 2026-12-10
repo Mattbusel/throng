@@ -1203,6 +1203,13 @@ impl Session {
                         Ok(r) => {
                             let mut b = CheckBrief::from(&r, "session");
                             let (mut good, mut note, mut detail) = self.judge(&r).await;
+                            let gate = self.inner.cfg.gate();
+                            let primary_ok = good;
+                            if !gate.iter().any(|g| g == "test" || g == project.default_profile()) {
+                                // The main check is not part of the gate: it informs, it does not decide.
+                                good = true;
+                                detail.clear();
+                            }
                             if good {
                                 b.ok = true;
                             }
@@ -1238,6 +1245,17 @@ impl Session {
                                     }
                                 }
                             }
+                            // Gate profiles beyond the main check (secrets, clippy, semgrep, ...).
+                            let mut gate_fail = false;
+                            if good {
+                                let (gok, gdetail) = self.run_gate_profiles(&project, &ws, &gate, primary_ok, &mut b).await;
+                                if !gok {
+                                    good = false;
+                                    b.ok = false;
+                                    gate_fail = true;
+                                    detail = gdetail;
+                                }
+                            }
                             if !locked_out.is_empty() {
                                 let l = format!("test_edits = locked: discarded changes to {}", locked_out.join(", "));
                                 note = Some(match note.take() {
@@ -1262,7 +1280,9 @@ impl Session {
                                 for u in b.units.iter().filter(|u| !u.ok).take(3) {
                                     fb.push_str(&format!("--- {} (exit {}) failing: {}\n{}\n", u.unit, u.exit_code, u.failing.join(", "), compact::head_tail(&u.output_tail, 3000)));
                                 }
-                                if tamper_fail {
+                                if gate_fail {
+                                    fb = format!("[throng] The tests pass but the verification gate failed: {detail}\nFix it (remove hardcoded secrets, read them from the environment instead) and run check.");
+                                } else if tamper_fail {
                                     fb = format!("[throng] The tests pass, but only because the tests were weakened: {detail}\nRestore the tests (new tests are fine) and fix the code instead, then run check.");
                                 } else if mutation_fail {
                                     fb = format!("[throng] The tests pass but do not catch mutations of your changed lines: {detail}\nAdd or strengthen tests so these mutants fail, then run check.");
@@ -1381,8 +1401,14 @@ impl Session {
     /// so asking again is a cache hit. None: the check could not run.
     async fn baseline(&self, priority: Priority) -> Option<crate::agent::Grade> {
         let project = self.inner.st.lock().project.clone();
+        let p = project.default_profile().to_string();
+        self.baseline_for(&p, priority).await
+    }
+
+    async fn baseline_for(&self, profile: &str, priority: Priority) -> Option<crate::agent::Grade> {
+        let project = self.inner.st.lock().project.clone();
         let ws = WorkspaceState::new(project.base.clone());
-        match self.inner.engine.check(&project, &ws, project.default_profile(), "baseline", priority, false).await {
+        match self.inner.engine.check(&project, &ws, profile, "baseline", priority, false).await {
             Ok(r) => Some(crate::agent::Grade::of(&r)),
             Err(_) => None,
         }
@@ -1402,7 +1428,7 @@ impl Session {
             return (false, None, String::new());
         }
         let after = crate::agent::Grade::of(r);
-        let Some(base) = self.baseline(Priority::Blocking).await else { return (false, None, String::new()) };
+        let Some(base) = self.baseline_for(&r.profile, Priority::Blocking).await else { return (false, None, String::new()) };
         if !base.ran {
             return (false, None, String::new());
         }
@@ -1413,6 +1439,39 @@ impl Session {
         } else {
             (false, None, detail)
         }
+    }
+
+    /// Run every gate profile except the main check (whose verdict is
+    /// `primary_ok`), recording each result on `b`. Returns (all passed, detail).
+    async fn run_gate_profiles(&self, project: &Arc<Project>, ws: &WorkspaceState, gate: &[String], primary_ok: bool, b: &mut CheckBrief) -> (bool, String) {
+        let base = WorkspaceState::new(project.base.clone());
+        let main = project.default_profile().to_string();
+        let mut failed: Vec<String> = Vec::new();
+        for g in gate {
+            let res = if g == "test" || *g == main {
+                throng_engine::gate::GateResult { profile: g.clone(), ok: primary_ok, installed: true, summary: String::new() }
+            } else if throng_engine::gate::is_security(g) {
+                throng_engine::gate::run_security(g, &base, ws).await
+            } else if project.profile(g).is_some() {
+                match self.inner.engine.check(project, ws, g, "session", Priority::Blocking, false).await {
+                    Ok(r) => {
+                        let (ok, _, detail) = self.judge(&r).await;
+                        throng_engine::gate::GateResult { profile: g.clone(), ok, installed: true, summary: if ok { r.summary.clone() } else { format!("{} {detail}", r.summary) } }
+                    }
+                    Err(e) => throng_engine::gate::GateResult { profile: g.clone(), ok: false, installed: true, summary: e.to_string() },
+                }
+            } else {
+                throng_engine::gate::GateResult { profile: g.clone(), ok: false, installed: true, summary: format!("unknown gate profile '{g}'") }
+            };
+            if !throng_engine::gate::passes(&res) {
+                failed.push(if res.installed { format!("{} failed: {}", res.profile, res.summary) } else { format!("{} not installed ({})", res.profile, res.summary) });
+            }
+            b.gates.push(res);
+        }
+        if !b.gates.is_empty() {
+            b.summary = format!("{} [gate: {}]", b.summary, b.gates.iter().map(|g| g.line()).collect::<Vec<_>>().join(", "));
+        }
+        (failed.is_empty(), failed.join("; "))
     }
 
     fn note_lead_check(&self, ok: bool) {

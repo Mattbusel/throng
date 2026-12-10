@@ -61,6 +61,9 @@ pub struct CheckBrief {
     pub wait_ms: u64,
     pub state_id: String,
     pub units: Vec<UnitBrief>,
+    /// Result of each gate profile beyond the main check.
+    #[serde(default)]
+    pub gates: Vec<throng_engine::gate::GateResult>,
 }
 
 impl CheckBrief {
@@ -72,6 +75,7 @@ impl CheckBrief {
             summary: r.summary.clone(),
             wait_ms: r.wait_ms,
             state_id: r.state_id.clone(),
+            gates: Vec::new(),
             units: r
                 .units
                 .iter()

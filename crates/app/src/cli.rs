@@ -105,6 +105,10 @@ pub struct RunArgs {
     /// only when verification fails; "all-at-once" starts every worker together.
     #[arg(long)]
     pub escalation: Option<String>,
+    /// Verification gate: comma-separated profiles that must all pass
+    /// (default test,secrets; also clippy, semgrep, gitleaks, cargo-deny, npm-audit).
+    #[arg(long)]
+    pub gate: Option<String>,
 }
 
 fn stamp(t0: Instant) -> String {
@@ -125,7 +129,7 @@ pub async fn run(a: RunArgs, data_dir: Option<PathBuf>) -> anyhow::Result<i32> {
         "worker_model": a.worker_model, "worker_provider": a.worker_provider,
         "reviewer_model": a.reviewer_model, "reviewer_provider": a.reviewer_provider,
         "reflector_model": a.reflector_model, "reflector_provider": a.reflector_provider,
-        "batch": a.batch, "ladder": a.ladder, "escalation": a.escalation,
+        "batch": a.batch, "ladder": a.ladder, "escalation": a.escalation, "gate": a.gate,
     });
     let id = core.start(args).await?;
     let swarm = core.swarm(Some(&id)).expect("swarm");
