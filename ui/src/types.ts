@@ -280,3 +280,26 @@ export interface KnowledgeView {
   breaks: Record<string, Record<string, number>>;
   flaky: Record<string, number>;
 }
+
+// ---------- added for the redesigned UI ----------
+
+export type { Mode, ModeRequest as StartRequest } from "./modes";
+
+export interface PastRun {
+  id: string;
+  goal: string | null;
+  repo: string | null;
+  pattern: string | null;
+  agents: number | null;
+  model: string;
+  status: string;
+  modified_ms: number;
+  verified_agents: number | null;
+}
+
+export interface SnapshotReply {
+  swarm: SwarmSnapshot;
+  result: SwarmResult | null;
+  patch_text: string | null;
+  spec?: { repo: string; provider: string; model: string; agents: number; pattern: string; budget?: { max_tokens: number | null; max_cost_usd: number | null } };
+}

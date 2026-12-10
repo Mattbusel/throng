@@ -4,6 +4,7 @@
 // E-cores, and see cache hits land on the rail above without touching a core.
 
 import type { EngineEvent, Priority, Topology } from "./types";
+import { theme } from "./theme";
 
 interface Seg {
   job: number;
@@ -48,6 +49,9 @@ export class Lanes {
   private dpr = 1;
   private hoverY = -1;
   private hoverX = -1;
+  private visible = true;
+  /** Share of lanes busy right now; read by the resources view. */
+  busy = 0;
 
   constructor(private canvas: HTMLCanvasElement) {
     this.g = canvas.getContext("2d")!;
@@ -59,10 +63,19 @@ export class Lanes {
     });
     canvas.addEventListener("pointerleave", () => (this.hoverY = -1));
     const loop = () => {
-      this.draw();
+      if (this.visible) this.draw();
       requestAnimationFrame(loop);
     };
     requestAnimationFrame(loop);
+  }
+
+  show(on: boolean) {
+    this.visible = on;
+    if (on) this.resize();
+  }
+
+  get laneCount(): number {
+    return this.order.length;
   }
 
   setTopology(t: Topology) {
@@ -81,6 +94,7 @@ export class Lanes {
 
   private resize() {
     const r = this.canvas.parentElement!.getBoundingClientRect();
+    if (r.width < 2) return;
     this.dpr = Math.min(window.devicePixelRatio || 1, 2);
     this.w = Math.max(1, r.width);
     this.h = Math.max(1, r.height);
@@ -122,6 +136,7 @@ export class Lanes {
           if (is !== undefined) list.push({ job: is, t0: now, t1: null });
         }
         this.cur = next;
+        this.busy = this.order.length ? next.size / this.order.length : 0;
         break;
       }
       case "job_finished": {
@@ -155,8 +170,9 @@ export class Lanes {
     const j = this.jobs.get(job);
     const blocking = j?.priority !== "Speculative";
     const v = hash(job);
-    if (blocking) return `hsla(${34 + v * 18}, 95%, ${60 + v * 10}%, ${alpha})`;
-    return `hsla(${196 + v * 22}, 85%, ${58 + v * 8}%, ${alpha * 0.8})`;
+    const l = theme.light ? -14 : 0;
+    if (blocking) return `hsla(${34 + v * 18}, 95%, ${60 + l + v * 10}%, ${alpha})`;
+    return `hsla(${196 + v * 22}, 85%, ${58 + l + v * 8}%, ${alpha * 0.8})`;
   }
 
   private draw() {
@@ -176,7 +192,8 @@ export class Lanes {
     const cutoff = now - WINDOW_MS;
 
     // second grid
-    g.strokeStyle = "rgba(160,170,190,0.06)";
+    const ink = theme.light ? "20,24,32" : "255,255,255";
+    g.strokeStyle = `rgba(${ink},0.06)`;
     g.lineWidth = 1;
     for (let s = 0; s <= WINDOW_MS / 1000; s += 5) {
       const x = Math.round(x0 + span * (1 - (s * 1000) / WINDOW_MS)) + 0.5;
@@ -186,16 +203,16 @@ export class Lanes {
       g.stroke();
     }
 
-    g.font = "500 9px 'Martian Mono Variable', monospace";
+    g.font = "500 9px 'Geist Mono Variable', ui-monospace, monospace";
     g.textBaseline = "middle";
     for (let r = 0; r < n; r++) {
       const lane = this.order[r];
       const y = top + r * rowH;
       const fast = this.perf.get(lane);
-      g.fillStyle = r % 2 ? "rgba(255,255,255,0.012)" : "rgba(255,255,255,0.028)";
+      g.fillStyle = r % 2 ? `rgba(${ink},0.012)` : `rgba(${ink},0.03)`;
       g.fillRect(x0, y, span, rowH - 1);
       if (rowH >= 8) {
-        g.fillStyle = fast ? "rgba(255,196,120,0.75)" : "rgba(120,190,255,0.6)";
+        g.fillStyle = theme.light ? (fast ? "rgba(176,104,0,0.9)" : "rgba(30,100,190,0.8)") : fast ? "rgba(255,196,120,0.75)" : "rgba(120,190,255,0.6)";
         g.fillText(this.label.get(lane) ?? "", 4, y + rowH / 2);
       }
       const list = this.segs.get(lane)!;
@@ -207,7 +224,7 @@ export class Lanes {
         g.fillStyle = this.color(s.job, live ? 0.95 : 0.5);
         g.fillRect(a, y + 1, Math.max(1, b - a), rowH - 3);
         if (live) {
-          g.fillStyle = "rgba(255,255,255,0.8)";
+          g.fillStyle = `rgba(${ink},0.8)`;
           g.fillRect(b - 1.5, y + 1, 1.5, rowH - 3);
         }
       }
@@ -226,7 +243,7 @@ export class Lanes {
     }
 
     // cache rail
-    g.fillStyle = "rgba(255,255,255,0.03)";
+    g.fillStyle = `rgba(${ink},0.035)`;
     g.fillRect(x0, 2, span, rail);
     this.marks = this.marks.filter((m) => m.t > cutoff);
     for (const m of this.marks) {
@@ -271,13 +288,13 @@ export class Lanes {
         }
       }
       if (text) {
-        g.font = "500 10px 'Martian Mono Variable', monospace";
+        g.font = "500 10px 'Geist Mono Variable', ui-monospace, monospace";
         const tw = g.measureText(text).width;
         const bx = Math.min(this.w - tw - 14, Math.max(4, this.hoverX + 12));
         const by = Math.min(this.h - 20, Math.max(2, this.hoverY - 24));
-        g.fillStyle = "rgba(14,15,18,0.94)";
+        g.fillStyle = theme.light ? "rgba(255,255,255,0.97)" : "rgba(14,15,18,0.94)";
         g.fillRect(bx, by, tw + 12, 18);
-        g.fillStyle = "#e8e6e1";
+        g.fillStyle = theme.v("--text");
         g.fillText(text, bx + 6, by + 9);
       }
     }
