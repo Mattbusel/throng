@@ -80,6 +80,13 @@ impl Cache {
         self.mem.lock().len()
     }
 
+    /// Every result in memory, sorted by key.
+    pub fn entries(&self) -> Vec<(Hash, Arc<UnitResult>)> {
+        let mut v: Vec<(Hash, Arc<UnitResult>)> = self.mem.lock().iter().map(|(k, r)| (*k, r.clone())).collect();
+        v.sort_by(|a, b| a.0.cmp(&b.0));
+        v
+    }
+
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }

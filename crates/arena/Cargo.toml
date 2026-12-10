@@ -1,0 +1,32 @@
+[package]
+name = "throng-arena"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Adversarial co-evolution for throng: red scenarios, blue defenses, a deterministic referee."
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish = false
+include = ["src/**", "Cargo.toml"]
+
+[dependencies]
+# The arena always runs throng with its fault hooks; the `arena` feature of
+# the engine and harness is what compiles them.
+throng-engine = { path = "../engine", version = "0.3.0", features = ["arena"] }
+throng-harness = { path = "../harness", version = "0.3.0", features = ["arena"] }
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+blake3.workspace = true
+parking_lot.workspace = true
+toml = "0.8"
+base64 = "0.22"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[[bin]]
+name = "throng-arena-exec"
+path = "src/bin/throng-arena-exec.rs"
