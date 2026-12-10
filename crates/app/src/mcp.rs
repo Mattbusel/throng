@@ -37,6 +37,10 @@ fn tools() -> Value {
                 "max_steps": {"type": "integer", "description": "Tool steps per agent (default 24)."},
                 "budget_tokens": {"type": "integer", "description": "Stop the swarm after this many tokens."},
                 "budget_usd": {"type": "number", "description": "Stop the swarm after this spend (hosted providers)."},
+                "planner_model": {"type": "string", "description": "Optional model for the planner role (default: model)."},
+                "worker_model": {"type": "string", "description": "Optional model for worker agents (default: model)."},
+                "reviewer_model": {"type": "string", "description": "Optional model for the reviewer role (default: model)."},
+                "reflector_model": {"type": "string", "description": "Optional model for the reflector role (default: model)."},
                 "concurrency": {"type": "integer", "description": "Max concurrent model requests."}
             }}
         },
@@ -51,6 +55,10 @@ fn tools() -> Value {
                 "ambition": {"type": "string", "enum": ["both", "grow", "fix"], "description": "grow: build new features, commands, tools and integrations. fix: harden what exists. both (default): about half each."},
                 "provider": {"type": "string", "enum": ["ollama", "anthropic", "openai"]},
                 "model": {"type": "string"},
+                "planner_model": {"type": "string", "description": "Optional model for the planner role (default: model)."},
+                "worker_model": {"type": "string", "description": "Optional model for worker agents (default: model)."},
+                "reviewer_model": {"type": "string", "description": "Optional model for the reviewer role (default: model)."},
+                "reflector_model": {"type": "string", "description": "Optional model for the reflector role (default: model)."},
                 "budget_tokens": {"type": "integer"},
                 "budget_usd": {"type": "number"}
             }}
@@ -186,7 +194,7 @@ async fn call(core: &Arc<Core>, name: &str, a: &Value) -> Result<Value> {
             let repo = s("repo").ok_or_else(|| anyhow!("repo is required"))?;
             let goal = s("goal").ok_or_else(|| anyhow!("goal is required"))?;
             let mut args = json!({"repo": repo, "goal": goal, "agents": a.get("agents").and_then(|v| v.as_u64()).unwrap_or(6)});
-            for k in ["pattern", "items", "provider", "model", "base_url"] {
+            for k in ["pattern", "items", "provider", "model", "base_url", "planner_model", "worker_model", "reviewer_model", "reflector_model"] {
                 if let Some(v) = s(k) {
                     args[k] = json!(v);
                 }
@@ -209,7 +217,7 @@ async fn call(core: &Arc<Core>, name: &str, a: &Value) -> Result<Value> {
         "throng_improve" => {
             let repo = s("repo").ok_or_else(|| anyhow!("repo is required"))?;
             let mut args = json!({"repo": repo, "goal": s("focus").unwrap_or_default(), "pattern": "improve", "agents": a.get("agents").and_then(|v| v.as_u64()).unwrap_or(6)});
-            for k in ["provider", "model", "ambition"] {
+            for k in ["provider", "model", "ambition", "planner_model", "worker_model", "reviewer_model", "reflector_model"] {
                 if let Some(v) = s(k) {
                     args[k] = json!(v);
                 }

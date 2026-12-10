@@ -68,6 +68,30 @@ pub struct RunArgs {
     /// Target: minutes per round (agents are stopped and graded at the end).
     #[arg(long)]
     pub round_minutes: Option<f64>,
+    /// Model for the planner role (default: --model).
+    #[arg(long)]
+    pub planner_model: Option<String>,
+    /// Provider for the planner role (default: --provider).
+    #[arg(long)]
+    pub planner_provider: Option<String>,
+    /// Model for the worker role (default: --model).
+    #[arg(long)]
+    pub worker_model: Option<String>,
+    /// Provider for the worker role (default: --provider).
+    #[arg(long)]
+    pub worker_provider: Option<String>,
+    /// Model for the reviewer role (default: --model).
+    #[arg(long)]
+    pub reviewer_model: Option<String>,
+    /// Provider for the reviewer role (default: --provider).
+    #[arg(long)]
+    pub reviewer_provider: Option<String>,
+    /// Model for the reflector role (default: --model).
+    #[arg(long)]
+    pub reflector_model: Option<String>,
+    /// Provider for the reflector role (default: --provider).
+    #[arg(long)]
+    pub reflector_provider: Option<String>,
 }
 
 fn stamp(t0: Instant) -> String {
@@ -84,6 +108,10 @@ pub async fn run(a: RunArgs, data_dir: Option<PathBuf>) -> anyhow::Result<i32> {
         "budget_tokens": a.budget_tokens, "budget_usd": a.budget_usd, "concurrency": a.concurrency,
         "tuned_ollama": a.tuned_ollama, "num_ctx": a.num_ctx, "apply": a.apply, "allow_network": a.allow_network,
         "rounds": a.rounds, "writable": a.writable, "ledger": a.ledger, "minutes": a.minutes, "round_minutes": a.round_minutes,
+        "planner_model": a.planner_model, "planner_provider": a.planner_provider,
+        "worker_model": a.worker_model, "worker_provider": a.worker_provider,
+        "reviewer_model": a.reviewer_model, "reviewer_provider": a.reviewer_provider,
+        "reflector_model": a.reflector_model, "reflector_provider": a.reflector_provider,
     });
     let id = core.start(args).await?;
     let swarm = core.swarm(Some(&id)).expect("swarm");

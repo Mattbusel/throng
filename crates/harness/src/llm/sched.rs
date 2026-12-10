@@ -26,19 +26,38 @@ pub struct BudgetState {
     tokens: AtomicU64,
     cost_micro: AtomicU64,
     per_agent: Mutex<HashMap<String, u64>>,
+    per_model: Mutex<HashMap<String, (u64, u64)>>,
     stopped: AtomicBool,
     reason: Mutex<Option<String>>,
 }
 
 impl BudgetState {
     pub fn new(cfg: Budget) -> BudgetState {
-        BudgetState { cfg, tokens: AtomicU64::new(0), cost_micro: AtomicU64::new(0), per_agent: Mutex::new(HashMap::new()), stopped: AtomicBool::new(false), reason: Mutex::new(None) }
+        BudgetState { cfg, tokens: AtomicU64::new(0), cost_micro: AtomicU64::new(0), per_agent: Mutex::new(HashMap::new()), per_model: Mutex::new(HashMap::new()), stopped: AtomicBool::new(false), reason: Mutex::new(None) }
     }
     pub fn tokens(&self) -> u64 {
         self.tokens.load(Ordering::Relaxed)
     }
     pub fn cost_usd(&self) -> f64 {
         self.cost_micro.load(Ordering::Relaxed) as f64 / 1e6
+    }
+    /// Tokens attributed to one model (as named in requests).
+    pub fn model_tokens(&self, model: &str) -> u64 {
+        self.per_model.lock().get(model).map(|m| m.0).unwrap_or(0)
+    }
+    /// Cost in dollars attributed to one model.
+    pub fn model_cost_usd(&self, model: &str) -> f64 {
+        self.per_model.lock().get(model).map(|m| m.1 as f64 / 1e6).unwrap_or(0.0)
+    }
+    /// Per-model (tokens, cost) totals.
+    pub fn models(&self) -> std::collections::BTreeMap<String, (u64, f64)> {
+        self.per_model.lock().iter().map(|(k, v)| (k.clone(), (v.0, v.1 as f64 / 1e6))).collect()
+    }
+    fn note_model(&self, model: &str, tokens: u64, micro: u64) {
+        let mut m = self.per_model.lock();
+        let e = m.entry(model.to_string()).or_default();
+        e.0 += tokens;
+        e.1 += micro;
     }
     pub fn agent_tokens(&self, agent: &str) -> u64 {
         self.per_agent.lock().get(agent).copied().unwrap_or(0)
@@ -89,8 +108,9 @@ impl BudgetState {
 
     /// Count one response against the budgets. Tokens include cache reads and
     /// writes; cost bills those at the model's cache rates when it has them.
-    fn record(&self, agent: &str, u: &Usage, price: Option<pricing::ModelPrice>) {
+    fn record(&self, agent: &str, model: &str, u: &Usage, price: Option<pricing::ModelPrice>) {
         let t = u.total_tokens();
+        self.note_model(model, t, price.as_ref().map(|p| (u.cost_usd(p) * 1e6).round() as u64).unwrap_or(0));
         let total = self.tokens.fetch_add(t, Ordering::Relaxed) + t;
         *self.per_agent.lock().entry(agent.to_string()).or_default() += t;
         if let Some(p) = price {
@@ -380,7 +400,7 @@ impl LlmScheduler {
                     self.c.output_tokens.fetch_add(resp.usage.output_tokens, Ordering::Relaxed);
                     self.c.cache_read_tokens.fetch_add(resp.usage.cache_read_tokens, Ordering::Relaxed);
                     self.c.cache_write_tokens.fetch_add(resp.usage.cache_write_tokens, Ordering::Relaxed);
-                    budget.record(agent, &resp.usage, lane.provider.model_price(&req.model));
+                    budget.record(agent, &req.model, &resp.usage, lane.provider.model_price(&req.model));
                     return Ok(resp);
                 }
                 Err(e) => {

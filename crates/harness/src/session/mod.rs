@@ -1617,6 +1617,13 @@ impl Session {
         let pc = self.inner.cfg.provider_config(&worker);
         let mut spec = SwarmSpec::new(self.inner.repo.clone(), goal, pattern, n, pc);
         spec.item_list = items;
+        // Planner/reviewer models configured differently from the worker get their own lane.
+        for (role, slot) in [("planner", &mut spec.planner), ("reviewer", &mut spec.reviewer)] {
+            let m = self.model(role);
+            if m != worker {
+                *slot = Some(self.inner.cfg.provider_config(&m));
+            }
+        }
         spec.stream_tokens = false;
         spec.max_steps = self.inner.cfg.session.worker_steps.unwrap_or(30);
         spec.guard = GuardPolicy { allow_network: self.inner.cfg.session.allow_network.unwrap_or(false), ..GuardPolicy::default() };

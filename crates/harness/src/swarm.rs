@@ -123,6 +123,15 @@ pub struct SwarmSpec {
     /// named in an item become its edit scope. Takes precedence over `items`.
     #[serde(default)]
     pub item_list: Vec<String>,
+    /// Per-role model overrides; a role without one runs on `provider`.
+    #[serde(default)]
+    pub planner: Option<ProviderConfig>,
+    #[serde(default)]
+    pub worker: Option<ProviderConfig>,
+    #[serde(default)]
+    pub reviewer: Option<ProviderConfig>,
+    #[serde(default)]
+    pub reflector: Option<ProviderConfig>,
 }
 
 fn yes() -> bool {
@@ -155,8 +164,46 @@ impl SwarmSpec {
             round_secs: None,
             learn: true,
             item_list: vec![],
+            planner: None,
+            worker: None,
+            reviewer: None,
+            reflector: None,
         }
     }
+
+    /// The provider/model a role runs on.
+    pub fn provider_for(&self, role: &Role) -> &ProviderConfig {
+        match role {
+            Role::Planner => self.planner.as_ref(),
+            Role::Worker => self.worker.as_ref(),
+            Role::Reviewer => self.reviewer.as_ref(),
+            Role::Reflector => self.reflector.as_ref(),
+        }
+        .unwrap_or(&self.provider)
+    }
+}
+
+/// Scheduler lane id: one per provider endpoint and model, so concurrency and
+/// rate limits are per model.
+pub fn lane_id(p: &ProviderConfig) -> String {
+    format!("{}:{}:{}", p.kind, p.base_url.clone().unwrap_or_default(), p.model)
+}
+
+fn ensure_lane(sched: &LlmScheduler, p: &ProviderConfig) -> Result<String> {
+    let lane = lane_id(p);
+    let default_conc = match p.kind.as_str() {
+        "ollama" => 8,
+        "anthropic" => 8,
+        _ => 16,
+    };
+    let conc = p.concurrency.unwrap_or(default_conc);
+    match sched.lane(&lane) {
+        Some(l) if l.concurrency == conc => {}
+        _ => {
+            sched.add_lane(&lane, build_provider(p)?, conc, p.rpm);
+        }
+    }
+    Ok(lane)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -348,19 +395,9 @@ impl Swarm {
             return Err(anyhow!("repo folder not found: {}", spec.repo.display()));
         }
         let id = format!("s{}", now_ms() % 100_000_000);
-        let provider = build_provider(&spec.provider)?;
-        let lane = format!("{}:{}", spec.provider.kind, spec.provider.base_url.clone().unwrap_or_default());
-        let default_conc = match spec.provider.kind.as_str() {
-            "ollama" => 8,
-            "anthropic" => 8,
-            _ => 16,
-        };
-        let conc = spec.provider.concurrency.unwrap_or(default_conc);
-        match sched.lane(&lane) {
-            Some(l) if l.concurrency == conc => {}
-            _ => {
-                sched.add_lane(&lane, provider, conc, spec.provider.rpm);
-            }
+        let lane = ensure_lane(&sched, &spec.provider)?;
+        for p in [&spec.planner, &spec.worker, &spec.reviewer, &spec.reflector].into_iter().flatten() {
+            ensure_lane(&sched, p)?;
         }
         let run_dir = engine.config().data_dir.join("runs").join(&id);
         let engine_data_dir = engine.config().data_dir.clone();
@@ -424,17 +461,18 @@ impl Swarm {
         self.emit(SwarmEvent::Log { level: "info".into(), text: text.into() });
     }
 
-    fn runtime(self: &Arc<Self>, project: Arc<throng_engine::Project>, cancel: Token) -> Runtime {
+    fn runtime(self: &Arc<Self>, project: Arc<throng_engine::Project>, cancel: Token, role: &Role) -> Runtime {
         let me = self.clone();
-        let native = self.spec.native_tools.unwrap_or(self.spec.provider.kind != "ollama");
+        let pc = self.spec.provider_for(role);
+        let native = self.spec.native_tools.unwrap_or(pc.kind != "ollama");
         Runtime {
             sched: self.sched.clone(),
-            lane: self.lane.clone(),
-            model: self.spec.provider.model.clone(),
+            lane: lane_id(pc),
+            model: pc.model.clone(),
             native_tools: native,
-            num_ctx: self.spec.num_ctx.or(if self.spec.provider.kind == "ollama" { Some(16384) } else { None }),
+            num_ctx: self.spec.num_ctx.or(if pc.kind == "ollama" { Some(16384) } else { None }),
             // Target work writes whole modules; give local models room to.
-            max_tokens: if self.spec.provider.kind == "ollama" { if self.spec.pattern == Pattern::Target { 4096 } else { 2048 } } else { 16000 },
+            max_tokens: if pc.kind == "ollama" { if self.spec.pattern == Pattern::Target { 4096 } else { 2048 } } else { 16000 },
             budget: self.budget.clone(),
             engine: self.engine.clone(),
             project,
@@ -451,7 +489,7 @@ impl Swarm {
     fn spec_for(&self, idx: usize, role: Role, task: String, start: WorkspaceState, scope: Vec<String>, context: String) -> AgentSpec {
         let worker = role == Role::Worker;
         let n = self.spec.agents.max(1);
-        let temperature = if self.spec.provider.kind == "anthropic" {
+        let temperature = if self.spec.provider_for(&role).kind == "anthropic" {
             None
         } else if self.spec.pattern == Pattern::FanOut && n > 1 {
             Some(0.2 + 0.7 * (idx as f32) / ((n - 1) as f32))
@@ -480,9 +518,9 @@ impl Swarm {
 
     async fn run_one(self: &Arc<Self>, spec: AgentSpec, project: Arc<throng_engine::Project>, cancel: Token) -> AgentResult {
         self.emit(SwarmEvent::AgentSpawned { agent: spec.id.clone(), idx: spec.idx, role: spec.role.as_str().into(), task: spec.task.clone() });
-        let rt = self.runtime(project, cancel);
+        let rt = self.runtime(project, cancel, &spec.role);
         let (start, task, role) = (spec.start.clone(), spec.task.clone(), spec.role.clone());
-        let r = if self.spec.provider.kind == "claude-code" {
+        let r = if self.spec.provider_for(&role).kind == "claude-code" {
             crate::claude_code::run(spec, rt, &self.run_dir.join("work")).await
         } else {
             run_agent(spec, rt).await

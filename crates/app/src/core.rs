@@ -141,6 +141,22 @@ struct StartArgs {
     tuned_ollama: Option<usize>,
     #[serde(default)]
     num_ctx: Option<u32>,
+    #[serde(default)]
+    planner_model: Option<String>,
+    #[serde(default)]
+    planner_provider: Option<String>,
+    #[serde(default)]
+    worker_model: Option<String>,
+    #[serde(default)]
+    worker_provider: Option<String>,
+    #[serde(default)]
+    reviewer_model: Option<String>,
+    #[serde(default)]
+    reviewer_provider: Option<String>,
+    #[serde(default)]
+    reflector_model: Option<String>,
+    #[serde(default)]
+    reflector_provider: Option<String>,
 }
 
 fn d_pattern() -> String {
@@ -451,6 +467,34 @@ impl Core {
         spec.guard.allow_network = a.allow_network;
         spec.guard.allow_git_push = a.allow_git_push;
         spec.guard.allow_secrets = a.allow_secrets;
+        for (role, model, prov) in [
+            ("planner", &a.planner_model, &a.planner_provider),
+            ("worker", &a.worker_model, &a.worker_provider),
+            ("reviewer", &a.reviewer_model, &a.reviewer_provider),
+            ("reflector", &a.reflector_model, &a.reflector_provider),
+        ] {
+            let model = model.clone().filter(|m| !m.is_empty());
+            let prov = prov.clone().filter(|p| !p.is_empty()).map(|p| p.to_ascii_lowercase());
+            if model.is_none() && prov.is_none() {
+                continue;
+            }
+            let mut pc = spec.provider.clone();
+            if let Some(k) = prov.filter(|k| *k != pc.kind) {
+                pc.base_url = None;
+                pc.api_key = self.keys.lock().get(&k).cloned();
+                pc.model = default_model(&k).to_string();
+                pc.kind = k;
+            }
+            if let Some(m) = model {
+                pc.model = m;
+            }
+            match role {
+                "planner" => spec.planner = Some(pc),
+                "worker" => spec.worker = Some(pc),
+                "reviewer" => spec.reviewer = Some(pc),
+                _ => spec.reflector = Some(pc),
+            }
+        }
         spec.apply = a.apply;
         spec.items = a.items.filter(|s| !s.is_empty());
         spec.num_ctx = a.num_ctx;
