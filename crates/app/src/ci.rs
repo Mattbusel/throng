@@ -105,6 +105,8 @@ pub struct CiConfig {
     pub triggers: Vec<String>,
     /// Paths agents may change (empty: anything).
     pub writable: Vec<String>,
+    /// Test tampering policy: "add-only" (default), "allow" or "locked".
+    pub test_edits: Option<String>,
     /// Send the run summary (repo, goal, status, tokens, cost) to throng cloud for run history.
     pub report: bool,
 }
@@ -125,6 +127,7 @@ impl Default for CiConfig {
             // "@throng" alone is another GitHub user, so it is not a trigger.
             triggers: vec!["/throng".into(), "@throng-agent".into()],
             writable: vec![],
+            test_edits: None,
             report: true,
         }
     }
@@ -139,6 +142,10 @@ impl CiConfig {
             c.provider = "auto".into();
         }
         c.agents = c.agents.clamp(1, 64);
+        c.test_edits = c.test_edits.take().map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        if let Some(t) = &c.test_edits {
+            throng_engine::tamper::Policy::parse(t).ok_or_else(|| anyhow!("bad .github/throng.toml: test_edits must be \"add-only\", \"allow\" or \"locked\" (got \"{t}\")"))?;
+        }
         Ok(c)
     }
 
@@ -1195,7 +1202,7 @@ async fn run_swarm(ws: &Path, task: &Task, cfg: &CiConfig, prov: &ProviderPick, 
     let args = json!({
         "repo": ws, "goal": task.goal, "agents": cfg.agents, "provider": prov.kind, "model": prov.model,
         "pattern": cfg.pattern, "max_steps": cfg.max_steps, "budget_usd": cfg.budget_usd, "minutes": cfg.minutes,
-        "writable": cfg.writable, "apply": false,
+        "writable": cfg.writable, "test_edits": cfg.test_edits, "apply": false,
     });
     let id = core.start(args).await?;
     let swarm = core.swarm(Some(&id)).ok_or_else(|| anyhow!("swarm {id} vanished"))?;

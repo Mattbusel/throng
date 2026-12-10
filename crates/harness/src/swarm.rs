@@ -209,6 +209,10 @@ pub struct SwarmSpec {
     /// (adaptive, default), or start every worker at once.
     #[serde(default)]
     pub escalation: Escalation,
+    /// What agents may do to existing tests: "add-only" (default), "allow"
+    /// or "locked". See `throng_engine::tamper`.
+    #[serde(default)]
+    pub test_edits: Option<String>,
 }
 
 fn yes() -> bool {
@@ -250,7 +254,13 @@ impl SwarmSpec {
             solve_repro: None,
             solve_patch: None,
             escalation: Escalation::Adaptive,
+            test_edits: None,
         }
+    }
+
+    /// The test-tampering policy in force.
+    pub fn test_policy(&self) -> throng_engine::tamper::Policy {
+        self.test_edits.as_deref().and_then(throng_engine::tamper::Policy::parse).unwrap_or_default()
     }
 
     /// The provider/model a role runs on.
@@ -793,7 +803,7 @@ impl Swarm {
             }
         };
         let tree = repo::tree_summary(&base, 80);
-        let (final_state, winner, verified_agents, summary) = match self.spec.pattern {
+        let (final_state, winner, verified_agents, mut summary) = match self.spec.pattern {
             Pattern::FanOut => self.fan_out(&project, &base, &tree).await?,
             Pattern::Map => {
                 let items = if self.spec.item_list.is_empty() { self.items_from_glob(&base).unwrap_or_default() } else { self.explicit_items(&base) };
@@ -823,17 +833,51 @@ impl Swarm {
         };
         // Final verification of what we would hand back.
         // Started from a given state: unchanged means no change.
+        // test_edits = "locked": edits to existing test files are discarded.
+        let policy = self.spec.test_policy();
+        let mut final_state = final_state;
+        let mut tamper_note = String::new();
+        if policy == throng_engine::tamper::Policy::Locked {
+            let (st, dropped) = throng_engine::tamper::lock_test_edits(&base, &final_state);
+            if !dropped.is_empty() {
+                self.log(format!("test_edits = locked: discarded changes to {}", dropped.join(", ")));
+                tamper_note = format!("test_edits = locked: discarded changes to {}", dropped.join(", "));
+                final_state = st;
+            }
+        }
         let unchanged = external.as_ref().map(|(_, st)| changed_between(st, &final_state).is_empty()).unwrap_or(false);
-        let verified = if final_state.overlay.is_empty() || unchanged {
+        let mut verified = if final_state.overlay.is_empty() || unchanged {
             None
         } else {
             let r: Option<CheckResult> = self.engine.check(&project, &final_state, project.default_profile(), "coordinator", Priority::Blocking, false).await.ok();
             r.map(|r| CheckBrief::from(&r, "coordinator"))
         };
+        // Test tampering: a green result reached by weakening tests is not verified.
+        if let Some(v) = verified.as_mut() {
+            let failing = match self.engine.check(&project, &WorkspaceState::new(project.base.clone()), project.default_profile(), "baseline", Priority::Blocking, false).await {
+                Ok(r) => crate::agent::Grade::of(&r).failing,
+                Err(_) => Default::default(),
+            };
+            let findings = throng_engine::tamper::check(&base, &final_state, &failing, policy);
+            if !findings.is_empty() {
+                let text = throng_engine::tamper::summary(&findings);
+                self.log(text.clone());
+                if policy.blocks() && v.ok {
+                    v.ok = false;
+                    v.outcome = "tampered".into();
+                    v.summary = format!("{} - not verified, {text}", v.summary);
+                } else {
+                    v.summary = format!("{} - {text} (test_edits = allow)", v.summary);
+                }
+                summary = format!("{summary}\n{text}");
+            }
+            if !tamper_note.is_empty() {
+                v.summary = format!("{} - {tamper_note}", v.summary);
+            }
+        }
         let mut branch = None;
         let mut patch = None;
         let mut applied = false;
-        let mut summary = summary;
         if let Some(w) = crate::redact::patch_warning(&repo::patch_text(&final_state)) {
             self.log(w.clone());
             summary = format!(

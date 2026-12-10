@@ -1191,6 +1191,8 @@ impl Session {
                     self.push_msg(Message::user(format!("[throng] {hint}")));
                     continue;
                 }
+                // test_edits = "locked": edits to existing test files are discarded, like a non-writable path.
+                let locked_out = if mode != Mode::Plan { self.discard_locked_tests() } else { vec![] };
                 // Hand-back gate: unapplied edits must pass the engine check.
                 if mode != Mode::Plan && !self.workspace().overlay.is_empty() {
                     let (project, ws) = {
@@ -1200,7 +1202,7 @@ impl Session {
                     match self.inner.engine.check(&project, &ws, project.default_profile(), "session", Priority::Blocking, false).await {
                         Ok(r) => {
                             let mut b = CheckBrief::from(&r, "session");
-                            let (mut good, note, mut detail) = self.judge(&r).await;
+                            let (mut good, mut note, mut detail) = self.judge(&r).await;
                             if good {
                                 b.ok = true;
                             }
@@ -1219,6 +1221,30 @@ impl Session {
                                     }
                                 }
                             }
+                            // Test tampering: weakening tests is not a way to get to green.
+                            let mut tamper_fail = false;
+                            if good {
+                                let policy = self.inner.cfg.test_edits();
+                                let findings = self.tamper_findings(&project, &ws, policy).await;
+                                if !findings.is_empty() {
+                                    let text = throng_engine::tamper::summary(&findings);
+                                    if policy.blocks() {
+                                        good = false;
+                                        b.ok = false;
+                                        tamper_fail = true;
+                                        detail = text;
+                                    } else {
+                                        note = Some(format!("{}; {text} (test_edits = allow)", note.take().unwrap_or_else(|| "verified".into())));
+                                    }
+                                }
+                            }
+                            if !locked_out.is_empty() {
+                                let l = format!("test_edits = locked: discarded changes to {}", locked_out.join(", "));
+                                note = Some(match note.take() {
+                                    Some(n) => format!("{n}; {l}"),
+                                    None => l,
+                                });
+                            }
                             if let Some(n) = &note {
                                 b.summary = format!("{} - {n}", b.summary);
                             }
@@ -1236,7 +1262,9 @@ impl Session {
                                 for u in b.units.iter().filter(|u| !u.ok).take(3) {
                                     fb.push_str(&format!("--- {} (exit {}) failing: {}\n{}\n", u.unit, u.exit_code, u.failing.join(", "), compact::head_tail(&u.output_tail, 3000)));
                                 }
-                                if mutation_fail {
+                                if tamper_fail {
+                                    fb = format!("[throng] The tests pass, but only because the tests were weakened: {detail}\nRestore the tests (new tests are fine) and fix the code instead, then run check.");
+                                } else if mutation_fail {
                                     fb = format!("[throng] The tests pass but do not catch mutations of your changed lines: {detail}\nAdd or strengthen tests so these mutants fail, then run check.");
                                 } else {
                                     if !detail.is_empty() {
@@ -1315,6 +1343,31 @@ impl Session {
         self.persist_pending();
         out.cost_usd = self.inner.st.lock().ledger.usd() - cost0;
         Ok(out)
+    }
+
+    /// Locked policy: drop changes to existing test files from the session's
+    /// workspace. Returns the paths discarded.
+    fn discard_locked_tests(&self) -> Vec<String> {
+        if self.inner.cfg.test_edits() != throng_engine::tamper::Policy::Locked {
+            return vec![];
+        }
+        let mut st = self.inner.st.lock();
+        let base = WorkspaceState::new(st.project.base.clone());
+        let (ws, dropped) = throng_engine::tamper::lock_test_edits(&base, &st.ws);
+        if dropped.is_empty() {
+            return dropped;
+        }
+        st.ws = ws;
+        drop(st);
+        self.notice("warn", format!("test_edits = locked: discarded changes to {}", dropped.join(", ")));
+        dropped
+    }
+
+    /// Test-tampering findings of `ws` against the untouched repo.
+    async fn tamper_findings(&self, project: &Arc<Project>, ws: &WorkspaceState, policy: throng_engine::tamper::Policy) -> Vec<throng_engine::tamper::Finding> {
+        let failing = self.baseline(Priority::Blocking).await.map(|g| g.failing).unwrap_or_default();
+        let base = WorkspaceState::new(project.base.clone());
+        throng_engine::tamper::check(&base, ws, &failing, policy)
     }
 
     fn strict_verify(&self) -> bool {

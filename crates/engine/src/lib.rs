@@ -20,6 +20,7 @@ pub mod remote_cache;
 pub mod rust;
 pub mod sandbox;
 pub mod slots;
+pub mod tamper;
 pub mod tree;
 
 use anyhow::{anyhow, Result};

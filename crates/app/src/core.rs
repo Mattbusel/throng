@@ -98,6 +98,9 @@ struct StartArgs {
     /// Path prefixes agents may change, e.g. ["src/"].
     #[serde(default)]
     writable: Vec<String>,
+    /// Test tampering policy: "add-only" (default), "allow" or "locked".
+    #[serde(default)]
+    test_edits: Option<String>,
     /// Target: commit each round's progress into the repo with its numbers.
     #[serde(default)]
     ledger: bool,
@@ -525,6 +528,11 @@ impl Core {
         spec.batch = a.batch;
         {
             let cfg = throng_harness::session::config::Config::load(&PathBuf::from(&a.repo));
+            let policy = match a.test_edits.clone().filter(|e| !e.is_empty()) {
+                Some(p) => throng_engine::tamper::Policy::parse(&p).ok_or_else(|| anyhow!("test_edits must be \"add-only\", \"allow\" or \"locked\" (got \"{p}\")"))?,
+                None => cfg.test_edits(),
+            };
+            spec.test_edits = Some(policy.as_str().to_string());
             if let Some(e) = a.escalation.clone().filter(|e| !e.is_empty()).or(cfg.session.escalation.clone()) {
                 spec.escalation = e.parse()?;
             }

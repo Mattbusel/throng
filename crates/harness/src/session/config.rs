@@ -29,6 +29,7 @@
 //! allow_network = false
 //! allow_git_push = false
 //! strict_verify = false                 # true: pre-existing test failures also block "verified"
+//! test_edits = "add-only"                # or "allow" / "locked": what agents may do to existing tests
 //! mutation_gate = 0.6                   # hand-back also needs this mutation score on changed lines
 //! ```
 //!
@@ -164,6 +165,8 @@ pub struct SessionSection {
     /// Minimum mutation score (killed / (killed + survived)) on the changed
     /// lines for the hand-back gate, when there are mutants (Rust projects).
     pub mutation_gate: Option<f64>,
+    /// Test tampering policy: "add-only" (default), "allow" or "locked".
+    pub test_edits: Option<String>,
     /// Swarm races: "adaptive" (default; one worker, more only on failure) or "all-at-once".
     pub escalation: Option<String>,
 }
@@ -172,6 +175,8 @@ pub struct SessionSection {
 pub struct Config {
     /// `mutation_gate` may also be written at the top level of the file.
     pub mutation_gate: Option<f64>,
+    /// `test_edits` may also be written at the top level of the file.
+    pub test_edits: Option<String>,
     #[serde(default)]
     pub models: ModelsSection,
     #[serde(default)]
@@ -261,6 +266,8 @@ impl Config {
         merge_opt(&mut s.fix_rounds, &os.fix_rounds);
         merge_opt(&mut s.strict_verify, &os.strict_verify);
         merge_opt(&mut s.mutation_gate, &os.mutation_gate);
+        merge_opt(&mut s.test_edits, &os.test_edits);
+        merge_opt(&mut self.test_edits, &o.test_edits);
         merge_opt(&mut self.mutation_gate, &o.mutation_gate);
         s.safe_commands.extend(os.safe_commands.iter().cloned());
     }
@@ -268,6 +275,11 @@ impl Config {
     /// The configured mutation gate, if any.
     pub fn mutation_gate(&self) -> Option<f64> {
         self.session.mutation_gate.or(self.mutation_gate)
+    }
+
+    /// The test-tampering policy (default add-only; an unknown value is add-only too).
+    pub fn test_edits(&self) -> throng_engine::tamper::Policy {
+        self.session.test_edits.as_deref().or(self.test_edits.as_deref()).and_then(throng_engine::tamper::Policy::parse).unwrap_or_default()
     }
 
     pub fn provider(&self, kind: &str) -> ProviderSettings {
