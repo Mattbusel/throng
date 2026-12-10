@@ -73,9 +73,36 @@ impl Slot {
         let desired = state.files();
         let want: BTreeSet<&str> = desired.iter().map(|(p, _)| p.as_str()).collect();
         let mut touched = 0;
+        let started = std::time::Instant::now();
+        let mut stats = crate::fastcopy::CopyStats::default();
         for (rel, hash) in &desired {
             if self.synced.get(rel) == Some(hash) {
                 continue;
+            }
+            let from_base = !state.overlay.contains_key(rel) && state.base.root.join(rel).is_file();
+            let dst = self.src.join(rel);
+            if from_base {
+                if let Some(parent) = dst.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                match crate::fastcopy::clone_file(&state.base.root.join(rel), &dst) {
+                    Ok(kind) => {
+                        // Verify the clone still has the hashed content.
+                        let got = hash_bytes(&std::fs::read(&dst)?);
+                        if got != *hash {
+                            let _ = std::fs::remove_file(&dst);
+                            bail!("{rel} changed on disk since this workspace state was taken (expected {}, found {}); not building stale content", &hex(hash)[..12], &hex(&got)[..12]);
+                        }
+                        match kind {
+                            crate::fastcopy::CloneKind::Cloned => stats.cloned += 1,
+                            crate::fastcopy::CloneKind::Copied => stats.copied += 1,
+                        }
+                        self.synced.insert(rel.clone(), *hash);
+                        touched += 1;
+                        continue;
+                    }
+                    Err(_) => {}
+                }
             }
             let data = state.read(rel).with_context(|| format!("read {rel}"))?;
             // A base tree reads its files from disk. If the snapshot changed
@@ -85,7 +112,6 @@ impl Slot {
             if got != *hash {
                 bail!("{rel} changed on disk since this workspace state was taken (expected {}, found {}); not building stale content", &hex(hash)[..12], &hex(&got)[..12]);
             }
-            let dst = self.src.join(rel);
             if let Some(parent) = dst.parent() {
                 std::fs::create_dir_all(parent)?;
             }
@@ -94,6 +120,7 @@ impl Slot {
             std::fs::write(&dst, &data).with_context(|| format!("write {}", dst.display()))?;
             self.synced.insert(rel.clone(), *hash);
             touched += 1;
+            stats.written += 1;
         }
         let stale: Vec<String> = self.synced.keys().filter(|k| !want.contains(k.as_str())).cloned().collect();
         for rel in stale {
@@ -102,6 +129,10 @@ impl Slot {
             touched += 1;
         }
         self.last_state = Some(state.id());
+        stats.elapsed = started.elapsed();
+        if stats.cloned + stats.copied + stats.written > 0 {
+            stats.log("slot_sync");
+        }
         Ok(touched)
     }
 

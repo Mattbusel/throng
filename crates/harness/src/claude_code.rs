@@ -50,16 +50,26 @@ pub fn claude_exe() -> Option<PathBuf> {
 
 /// Write every file of `state` under `dir`.
 pub fn materialize(state: &WorkspaceState, dir: &Path) -> std::io::Result<()> {
-    for (rel, _) in state.files() {
-        if SKIP.iter().any(|s| rel == *s || rel.starts_with(&format!("{s}/"))) {
-            continue;
-        }
-        let dest = dir.join(&rel);
+    let files: Vec<String> = state
+        .files()
+        .into_iter()
+        .map(|(r, _)| r)
+        .filter(|rel| !SKIP.iter().any(|s| rel == *s || rel.starts_with(&format!("{s}/"))))
+        .collect();
+    if state.base.root.is_dir() {
+        let st = throng_engine::fastcopy::clone_tree(&state.base.root, dir, state, &files)?;
+        st.log("claude_code");
+        return Ok(());
+    }
+    let t = std::time::Instant::now();
+    for rel in &files {
+        let dest = dir.join(rel);
         if let Some(p) = dest.parent() {
             std::fs::create_dir_all(p)?;
         }
-        std::fs::write(dest, state.read(&rel)?)?;
+        std::fs::write(dest, state.read(rel)?)?;
     }
+    throng_engine::fastcopy::CopyStats { written: files.len(), elapsed: t.elapsed(), ..Default::default() }.log("claude_code");
     Ok(())
 }
 

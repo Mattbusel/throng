@@ -10,6 +10,7 @@
 pub mod cache;
 pub mod cpu;
 pub mod detect;
+pub mod fastcopy;
 #[cfg(windows)]
 pub mod hidden;
 pub mod lanes;
