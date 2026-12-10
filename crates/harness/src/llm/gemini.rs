@@ -136,8 +136,11 @@ impl Accum {
             });
         }
         if let Some(u) = v.get("usageMetadata") {
+            // promptTokenCount includes cachedContentTokenCount; keep them apart.
             if let Some(p) = u["promptTokenCount"].as_u64() {
-                self.out.usage.input_tokens = p;
+                let cached = u["cachedContentTokenCount"].as_u64().unwrap_or(0).min(p);
+                self.out.usage.input_tokens = p - cached;
+                self.out.usage.cache_read_tokens = cached;
             }
             if let Some(c) = u["candidatesTokenCount"].as_u64() {
                 self.out.usage.output_tokens = c;
@@ -181,6 +184,9 @@ impl Provider for Gemini {
     }
     fn price(&self, model: &str) -> Option<(f64, f64)> {
         pricing::io_price("gemini", model).or_else(|| gemini_price(model))
+    }
+    fn model_price(&self, model: &str) -> Option<pricing::ModelPrice> {
+        pricing::price_for("gemini", model).or_else(|| gemini_price(model).map(|(input, output)| pricing::ModelPrice { input, output, cache_read: None, cache_write: None }))
     }
 
     async fn chat(&self, req: &ChatRequest, on_delta: Delta<'_>) -> std::result::Result<ChatResponse, ProviderError> {
@@ -281,6 +287,13 @@ data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"se
         assert_eq!(acc.out.stop, "STOP");
         assert_eq!(acc.out.usage.input_tokens, 12);
         assert_eq!(acc.out.usage.output_tokens, 7);
+    }
+
+    #[test]
+    fn cached_content_tokens_split_from_prompt() {
+        let mut acc = Accum::new();
+        acc.push(&json!({"usageMetadata": {"promptTokenCount": 1000, "cachedContentTokenCount": 750, "candidatesTokenCount": 9}}), &Instant::now(), &|_| {}).unwrap();
+        assert_eq!(acc.out.usage, Usage { input_tokens: 250, output_tokens: 9, cache_read_tokens: 750, cache_write_tokens: 0 });
     }
 
     #[test]

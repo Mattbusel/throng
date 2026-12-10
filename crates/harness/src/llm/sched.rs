@@ -87,12 +87,14 @@ impl BudgetState {
         }
     }
 
-    fn record(&self, agent: &str, u: &Usage, price: Option<(f64, f64)>) {
-        let t = u.input_tokens + u.output_tokens;
+    /// Count one response against the budgets. Tokens include cache reads and
+    /// writes; cost bills those at the model's cache rates when it has them.
+    fn record(&self, agent: &str, u: &Usage, price: Option<pricing::ModelPrice>) {
+        let t = u.total_tokens();
         let total = self.tokens.fetch_add(t, Ordering::Relaxed) + t;
         *self.per_agent.lock().entry(agent.to_string()).or_default() += t;
-        if let Some((pi, po)) = price {
-            let micro = (u.input_tokens as f64 * pi + u.output_tokens as f64 * po).round() as u64; // $/Mtok * tok = micro-dollars
+        if let Some(p) = price {
+            let micro = (u.cost_usd(&p) * 1e6).round() as u64;
             let c = self.cost_micro.fetch_add(micro, Ordering::Relaxed) + micro;
             if let Some(max) = self.cfg.max_cost_usd {
                 if c as f64 / 1e6 >= max {
@@ -160,6 +162,8 @@ struct Counters {
     errors: AtomicU64,
     input_tokens: AtomicU64,
     output_tokens: AtomicU64,
+    cache_read_tokens: AtomicU64,
+    cache_write_tokens: AtomicU64,
     stream_chunks: AtomicU64,
 }
 
@@ -170,8 +174,13 @@ pub struct LlmMetrics {
     pub dedup_hits: u64,
     pub breaker_trips: u64,
     pub errors: u64,
+    /// Uncached prompt tokens.
     pub input_tokens: u64,
     pub output_tokens: u64,
+    /// Prompt tokens served from a provider's prompt cache.
+    pub cache_read_tokens: u64,
+    /// Prompt tokens written to a provider's prompt cache.
+    pub cache_write_tokens: u64,
     pub inflight: usize,
     pub waiting: usize,
     /// Output tokens per second over the last 5 seconds (from streamed chunks).
@@ -240,6 +249,8 @@ impl LlmScheduler {
             errors: self.c.errors.load(Ordering::Relaxed),
             input_tokens: self.c.input_tokens.load(Ordering::Relaxed),
             output_tokens: self.c.output_tokens.load(Ordering::Relaxed),
+            cache_read_tokens: self.c.cache_read_tokens.load(Ordering::Relaxed),
+            cache_write_tokens: self.c.cache_write_tokens.load(Ordering::Relaxed),
             inflight,
             waiting,
             tokens_per_sec: tps,
@@ -367,7 +378,9 @@ impl LlmScheduler {
                     }
                     self.c.input_tokens.fetch_add(resp.usage.input_tokens, Ordering::Relaxed);
                     self.c.output_tokens.fetch_add(resp.usage.output_tokens, Ordering::Relaxed);
-                    budget.record(agent, &resp.usage, lane.provider.price(&req.model));
+                    self.c.cache_read_tokens.fetch_add(resp.usage.cache_read_tokens, Ordering::Relaxed);
+                    self.c.cache_write_tokens.fetch_add(resp.usage.cache_write_tokens, Ordering::Relaxed);
+                    budget.record(agent, &resp.usage, lane.provider.model_price(&req.model));
                     return Ok(resp);
                 }
                 Err(e) => {
@@ -425,7 +438,7 @@ mod tests {
                 return Err(ProviderError::from_status(503, "busy".into(), Some(10)));
             }
             d("ok");
-            Ok(ChatResponse { text: "ok".into(), usage: Usage { input_tokens: 100, output_tokens: 50 }, ..Default::default() })
+            Ok(ChatResponse { text: "ok".into(), usage: Usage { input_tokens: 100, output_tokens: 50, ..Default::default() }, ..Default::default() })
         }
     }
 
@@ -448,6 +461,64 @@ mod tests {
         // 450 tokens >= 400: hard stop
         let e = s.chat("p", &req(Some(0.5)), "a", &b, &|_| {}).await.unwrap_err();
         assert!(matches!(e, LlmError::Budget(_)));
+    }
+
+    /// Answers with a fixed usage and has Anthropic-style cache prices.
+    struct Cached(Usage);
+
+    #[async_trait::async_trait]
+    impl Provider for Cached {
+        fn id(&self) -> &str {
+            "cached"
+        }
+        fn kind(&self) -> &str {
+            "test"
+        }
+        fn price(&self, _m: &str) -> Option<(f64, f64)> {
+            Some((3.0, 15.0))
+        }
+        fn model_price(&self, _m: &str) -> Option<pricing::ModelPrice> {
+            Some(pricing::ModelPrice { input: 3.0, output: 15.0, cache_read: Some(0.3), cache_write: Some(3.75) })
+        }
+        async fn chat(&self, _r: &ChatRequest, _d: Delta<'_>) -> std::result::Result<ChatResponse, ProviderError> {
+            Ok(ChatResponse { text: "ok".into(), usage: self.0.clone(), ..Default::default() })
+        }
+    }
+
+    #[tokio::test]
+    async fn cache_tokens_counted_and_billed_at_cache_rates() {
+        let s = LlmScheduler::new();
+        let cached = Usage { input_tokens: 1_000, output_tokens: 500, cache_read_tokens: 90_000, cache_write_tokens: 9_000 };
+        s.add_lane("p", Arc::new(Cached(cached.clone())), 2, None);
+        let b = BudgetState::new(Budget::default());
+        s.chat("p", &req(Some(0.5)), "a", &b, &|_| {}).await.unwrap();
+        // Totals include cache reads and writes.
+        assert_eq!(b.tokens(), 100_500);
+        assert_eq!(b.agent_tokens("a"), 100_500);
+        let m = s.metrics();
+        assert_eq!((m.input_tokens, m.output_tokens, m.cache_read_tokens, m.cache_write_tokens), (1_000, 500, 90_000, 9_000));
+        // 1k*3 + 500*15 + 90k*0.3 + 9k*3.75 = 3000 + 7500 + 27000 + 33750 micro-dollars
+        assert!((b.cost_usd() - 0.07125).abs() < 1e-9, "{}", b.cost_usd());
+
+        // The same prompt sent uncached costs more.
+        let s2 = LlmScheduler::new();
+        let plain = Usage { input_tokens: 100_000, output_tokens: 500, ..Default::default() };
+        s2.add_lane("p", Arc::new(Cached(plain)), 2, None);
+        let b2 = BudgetState::new(Budget::default());
+        s2.chat("p", &req(Some(0.5)), "a", &b2, &|_| {}).await.unwrap();
+        assert_eq!(b2.tokens(), b.tokens());
+        assert!(b.cost_usd() < b2.cost_usd(), "cached {} vs uncached {}", b.cost_usd(), b2.cost_usd());
+    }
+
+    #[tokio::test]
+    async fn cost_budget_stops_on_cache_cost() {
+        let s = LlmScheduler::new();
+        // Only cache writes: 1M tokens at $3.75/M.
+        s.add_lane("p", Arc::new(Cached(Usage { cache_write_tokens: 1_000_000, ..Default::default() })), 2, None);
+        let b = BudgetState::new(Budget { max_cost_usd: Some(3.5), ..Default::default() });
+        s.chat("p", &req(Some(0.5)), "a", &b, &|_| {}).await.unwrap();
+        assert!((b.cost_usd() - 3.75).abs() < 1e-9);
+        assert!(matches!(s.chat("p", &req(Some(0.5)), "a", &b, &|_| {}).await.unwrap_err(), LlmError::Budget(_)));
     }
 
     #[tokio::test]

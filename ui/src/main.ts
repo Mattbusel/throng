@@ -295,7 +295,7 @@ function onMetrics(m: Metrics) {
     <div class="panel-head"><span>Throughput</span><span class="hint">${m.mem ? `${fmtBytes(m.mem.total - m.mem.avail)} / ${fmtBytes(m.mem.total)} RAM` : ""}</span></div>
     <div class="stat-grid">
       ${stat("tokens / s", fmtInt(m.llm.tokens_per_sec), `${m.llm.inflight} in flight · ${m.llm.waiting} waiting`)}
-      ${stat("tokens used", fmtInt(sw?.tokens ?? m.llm.input_tokens + m.llm.output_tokens), sw && sw.cost > 0 ? `$${sw.cost.toFixed(3)} ${budget}` : budget)}
+      ${stat("tokens used", fmtInt(sw?.tokens ?? m.llm.input_tokens + m.llm.output_tokens + (m.llm.cache_read_tokens ?? 0) + (m.llm.cache_write_tokens ?? 0)), sw && sw.cost > 0 ? `$${sw.cost.toFixed(3)} ${budget}` : budget)}
       ${stat("checks", fmtInt(e.requests), `${e.ran} ran · ${e.partial} partial`)}
       ${stat("served without running", `${reuse}%`, `${e.hits} hits · ${e.coalesced} joined`, "ok")}
       ${stat("compute saved", fmtMs(e.saved_ms), `${fmtMs(e.cpu_ms)} CPU spent`)}

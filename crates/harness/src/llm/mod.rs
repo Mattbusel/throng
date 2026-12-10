@@ -83,10 +83,58 @@ pub struct ChatRequest {
     pub num_ctx: Option<u32>,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+/// Token usage of one request (or a running sum of several).
+///
+/// `input_tokens` counts only uncached prompt tokens; prompt tokens served
+/// from a provider's prompt cache are in `cache_read_tokens` and tokens
+/// written to it in `cache_write_tokens`, so the four fields never overlap
+/// and each is billed at its own rate (see [`pricing::cost_usd`]).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Usage {
     pub input_tokens: u64,
     pub output_tokens: u64,
+    #[serde(default)]
+    pub cache_read_tokens: u64,
+    #[serde(default)]
+    pub cache_write_tokens: u64,
+}
+
+impl Usage {
+    /// Every prompt token the model processed: uncached input plus cache reads and writes.
+    pub fn prompt_tokens(&self) -> u64 {
+        self.input_tokens + self.cache_read_tokens + self.cache_write_tokens
+    }
+    /// All tokens, cached or not, in and out.
+    pub fn total_tokens(&self) -> u64 {
+        self.prompt_tokens() + self.output_tokens
+    }
+    /// Cost in USD, with cache reads and writes at the model's cache rates when it has them.
+    pub fn cost_usd(&self, price: &pricing::ModelPrice) -> f64 {
+        pricing::cost_usd(price, self.input_tokens, self.output_tokens, self.cache_read_tokens, self.cache_write_tokens)
+    }
+}
+
+impl std::ops::AddAssign<&Usage> for Usage {
+    fn add_assign(&mut self, o: &Usage) {
+        self.input_tokens += o.input_tokens;
+        self.output_tokens += o.output_tokens;
+        self.cache_read_tokens += o.cache_read_tokens;
+        self.cache_write_tokens += o.cache_write_tokens;
+    }
+}
+
+impl std::ops::Add<&Usage> for Usage {
+    type Output = Usage;
+    fn add(mut self, o: &Usage) -> Usage {
+        self += o;
+        self
+    }
+}
+
+impl<'a> std::iter::Sum<&'a Usage> for Usage {
+    fn sum<I: Iterator<Item = &'a Usage>>(it: I) -> Usage {
+        it.fold(Usage::default(), |a, u| a + u)
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -150,6 +198,12 @@ pub trait Provider: Send + Sync {
     fn kind(&self) -> &str;
     /// Dollars per million (input, output) tokens for a model, if known.
     fn price(&self, model: &str) -> Option<(f64, f64)>;
+    /// Full price row for a model, including prompt-cache read/write rates
+    /// when the provider has them. Budget accounting uses this; the default
+    /// has no cache rates, so cached tokens are billed at the input rate.
+    fn model_price(&self, model: &str) -> Option<pricing::ModelPrice> {
+        self.price(model).map(|(input, output)| pricing::ModelPrice { input, output, cache_read: None, cache_write: None })
+    }
     async fn chat(&self, req: &ChatRequest, on_delta: Delta<'_>) -> std::result::Result<ChatResponse, ProviderError>;
     async fn list_models(&self) -> Result<Vec<String>> {
         Ok(vec![])
@@ -257,6 +311,48 @@ mod tests {
         assert!(p.push(b"event: a\ndata: {\"x\"").is_empty());
         let v = p.push(b":1}\n\ndata: [DONE]\r\n\r\n");
         assert_eq!(v, vec!["{\"x\":1}".to_string(), "[DONE]".to_string()]);
+    }
+
+    #[test]
+    fn usage_sums_include_cache_tokens() {
+        let a = Usage { input_tokens: 10, output_tokens: 5, cache_read_tokens: 100, cache_write_tokens: 20 };
+        let b = Usage { input_tokens: 1, output_tokens: 2, cache_read_tokens: 3, cache_write_tokens: 4 };
+        let s: Usage = [a.clone(), b.clone()].iter().sum();
+        assert_eq!(s, Usage { input_tokens: 11, output_tokens: 7, cache_read_tokens: 103, cache_write_tokens: 24 });
+        assert_eq!(a.prompt_tokens(), 130);
+        assert_eq!(a.total_tokens(), 135);
+        let mut c = a.clone();
+        c += &b;
+        assert_eq!(c, s);
+    }
+
+    #[test]
+    fn usage_deserializes_without_cache_fields() {
+        let u: Usage = serde_json::from_str(r#"{"input_tokens":3,"output_tokens":4}"#).unwrap();
+        assert_eq!(u, Usage { input_tokens: 3, output_tokens: 4, ..Default::default() });
+    }
+
+    #[test]
+    fn default_model_price_has_no_cache_rates() {
+        let p = ClaudeCodeLane.model_price("x");
+        assert!(p.is_none());
+        struct Fixed;
+        #[async_trait::async_trait]
+        impl Provider for Fixed {
+            fn id(&self) -> &str {
+                "fixed"
+            }
+            fn kind(&self) -> &str {
+                "test"
+            }
+            fn price(&self, _m: &str) -> Option<(f64, f64)> {
+                Some((2.0, 8.0))
+            }
+            async fn chat(&self, _r: &ChatRequest, _d: Delta<'_>) -> std::result::Result<ChatResponse, ProviderError> {
+                Ok(ChatResponse::default())
+            }
+        }
+        assert_eq!(Fixed.model_price("m"), Some(pricing::ModelPrice { input: 2.0, output: 8.0, cache_read: None, cache_write: None }));
     }
 }
 
