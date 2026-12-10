@@ -116,6 +116,9 @@ def extract_base(inst: dict, dest: Path) -> dict:
             out.write_bytes(data)
             lower.add(rel.lower())
             index[rel] = [len(data), sha1(data)]
+    # tarfile stops at the end-of-archive marker; drain the record padding, or docker blocks
+    # on a full pipe and never exits (Windows pipes hold 4 KB).
+    p.stdout.read()
     err = p.stderr.read().decode(errors="replace")
     if p.wait() != 0:
         raise SystemExit(f"{inst['instance_id']}: extracting /testbed failed: {err[-2000:]}")

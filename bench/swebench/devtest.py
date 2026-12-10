@@ -266,7 +266,12 @@ def report(rec: dict) -> str:
     out.append("")
     for t in bad[:40]:
         out.append(f"---- {t} stdout ----")
-        out.append(failure_block(rec["test_log"] or rec["log"], t) or "(no traceback found in the log)")
+        if unproven:
+            # throng grade shows only these blocks, so the explanation goes here too.
+            out.append(f"No test proves the fix: {rec['proof_reason']}. The change is only accepted with a test that "
+                       "fails without your change and passes with it. Add or change such a test.")
+        else:
+            out.append(failure_block(rec["test_log"] or rec["log"], t) or "(no traceback found in the log)")
     out.append("failures:")
     out.append("")
     for t in bad:

@@ -85,8 +85,19 @@ def main() -> int:
             log(f"{iid}: done already")
             continue
         ensure_image(iid)
+        for attempt in range(3):
+            if (tdir(iid) / "baseline.json").exists():
+                break
+            p = subprocess.Popen([PY, str(HERE / "prepare.py"), iid])
+            try:
+                if p.wait(timeout=1200) != 0:
+                    log(f"{iid}: prepare exited {p.returncode}, attempt {attempt + 1}")
+            except subprocess.TimeoutExpired:
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
+                log(f"{iid}: prepare hung, killed, attempt {attempt + 1}")
         if not (tdir(iid) / "baseline.json").exists():
-            subprocess.run([PY, str(HERE / "prepare.py"), iid], check=True)
+            log(f"SKIP: {iid} could not be prepared")
+            continue
         gold = RESULTS / a.run / "grades" / "gold.json"
         if not gold.exists() or iid not in json.loads(gold.read_text(encoding="utf-8")):
             subprocess.run([PY, str(HERE / "grade.py"), "--run", a.run, "--arm", "gold", iid], capture_output=True)

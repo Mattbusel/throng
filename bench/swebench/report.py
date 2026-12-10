@@ -58,6 +58,16 @@ def main() -> int:
             "cost_equiv_per_resolved": round(sum(cost) / len(res), 2) if res else None,
             "test_runs_total": sum(runs),
         }
+        if x in ("B", "B2"):
+            ws = [w for i in ids for w in rs[i].get("workers", [])]
+            fin = [w for w in ws if w.get("state") in ("VERIFIED", "FAILED")]
+            summary["arms"][x]["workers"] = {
+                "finished": len(fin),
+                "said_done": sum(1 for w in fin if w.get("claim_line") is True),
+                "said_done_engine_rejected": sum(1 for w in fin if w.get("claim_line") is True and w.get("state") == "FAILED"),
+                "said_not_done_engine_verified": sum(1 for w in fin if w.get("claim_line") is False and w.get("state") == "VERIFIED"),
+                "stopped_by_winner": sum(1 for w in ws if w.get("state") == "stopped"),
+            }
     pairs = {}
     for p, q in (("A", "B"), ("A2", "B2"), ("A", "A2"), ("B", "B2")):
         if p in arms and q in arms:
@@ -92,6 +102,11 @@ def main() -> int:
     L.append("")
     for k, v in pairs.items():
         L.append(f"- {k}: " + "; ".join(f"{kk} {len(vv)}" + (f" {vv}" if vv and kk != "both" else "") for kk, vv in v.items()))
+    for b in ("B", "B2"):
+        if b in arms:
+            w = S[b]["workers"]
+            L.append(f"- {b} workers: {w['finished']} finished, {w['said_done']} said DONE, the engine rejected {w['said_done_engine_rejected']} of those; "
+                     f"{w['said_not_done_engine_verified']} said NOT DONE but verified; {w['stopped_by_winner']} stopped when another worker won.")
     for b, v in held.items():
         L.append(f"- {b} handed back nothing on {len(v['tasks'])} task(s); throng's unverified attempt would have resolved {len(v['unverified_attempt_resolved'])} of them {v['unverified_attempt_resolved']}.")
     L.append("")
