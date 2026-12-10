@@ -1,5 +1,5 @@
 ---
-description: "Make it better": self-improving throng rounds on this repo, only verified changes kept
+description: Make this repo better in self-improving throng rounds where only verified changes are kept
 argument-hint: "[focus, e.g. 'error handling in the parser'] [--rounds N]"
 ---
 
