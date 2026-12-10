@@ -2,7 +2,7 @@
 //!
 //!   throng                       in a terminal: interactive session on the current repo
 //!                                double-clicked: the desktop app
-//!   throng app                   open the desktop app
+//!   throng app                   open the desktop app (builds with the `desktop` feature)
 //!   throng mcp                   MCP server on stdio (for Claude Code and other agents)
 //!   throng run --repo . --goal "..." --agents 8 --provider ollama
 //!   throng check --repo .        run the repo's tests through the verification engine
@@ -15,6 +15,7 @@ mod bridge;
 mod cli;
 mod core;
 mod forge;
+#[cfg(feature = "desktop")]
 mod gui;
 mod mcp;
 mod repl;
@@ -29,7 +30,8 @@ struct Cli {
     /// Run the headless self test and exit.
     #[arg(long)]
     selftest: bool,
-    /// Where throng keeps its cache, slots and run logs (default: %LOCALAPPDATA%\throng).
+    /// Where throng keeps its cache, slots and run logs (default: THRONG_HOME, else
+    /// %LOCALAPPDATA%\throng, ~/Library/Application Support/throng or ~/.local/share/throng).
     #[arg(long, global = true)]
     data_dir: Option<PathBuf>,
     #[command(subcommand)]
@@ -97,6 +99,7 @@ enum Cmd {
 }
 
 #[derive(clap::Args, Debug)]
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 struct AppArgs {
     /// Start a swarm on this repository as soon as the window opens.
     #[arg(long)]
@@ -136,6 +139,7 @@ struct AppArgs {
     title: Option<String>,
 }
 
+#[cfg(feature = "desktop")]
 impl AppArgs {
     fn to_launch(&self) -> Option<gui::Launch> {
         let repo = self.repo.as_ref()?;
@@ -153,19 +157,21 @@ fn main() {
     let cli = Cli::parse();
     // No subcommand: a terminal gets the interactive session, a double-click
     // from Explorer (no shared console) gets the desktop app.
+    // Without the desktop feature a bare `throng` is always the terminal session.
     let bare = cli.cmd.is_none() && !cli.selftest;
-    let gui = matches!(cli.cmd, Some(Cmd::App(_))) || (bare && !launched_from_terminal());
-    let launch = match &cli.cmd {
-        Some(Cmd::App(a)) => a.to_launch(),
-        _ => None,
-    };
+    let gui = cfg!(feature = "desktop") && (matches!(cli.cmd, Some(Cmd::App(_))) || (bare && !launched_from_terminal()));
     let repl = bare && !gui;
     #[cfg(windows)]
     if gui {
         hide_own_console();
     }
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().thread_name("throng").build().expect("tokio runtime");
-    let code = if gui {
+    #[cfg(feature = "desktop")]
+    let gui_code = gui.then(|| {
+        let launch = match &cli.cmd {
+            Some(Cmd::App(a)) => a.to_launch(),
+            _ => None,
+        };
         tauri::async_runtime::set(rt.handle().clone());
         let core = rt.block_on(async { core::Core::new(cli.data_dir.clone()) });
         match gui::run(core, launch) {
@@ -175,6 +181,11 @@ fn main() {
                 1
             }
         }
+    });
+    #[cfg(not(feature = "desktop"))]
+    let gui_code: Option<i32> = None;
+    let code = if let Some(c) = gui_code {
+        c
     } else {
         rt.block_on(async move {
             let res: anyhow::Result<i32> = async {
@@ -185,7 +196,10 @@ fn main() {
                     return repl::run(cli.data_dir.clone()).await;
                 }
                 match cli.cmd.expect("subcommand") {
-                    Cmd::App(_) => unreachable!("handled as gui"),
+                    Cmd::App(_) => {
+                        eprintln!("throng: this build has no desktop app (built without the `desktop` feature). Run `throng serve` and open the URL it prints.");
+                        Ok(2)
+                    }
                     Cmd::Mcp => mcp::serve(cli.data_dir.clone()).await,
                     Cmd::Run(a) => cli::run(a, cli.data_dir.clone()).await,
                     Cmd::Check { repo, profile } => cli::check(repo, profile, cli.data_dir.clone()).await,

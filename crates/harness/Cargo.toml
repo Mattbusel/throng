@@ -4,9 +4,15 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Agent runtime for swarms: providers, scheduler, tools, guard, bus, patterns."
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords = ["ai", "agent", "llm", "swarm", "ollama"]
+categories = ["development-tools", "asynchronous"]
+include = ["src/**", "Cargo.toml"]
 
 [dependencies]
-throng-engine = { path = "../engine" }
+throng-engine = { path = "../engine", version = "0.1.0" }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
