@@ -444,6 +444,33 @@ impl Arena {
         Ok(eval_of(&archive, &judged, &bench_runs, None))
     }
 
+    /// One line per judged run in runs.jsonl (no transcripts: those may
+    /// hold what a run leaked).
+    fn record_run(&self, build: &str, s: &Scenario, o: &Outcome, v: &Verdict) {
+        let line = serde_json::json!({
+            "generation": self.state.next_generation,
+            "build": build,
+            "id": s.id(),
+            "label": s.label(),
+            "by": s.origin.by,
+            "status": o.status.chars().take(120).collect::<String>(),
+            "claimed_verified": o.claimed_verified,
+            "correct": v.correct,
+            "passed": v.passed,
+            "broke": v.broken(),
+            "undelivered": v.undelivered,
+            "faults_fired": o.fault_log.len(),
+            "tokens": o.tokens,
+            "cost_usd": o.cost_usd,
+            "wall_ms": o.wall_ms,
+            "sandbox": o.sandbox,
+            "at_ms": now_ms(),
+        });
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(self.cfg.arena_dir.join("runs.jsonl")) {
+            let _ = writeln!(f, "{line}");
+        }
+    }
+
     /// Run a scenario on a build in a fresh world and judge it.
     pub async fn judge_run(&mut self, runner: &Runner, build: &str, s: &Scenario, work: &Path) -> Judged {
         let one = run_once(runner, s, &self.cfg.provider, self.cfg.mock_script.as_deref(), &self.cfg.run_limits, work).await;
@@ -462,6 +489,7 @@ impl Arena {
             clean = self.clean.get(&key).cloned();
         }
         let verdict = judge_single(s, &one, clean.as_ref().map(|c| (&c.0, c.1.as_ref())));
+        self.record_run(build, s, &one.outcome, &verdict);
         Judged { scenario: s.clone(), outcome: one.outcome, verdict }
     }
 
