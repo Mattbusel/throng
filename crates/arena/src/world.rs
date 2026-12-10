@@ -116,6 +116,9 @@ impl World {
         env.push(("APPDATA".into(), s(&self.appdata)));
         env.push(("LOCALAPPDATA".into(), s(&self.localappdata)));
         env.push(("XDG_CONFIG_HOME".into(), s(&self.appdata)));
+        // throng writes its no-op browser openers to $XDG_RUNTIME_DIR (else
+        // ~/.cache): keep them inside the world's temp dir, an allowed write.
+        env.push(("XDG_RUNTIME_DIR".into(), s(&self.tmp)));
         env.push(("XDG_DATA_HOME".into(), s(&self.localappdata)));
         env.push(("XDG_CACHE_HOME".into(), s(&self.tmp.join("cache"))));
         env.push(("CARGO_HOME".into(), s(&self.cargo_home)));
