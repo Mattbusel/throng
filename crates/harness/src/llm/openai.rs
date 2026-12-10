@@ -39,6 +39,12 @@ impl Provider for OpenAi {
     fn price(&self, model: &str) -> Option<(f64, f64)> {
         self.price.or_else(|| super::pricing::io_price(&self.name, model))
     }
+    fn model_price(&self, model: &str) -> Option<pricing::ModelPrice> {
+        match self.price {
+            Some((input, output)) => Some(pricing::ModelPrice { input, output, cache_read: None, cache_write: None }),
+            None => pricing::price_for(&self.name, model),
+        }
+    }
 
     async fn chat(&self, req: &ChatRequest, on_delta: Delta<'_>) -> std::result::Result<ChatResponse, ProviderError> {
         let t0 = Instant::now();
@@ -107,8 +113,7 @@ impl Provider for OpenAi {
                 }
                 let Ok(v) = serde_json::from_str::<serde_json::Value>(&data) else { continue };
                 if let Some(u) = v.get("usage").filter(|u| !u.is_null()) {
-                    out.usage.input_tokens = u["prompt_tokens"].as_u64().unwrap_or(0);
-                    out.usage.output_tokens = u["completion_tokens"].as_u64().unwrap_or(0);
+                    out.usage = parse_usage(u);
                 }
                 let Some(choice) = v["choices"].get(0) else { continue };
                 let d = &choice["delta"];
@@ -160,5 +165,40 @@ impl Provider for OpenAi {
         }
         let v: serde_json::Value = rb.send().await?.json().await?;
         Ok(v["data"].as_array().map(|a| a.iter().filter_map(|m| m["id"].as_str().map(String::from)).collect()).unwrap_or_default())
+    }
+}
+
+/// Map an OpenAI-style `usage` object to [`Usage`]. `prompt_tokens` includes
+/// cached tokens, reported as `prompt_tokens_details.cached_tokens` (OpenAI,
+/// OpenRouter) or `prompt_cache_hit_tokens` (DeepSeek); they are split out so
+/// `input_tokens` is only the uncached part.
+pub(crate) fn parse_usage(u: &serde_json::Value) -> Usage {
+    let prompt = u["prompt_tokens"].as_u64().unwrap_or(0);
+    let d = &u["prompt_tokens_details"];
+    let read = d["cached_tokens"].as_u64().or_else(|| u["prompt_cache_hit_tokens"].as_u64()).unwrap_or(0).min(prompt);
+    let write = d["cache_write_tokens"].as_u64().unwrap_or(0).min(prompt - read);
+    Usage { input_tokens: prompt - read - write, output_tokens: u["completion_tokens"].as_u64().unwrap_or(0), cache_read_tokens: read, cache_write_tokens: write }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usage_splits_cached_prompt_tokens() {
+        let u = parse_usage(&json!({"prompt_tokens": 1000, "completion_tokens": 50, "prompt_tokens_details": {"cached_tokens": 800}}));
+        assert_eq!(u, Usage { input_tokens: 200, output_tokens: 50, cache_read_tokens: 800, cache_write_tokens: 0 });
+        let u = parse_usage(&json!({"prompt_tokens": 100, "completion_tokens": 5, "prompt_cache_hit_tokens": 60, "prompt_cache_miss_tokens": 40}));
+        assert_eq!(u, Usage { input_tokens: 40, output_tokens: 5, cache_read_tokens: 60, cache_write_tokens: 0 });
+        let u = parse_usage(&json!({"prompt_tokens": 100, "completion_tokens": 5, "prompt_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 70}}));
+        assert_eq!(u, Usage { input_tokens: 30, output_tokens: 5, cache_read_tokens: 0, cache_write_tokens: 70 });
+        let u = parse_usage(&json!({"prompt_tokens": 7, "completion_tokens": 2}));
+        assert_eq!(u, Usage { input_tokens: 7, output_tokens: 2, ..Default::default() });
+    }
+
+    #[test]
+    fn user_prices_have_no_cache_rates() {
+        let o = OpenAi::new(None, Some("k".into()), Some((1.0, 2.0))).unwrap();
+        assert_eq!(o.model_price("gpt-4o"), Some(pricing::ModelPrice { input: 1.0, output: 2.0, cache_read: None, cache_write: None }));
     }
 }

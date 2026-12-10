@@ -2150,6 +2150,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
+name = "llm-prices"
+version = "1.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2f456fa423a8b6fba4b4354e00ce482e279cebae87e2357c897f1691540e821d"
+
+[[package]]
 name = "lock_api"
 version = "0.4.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4301,6 +4307,7 @@ dependencies = [
  "fastrand",
  "futures",
  "globset",
+ "llm-prices",
  "parking_lot",
  "rayon",
  "regex",

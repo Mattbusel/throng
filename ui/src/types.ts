@@ -117,6 +117,8 @@ export interface Metrics {
     errors: number;
     input_tokens: number;
     output_tokens: number;
+    cache_read_tokens: number;
+    cache_write_tokens: number;
     inflight: number;
     waiting: number;
     tokens_per_sec: number;

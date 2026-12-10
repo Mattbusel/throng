@@ -199,7 +199,7 @@ impl Provider for Scripted {
             3 => format!("<tool name=\"write_file\">{{\"path\": \"notes/n{n}.md\", \"content\": \"finding {n}\"}}</tool>"),
             _ => "<tool name=\"finish\">{\"summary\": \"done\"}</tool>".to_string(),
         };
-        Ok(ChatResponse { text, usage: Usage { input_tokens: 0, output_tokens: 20 }, ..Default::default() })
+        Ok(ChatResponse { text, usage: Usage { input_tokens: 0, output_tokens: 20, ..Default::default() }, ..Default::default() })
     }
 }
 
