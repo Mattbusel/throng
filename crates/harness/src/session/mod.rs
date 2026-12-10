@@ -255,9 +255,6 @@ struct Inner {
     interactive: bool,
     auto_approve: bool,
     seq: std::sync::atomic::AtomicU64,
-    /// Grade of the untouched workspace at session start (None: it did not run).
-    baseline: tokio::sync::OnceCell<Option<crate::agent::Grade>>,
-    baseline_ws: (Arc<Project>, WorkspaceState),
 }
 
 /// A conversation with the lead agent. Cheap to clone; all clones share it.
@@ -406,7 +403,6 @@ impl Session {
             let _ = e2.ensure_ready(&p2).await;
         });
         let mut ws = WorkspaceState::new(project.base.clone());
-        let baseline_ws = (project.clone(), WorkspaceState::new(project.base.clone()));
 
         let default_lead = config::detect_default(&|k| std::env::var(k).ok());
         let mut router = Router::new(&cfg, default_lead);
@@ -487,8 +483,6 @@ impl Session {
             interactive: opts.interactive,
             auto_approve: opts.auto_approve,
             seq: std::sync::atomic::AtomicU64::new(0),
-            baseline: tokio::sync::OnceCell::new(),
-            baseline_ws,
             cfg,
         };
         let s = Session { inner: Arc::new(inner) };
@@ -496,7 +490,7 @@ impl Session {
             // Grade the untouched workspace in the background; the engine caches it.
             let me = s.clone();
             tokio::spawn(async move {
-                let _ = me.baseline().await;
+                let _ = me.baseline(Priority::Speculative).await;
             });
         }
         if !resumed {
@@ -1282,19 +1276,18 @@ impl Session {
         self.inner.cfg.session.strict_verify.unwrap_or(false)
     }
 
-    async fn baseline(&self) -> Option<&crate::agent::Grade> {
-        let inner = &self.inner;
-        inner
-            .baseline
-            .get_or_init(|| async {
-                let (project, ws) = &inner.baseline_ws;
-                match inner.engine.check(project, ws, project.default_profile(), "baseline", Priority::Speculative, false).await {
-                    Ok(r) => Some(crate::agent::Grade::of(&r)),
-                    Err(_) => None,
-                }
-            })
-            .await
-            .as_ref()
+    /// Grade of the untouched workspace the session's edits apply to: the
+    /// current base, which moves when the repo changes on disk (refresh_base).
+    /// A baseline pinned to the base at session start would judge edits
+    /// against code that is no longer there. Results are content addressed,
+    /// so asking again is a cache hit. None: the check could not run.
+    async fn baseline(&self, priority: Priority) -> Option<crate::agent::Grade> {
+        let project = self.inner.st.lock().project.clone();
+        let ws = WorkspaceState::new(project.base.clone());
+        match self.inner.engine.check(&project, &ws, project.default_profile(), "baseline", priority, false).await {
+            Ok(r) => Some(crate::agent::Grade::of(&r)),
+            Err(_) => None,
+        }
     }
 
     /// Is this check result good enough to hand back? Judged against the
@@ -1311,7 +1304,7 @@ impl Session {
             return (false, None, String::new());
         }
         let after = crate::agent::Grade::of(r);
-        let Some(base) = self.baseline().await else { return (false, None, String::new()) };
+        let Some(base) = self.baseline(Priority::Blocking).await else { return (false, None, String::new()) };
         if !base.ran {
             return (false, None, String::new());
         }

@@ -148,6 +148,78 @@ pub fn unit_id_for(a: &Artifact, multi: bool) -> Option<(String, UnitKind, Strin
     Some((id, kind, t.name.clone()))
 }
 
+fn add_name(set: &mut BTreeSet<String>, n: &str) {
+    if !n.is_empty() {
+        set.insert(n.to_string());
+        set.insert(n.replace('-', "_"));
+    }
+}
+
+/// Which artifacts warm build slots may share: the external packages this
+/// build reported, minus every name the workspace's own code uses (from its
+/// artifacts and from its manifests and target files, so a local crate that
+/// failed to compile is still recognised).
+pub fn share_rule(arts: &[Artifact], state: &WorkspaceState) -> crate::slots::ShareRule {
+    let mut rule = crate::slots::ShareRule::default();
+    for a in arts {
+        let set = if is_local(a) { &mut rule.local } else { &mut rule.external };
+        add_name(set, &package_name(&a.package_id));
+        if let Some(t) = &a.target {
+            if !t.kind.iter().any(|k| k == "custom-build") {
+                add_name(set, &t.name);
+            }
+        }
+    }
+    for n in workspace_names(state) {
+        add_name(&mut rule.local, &n);
+    }
+    rule
+}
+
+/// Package and target names declared by the workspace's manifests, plus the
+/// targets cargo discovers from file names (tests/, src/bin/, examples/, benches/).
+pub fn workspace_names(state: &WorkspaceState) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for (p, _) in state.files() {
+        let parts: Vec<&str> = p.split('/').collect();
+        let file = parts.last().copied().unwrap_or("");
+        if file == "Cargo.toml" {
+            let Ok(b) = state.read(&p) else { continue };
+            let Ok(v) = toml::from_str::<toml::Value>(&String::from_utf8_lossy(&b)) else { continue };
+            for key in ["package", "lib"] {
+                if let Some(n) = v.get(key).and_then(|t| t.get("name")).and_then(|n| n.as_str()) {
+                    out.insert(n.to_string());
+                }
+            }
+            for key in ["bin", "test", "bench", "example"] {
+                for t in v.get(key).and_then(|a| a.as_array()).into_iter().flatten() {
+                    if let Some(n) = t.get("name").and_then(|n| n.as_str()) {
+                        out.insert(n.to_string());
+                    }
+                }
+            }
+            continue;
+        }
+        let n = parts.len();
+        let stem = |f: &str| f.strip_suffix(".rs").map(str::to_string);
+        // <dir>/x.rs and <dir>/x/main.rs for each auto-discovered target dir.
+        for (i, d) in parts.iter().enumerate() {
+            let target_dir = matches!(*d, "tests" | "examples" | "benches") || (*d == "bin" && i > 0 && parts[i - 1] == "src");
+            if !target_dir {
+                continue;
+            }
+            if i + 2 == n {
+                if let Some(s) = stem(parts[n - 1]) {
+                    out.insert(s);
+                }
+            } else if i + 3 == n && parts[n - 1] == "main.rs" {
+                out.insert(parts[i + 1].to_string());
+            }
+        }
+    }
+    out
+}
+
 /// Parse a makefile-style dep-info file into paths relative to `root`.
 pub fn parse_dep_info(text: &str, root: &Path) -> BTreeSet<String> {
     let root_s = norm(&root.to_string_lossy());

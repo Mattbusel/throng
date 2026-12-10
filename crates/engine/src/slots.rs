@@ -11,11 +11,22 @@
 //! fresh), workspace-local artifacts are left out so each slot builds its own.
 //! Because each slot has its own target dir, cargo's target-dir lock never
 //! serialises two agents.
+//!
+//! Sharing is opt-in: only artifacts that name a known external package are
+//! linked. A hard-linked workspace artifact is one file in two slots, so a
+//! build in one slot rewrites the test binary another slot is about to run
+//! and that slot reports another agent's code as its own.
 
-use crate::tree::{rel_string, walk_files, Hash, HashMemo, WorkspaceState};
-use anyhow::{Context, Result};
+use crate::tree::{hash_bytes, hex, rel_string, walk_files, Hash, HashMemo, WorkspaceState};
+use anyhow::{bail, Context, Result};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+
+/// Marks a slot target dir this engine version created. Older engines
+/// hard-linked workspace artifacts between slots (cargo's build-dir layout
+/// keys them by bare package name, which the old filter missed), so a target
+/// dir without the mark may share files with other slots: it is discarded.
+pub const SLOT_MARK: &str = ".throng-slot-v2";
 
 pub struct Slot {
     pub id: usize,
@@ -34,7 +45,11 @@ impl Slot {
         let src = root.join("src");
         let target = root.join("target");
         std::fs::create_dir_all(&src).with_context(|| format!("create {}", src.display()))?;
+        if target.exists() && !target.join(SLOT_MARK).exists() {
+            std::fs::remove_dir_all(&target).with_context(|| format!("discard {} (made by an older engine)", target.display()))?;
+        }
         std::fs::create_dir_all(&target)?;
+        std::fs::write(target.join(SLOT_MARK), b"").with_context(|| format!("mark {}", target.display()))?;
         let mut s = Slot { id, root, src, target, synced: HashMap::new(), last_agent: None, last_state: None, builds: 0 };
         s.refresh(&HashMemo::default());
         s.sync(state)?;
@@ -63,6 +78,13 @@ impl Slot {
                 continue;
             }
             let data = state.read(rel).with_context(|| format!("read {rel}"))?;
+            // A base tree reads its files from disk. If the snapshot changed
+            // since the state was taken, building it would test other content
+            // under this state's name: refuse instead.
+            let got = hash_bytes(&data);
+            if got != *hash {
+                bail!("{rel} changed on disk since this workspace state was taken (expected {}, found {}); not building stale content", &hex(hash)[..12], &hex(&got)[..12]);
+            }
             let dst = self.src.join(rel);
             if let Some(parent) = dst.parent() {
                 std::fs::create_dir_all(parent)?;
@@ -101,9 +123,30 @@ impl Slot {
     }
 }
 
-/// Clone a warm target dir: hard-link every non-local artifact, skip local
-/// ones and incremental state. Returns (files linked, files copied).
-pub fn clone_warm_target(template: &Path, dest: &Path, local_names: &BTreeSet<String>) -> Result<(u64, u64)> {
+/// Which build artifacts a new slot may take from the warm template.
+#[derive(Clone, Debug, Default)]
+pub struct ShareRule {
+    /// Package, crate and target names of the workspace's own code: never shared.
+    pub local: BTreeSet<String>,
+    /// Names of external (registry, git) packages and their crates: the only
+    /// artifacts that are shared.
+    pub external: BTreeSet<String>,
+}
+
+impl ShareRule {
+    /// May the template entry `name` (a file or dir under deps/, build/ or
+    /// .fingerprint/) be hard-linked into another slot? Only when it names an
+    /// external package and no workspace one. Unknown entries are not shared:
+    /// the cost of a miss is a rebuild, never a wrong result.
+    pub fn shareable(&self, name: &str) -> bool {
+        names_artifact(name, &self.external) && !names_artifact(name, &self.local)
+    }
+}
+
+/// Clone a warm target dir: hard-link the artifacts `rule` allows, skip
+/// everything else (workspace artifacts, incremental state, unknown entries).
+/// Returns (files linked, files copied).
+pub fn clone_warm_target(template: &Path, dest: &Path, rule: &ShareRule) -> Result<(u64, u64)> {
     let mut linked = 0;
     let mut copied = 0;
     let Ok(profiles) = std::fs::read_dir(template) else { return Ok((0, 0)) };
@@ -119,7 +162,7 @@ pub fn clone_warm_target(template: &Path, dest: &Path, local_names: &BTreeSet<St
             std::fs::create_dir_all(&ddir)?;
             for e in entries.flatten() {
                 let name = e.file_name().to_string_lossy().to_string();
-                if is_local_artifact(&name, local_names) {
+                if !rule.shareable(&name) {
                     continue;
                 }
                 let (l, c) = link_tree(&e.path(), &ddir.join(&name))?;
@@ -131,14 +174,15 @@ pub fn clone_warm_target(template: &Path, dest: &Path, local_names: &BTreeSet<St
     Ok((linked, copied))
 }
 
-fn is_local_artifact(name: &str, local: &BTreeSet<String>) -> bool {
-    let bare = name.strip_prefix("lib").unwrap_or(name);
-    local.iter().any(|l| {
-        (name.starts_with(l.as_str()) || bare.starts_with(l.as_str()))
-            && matches!(
-                name.as_bytes().get(if name.starts_with(l.as_str()) { l.len() } else { l.len() + 3 }),
-                Some(b'-') | Some(b'.')
-            )
+/// Does a target-dir entry belong to one of `names`? Cargo spells artifacts
+/// `name-HASH.ext`, `libname-HASH.rlib` and `name-HASH/` (deps/, .fingerprint/,
+/// old build/ layout) or `name/` (the build-dir layout of newer cargo, seen on 1.100:
+/// `build/<package>/<hash>/out/...`).
+fn names_artifact(name: &str, names: &BTreeSet<String>) -> bool {
+    let bare = name.strip_prefix("lib");
+    names.iter().any(|l| {
+        let l = l.as_str();
+        [Some(name), bare].into_iter().flatten().any(|n| n == l || (n.starts_with(l) && matches!(n.as_bytes().get(l.len()), Some(b'-') | Some(b'.'))))
     })
 }
 
@@ -174,12 +218,21 @@ mod tests {
 
     #[test]
     fn local_artifact_names() {
-        let local: BTreeSet<String> = ["every_other_token".to_string(), "collab_tests".to_string()].into();
-        assert!(is_local_artifact("every_other_token-abc.d", &local));
-        assert!(is_local_artifact("libevery_other_token-abc.rlib", &local));
-        assert!(is_local_artifact("collab_tests-1.exe", &local));
-        assert!(!is_local_artifact("tokio-1.rlib", &local));
-        assert!(!is_local_artifact("every_other_tokenizer-1.rlib", &local));
+        let local: BTreeSet<String> = ["every_other_token".to_string(), "collab_tests".to_string(), "tiny".to_string()].into();
+        assert!(names_artifact("every_other_token-abc.d", &local));
+        assert!(names_artifact("libevery_other_token-abc.rlib", &local));
+        assert!(names_artifact("collab_tests-1.exe", &local));
+        assert!(!names_artifact("tokio-1.rlib", &local));
+        assert!(!names_artifact("every_other_tokenizer-1.rlib", &local));
+        // cargo's build-dir layout: build/<package>/<hash>/...
+        assert!(names_artifact("tiny", &local));
+        assert!(!names_artifact("tinyvec", &local));
+        let rule = ShareRule { local, external: ["tokio".to_string(), "tinyvec".to_string()].into() };
+        assert!(rule.shareable("tokio"));
+        assert!(rule.shareable("libtokio-1.rlib"));
+        assert!(rule.shareable("tinyvec"));
+        assert!(!rule.shareable("tiny"));
+        assert!(!rule.shareable("unknown-1.rlib"), "unknown entries are never shared");
     }
 
     #[test]
