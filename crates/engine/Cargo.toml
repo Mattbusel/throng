@@ -23,6 +23,7 @@ globset.workspace = true
 parking_lot.workspace = true
 tracing.workspace = true
 toml = "0.8"
+similar.workspace = true
 file-id = "0.2"
 
 [target.'cfg(windows)'.dependencies]

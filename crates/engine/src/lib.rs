@@ -13,6 +13,7 @@ pub mod detect;
 #[cfg(windows)]
 pub mod hidden;
 pub mod lanes;
+pub mod mutate;
 pub mod proc;
 pub mod rust;
 pub mod slots;
@@ -534,6 +535,8 @@ impl Engine {
             profiles.push(p("clippy", &["clippy", "--all-targets", "--message-format=short", "--", "-D", "warnings"]));
             profiles.push(p("fmt", &["fmt", "--all", "--", "--check"]));
             profiles.push(p("build", &["build", "--message-format=short"]));
+            // Handled by the mutation module, not run as a command.
+            profiles.push(p("mutation", &["test"]));
         }
         profiles.extend(generic_profiles(&base.root, kind == ProjectKind::Rust));
         // Several throng processes (desktop app, terminal, MCP) can share one
@@ -622,6 +625,16 @@ impl Engine {
 
     /// Run (or fetch from cache) a check for an agent's workspace state.
     pub async fn check(&self, project: &Arc<Project>, state: &WorkspaceState, profile: &str, agent: &str, priority: Priority, fresh: bool) -> Result<CheckResult> {
+        if profile == "mutation" && (project.kind == ProjectKind::Rust || project.profile("mutation").is_none()) {
+            if project.kind != ProjectKind::Rust {
+                return Ok(mutate::skipped_result(state, agent));
+            }
+            return mutate::profile_check(self, project, state, agent).await;
+        }
+        self.check_inner(project, state, profile, agent, priority, fresh).await
+    }
+
+    async fn check_inner(&self, project: &Arc<Project>, state: &WorkspaceState, profile: &str, agent: &str, priority: Priority, fresh: bool) -> Result<CheckResult> {
         let t0 = Instant::now();
         self.inner.counters.requests.fetch_add(1, Ordering::Relaxed);
         self.ensure_ready(project).await?;

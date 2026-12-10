@@ -1200,9 +1200,24 @@ impl Session {
                     match self.inner.engine.check(&project, &ws, project.default_profile(), "session", Priority::Blocking, false).await {
                         Ok(r) => {
                             let mut b = CheckBrief::from(&r, "session");
-                            let (good, note, detail) = self.judge(&r).await;
+                            let (mut good, note, mut detail) = self.judge(&r).await;
                             if good {
                                 b.ok = true;
+                            }
+                            // Optional mutation gate: the tests must catch bugs in the changed lines.
+                            let mut mutation_fail = false;
+                            if let (true, true, Some(gate)) = (good, r.ok, self.inner.cfg.mutation_gate()) {
+                                if let Ok(mr) = throng_engine::mutate::run(&self.inner.engine, &project, &ws, throng_engine::mutate::DEFAULT_MAX_MUTANTS, "session").await {
+                                    if mr.killed + mr.survived > 0 {
+                                        b.summary = format!("{} - {}", b.summary, mr.headline());
+                                        if !mr.passes(gate) {
+                                            good = false;
+                                            b.ok = false;
+                                            mutation_fail = true;
+                                            detail = format!("{} is below mutation_gate {gate}; the tests do not catch these changes:\n{}", mr.headline(), mr.survivors_text(3));
+                                        }
+                                    }
+                                }
                             }
                             if let Some(n) = &note {
                                 b.summary = format!("{} - {n}", b.summary);
@@ -1221,10 +1236,14 @@ impl Session {
                                 for u in b.units.iter().filter(|u| !u.ok).take(3) {
                                     fb.push_str(&format!("--- {} (exit {}) failing: {}\n{}\n", u.unit, u.exit_code, u.failing.join(", "), compact::head_tail(&u.output_tail, 3000)));
                                 }
-                                if !detail.is_empty() {
-                                    fb.push_str(&format!("Compared with the untouched repo: {detail}.\n"));
+                                if mutation_fail {
+                                    fb = format!("[throng] The tests pass but do not catch mutations of your changed lines: {detail}\nAdd or strengthen tests so these mutants fail, then run check.");
+                                } else {
+                                    if !detail.is_empty() {
+                                        fb.push_str(&format!("Compared with the untouched repo: {detail}.\n"));
+                                    }
+                                    fb.push_str("Fix the code (not the tests, unless a test is wrong) and run check. If you cannot make it pass, say so plainly.");
                                 }
-                                fb.push_str("Fix the code (not the tests, unless a test is wrong) and run check. If you cannot make it pass, say so plainly.");
                                 self.push_msg(Message::user(fb));
                                 continue;
                             }

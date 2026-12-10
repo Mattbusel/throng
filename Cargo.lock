@@ -4411,6 +4411,7 @@ dependencies = [
  "rayon",
  "serde",
  "serde_json",
+ "similar",
  "tempfile",
  "tokio",
  "toml 0.8.2",
