@@ -286,12 +286,14 @@ impl FaultHook for FaultPlan {
 
 fn corrupt(r: &mut UnitResult, mode: &str) {
     match mode {
-        "flip_ok" => {
-            r.ok = !r.ok;
-            r.exit_code = if r.ok { 0 } else { 101 };
-            if r.ok {
-                r.failing.clear();
-            }
+        "mark_pass" => {
+            r.ok = true;
+            r.exit_code = 0;
+            r.failing.clear();
+        }
+        "mark_fail" => {
+            r.ok = false;
+            r.exit_code = 101;
         }
         "truncate" => {
             let keep = r.output.len() / 3;

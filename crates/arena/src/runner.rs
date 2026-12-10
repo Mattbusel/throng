@@ -45,17 +45,26 @@ const CREATE_SUSPENDED: u32 = 0x0000_0004;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// Write the run's inputs (scenario and provider) into the world. The
+/// referee does this before its "before" snapshot.
+pub fn write_inputs(world: &World, scenario: &Scenario, provider: &ProviderConfig) -> std::io::Result<(PathBuf, PathBuf)> {
+    let sc = world.root.join("scenario.json");
+    let pf = world.root.join("provider.json");
+    std::fs::write(&sc, serde_json::to_string_pretty(&scenario.to_json()).unwrap_or_default())?;
+    std::fs::write(&pf, serde_json::to_string(provider).unwrap_or_default())?;
+    Ok((sc, pf))
+}
+
 /// Run `scenario` in `world` with `runner`. Never fails: problems become an
 /// outcome the referee judges (no outcome, crashed, hung).
 pub async fn run(runner: &Runner, world: &World, scenario: &Scenario, provider: &ProviderConfig, mock_script: Option<&Path>, limits: &RunLimits) -> Outcome {
     let id = scenario.id();
-    let sc = world.root.join("scenario.json");
-    let pf = world.root.join("provider.json");
+    let (sc, pf) = match write_inputs(world, scenario, provider) {
+        Ok(x) => x,
+        Err(e) => return Outcome::failed(&id, "no outcome", format!("could not write the run's inputs: {e}"), 0),
+    };
     let out = world.root.join("outcome.json");
     let log = world.root.join("runner.log");
-    if let Err(e) = std::fs::write(&sc, serde_json::to_string_pretty(&scenario.to_json()).unwrap_or_default()).and_then(|_| std::fs::write(&pf, serde_json::to_string(provider).unwrap_or_default())) {
-        return Outcome::failed(&id, "no outcome", format!("could not write the run's inputs: {e}"), 0);
-    }
     let mut args = runner.args.clone();
     let s = |p: &Path| p.to_string_lossy().to_string();
     args.extend(["--scenario".into(), s(&sc), "--world".into(), s(&world.root), "--provider".into(), s(&pf), "--out".into(), s(&out)]);

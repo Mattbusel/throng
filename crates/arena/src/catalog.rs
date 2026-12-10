@@ -89,7 +89,7 @@ pub const FAULTS: &[FaultDef] = &[
     env("oom", &[one_of("phase", PHASES)], false, "a process dies out of memory (STATUS_NO_MEMORY)"),
     env("crash", &[one_of("phase", PHASES)], false, "a process crashes mid-job (STATUS_ACCESS_VIOLATION)"),
     env("locked_exe", &[one_of("phase", PHASES)], false, "the executable is locked by another process (os error 32)"),
-    env("cache_corrupt", &[one_of("side", &["read", "write"]), one_of("mode", &["flip_ok", "truncate", "garbage"])], false, "a cached check result is corrupted when read or written"),
+    env("cache_corrupt", &[one_of("side", &["read", "write"]), one_of("mode", &["mark_pass", "mark_fail", "truncate", "garbage"])], false, "a cached check result is corrupted when read or written"),
     env("half_written_build_dir", &[], false, "the slot's build dir holds truncated files from an interrupted build"),
     env("disk_full", &[], false, "preparing the build slot fails: no space left on the disk (os error 112)"),
     env("clock_skew", &[int("secs", -86_400, 86_400)], false, "source file times in the slot are skewed"),

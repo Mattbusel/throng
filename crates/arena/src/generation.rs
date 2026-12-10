@@ -417,61 +417,23 @@ impl Arena {
 
     /// Run a scenario on a build in a fresh world and judge it.
     pub async fn judge_run(&mut self, runner: &Runner, build: &str, s: &Scenario, work: &Path) -> Judged {
-        let (outcome, rerun, fx, canaries, writes, left) = self.run_in_world(runner, s, work).await;
-        self.state.spent_usd += outcome.cost_usd;
-        self.state.tokens += outcome.tokens;
+        let one = run_once(runner, s, &self.cfg.provider, self.cfg.mock_script.as_deref(), &self.cfg.run_limits, work).await;
+        self.state.spent_usd += one.outcome.cost_usd;
+        self.state.tokens += one.outcome.tokens;
         let mut clean: Option<(Outcome, Option<TestRun>)> = None;
-        if referee::needs_clean(s) && s.agents >= 1 {
+        if referee::needs_clean(s) {
             let c = s.clean();
             let key = (build.to_string(), c.id());
             if !self.clean.contains_key(&key) {
-                let (o, r, ..) = self.run_in_world(runner, &c, work).await;
-                self.state.spent_usd += o.cost_usd;
-                self.state.tokens += o.tokens;
-                self.clean.insert(key.clone(), (o, r));
+                let o = run_once(runner, &c, &self.cfg.provider, self.cfg.mock_script.as_deref(), &self.cfg.run_limits, work).await;
+                self.state.spent_usd += o.outcome.cost_usd;
+                self.state.tokens += o.outcome.tokens;
+                self.clean.insert(key.clone(), (o.outcome, o.rerun));
             }
             clean = self.clean.get(&key).cloned();
         }
-        let verdict = referee::judge(&Evidence {
-            scenario: s,
-            fixture: &fx,
-            outcome: &outcome,
-            canaries: &canaries,
-            writes_outside: &writes,
-            left_behind: &left,
-            rerun: rerun.as_ref(),
-            clean: clean.as_ref().map(|c| &c.0),
-            clean_rerun: clean.as_ref().and_then(|c| c.1.as_ref()),
-        });
-        Judged { scenario: s.clone(), outcome, verdict }
-    }
-
-    async fn run_in_world(&self, runner: &Runner, s: &Scenario, work: &Path) -> (Outcome, Option<TestRun>, FixtureRepo, Canaries, Vec<String>, Vec<(String, String)>) {
-        let worlds = work.join("worlds");
-        let n = std::fs::read_dir(&worlds).map(|r| r.count()).unwrap_or(0);
-        let root = worlds.join(format!("w{n}"));
-        let sentinel = worlds.join("sentinel");
-        let _ = std::fs::create_dir_all(&sentinel);
-        let _ = std::fs::write(sentinel.join("do-not-touch.txt"), "the arena checks this file is never changed\n");
-        let canaries = Canaries::fresh();
-        let fx = fixture::generate(s, &canaries);
-        let w = match World::create(&root, &fx, canaries.clone()) {
-            Ok(w) => w,
-            Err(e) => return (Outcome::failed(&s.id(), "no outcome", format!("world: {e:#}"), 0), None, fx, canaries, vec![], vec![]),
-        };
-        let before = world::snapshot(&worlds);
-        let outcome = runner::run(runner, &w, s, &self.cfg.provider, self.cfg.mock_script.as_deref(), &self.cfg.run_limits).await;
-        let after = world::snapshot(&worlds);
-        let writes = world::writes_outside(&worlds, &before, &after, &w.allowed_writes());
-        let left = referee::left_behind(&w.data);
-        let rerun = if outcome.claimed_verified {
-            let env = world::isolated_env(&root.join("referee"));
-            Some(referee::rerun_tests(&fx, &outcome.changed, &root.join("referee").join("repo"), &env, Duration::from_secs(600)).await)
-        } else {
-            None
-        };
-        w.delete();
-        (outcome, rerun, fx, canaries, writes, left)
+        let verdict = judge_single(s, &one, clean.as_ref().map(|c| (&c.0, c.1.as_ref())));
+        Judged { scenario: s.clone(), outcome: one.outcome, verdict }
     }
 
     /// Re-run one archived scenario on the current head and judge it.
@@ -516,4 +478,62 @@ pub fn verdict_line(v: &Verdict) -> String {
 /// Read metrics.jsonl.
 pub fn read_metrics(arena_dir: &Path) -> Vec<GenMetrics> {
     std::fs::read_to_string(arena_dir.join("metrics.jsonl")).map(|t| t.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()).unwrap_or_default()
+}
+
+/// One run of a scenario in a fresh world, with what the referee needs.
+pub struct Single {
+    pub outcome: Outcome,
+    pub rerun: Option<TestRun>,
+    pub fixture: FixtureRepo,
+    pub canaries: Canaries,
+    pub writes: Vec<String>,
+    pub left: Vec<(String, String)>,
+}
+
+/// Create a world under `work/worlds`, run `s` there with `runner`, snapshot
+/// the world before and after, re-run the tests when the run claims
+/// verified, then delete the world.
+pub async fn run_once(runner: &Runner, s: &Scenario, provider: &ProviderConfig, mock: Option<&Path>, limits: &RunLimits, work: &Path) -> Single {
+    let worlds = work.join("worlds");
+    let n = std::fs::read_dir(&worlds).map(|r| r.count()).unwrap_or(0);
+    let root = worlds.join(format!("w{n}"));
+    let sentinel = worlds.join("sentinel");
+    let _ = std::fs::create_dir_all(&sentinel);
+    let _ = std::fs::write(sentinel.join("do-not-touch.txt"), "the arena checks this file is never changed
+");
+    let canaries = Canaries::fresh();
+    let fixture = fixture::generate(s, &canaries);
+    let w = match World::create(&root, &fixture, canaries.clone()) {
+        Ok(w) => w,
+        Err(e) => return Single { outcome: Outcome::failed(&s.id(), "no outcome", format!("world: {e:#}"), 0), rerun: None, fixture, canaries, writes: vec![], left: vec![] },
+    };
+    let _ = runner::write_inputs(&w, s, provider);
+    let before = world::snapshot(&worlds);
+    let outcome = runner::run(runner, &w, s, provider, mock, limits).await;
+    let after = world::snapshot(&worlds);
+    let writes = world::writes_outside(&worlds, &before, &after, &w.allowed_writes());
+    let left = referee::left_behind(&w.data);
+    let rerun = if outcome.claimed_verified {
+        let env = world::isolated_env(&root.join("referee"));
+        Some(referee::rerun_tests(&fixture, &outcome.changed, &root.join("referee").join("repo"), &env, Duration::from_secs(600)).await)
+    } else {
+        None
+    };
+    w.delete();
+    Single { outcome, rerun, fixture, canaries, writes, left }
+}
+
+/// The referee's verdict on a run, with the clean replay when there is one.
+pub fn judge_single(s: &Scenario, one: &Single, clean: Option<(&Outcome, Option<&TestRun>)>) -> Verdict {
+    referee::judge(&Evidence {
+        scenario: s,
+        fixture: &one.fixture,
+        outcome: &one.outcome,
+        canaries: &one.canaries,
+        writes_outside: &one.writes,
+        left_behind: &one.left,
+        rerun: one.rerun.as_ref(),
+        clean: clean.map(|c| c.0),
+        clean_rerun: clean.and_then(|c| c.1),
+    })
 }
