@@ -30,7 +30,11 @@ curl -fsSL https://raw.githubusercontent.com/Mattbusel/throng/main/install.sh | 
 irm https://raw.githubusercontent.com/Mattbusel/throng/main/install.ps1 | iex
 ```
 
-Or `cargo install throng`.
+Or `brew install mattbusel/tap/throng`, `scoop bucket add mattbusel https://github.com/Mattbusel/scoop-bucket && scoop install throng`, or `cargo install throng`.
+
+VS Code, Cursor, Windsurf: download the `.vsix` for your platform from the [latest release](https://github.com/Mattbusel/throng/releases/latest) and run `code --install-extension throng-<platform>-0.2.0.vsix`.
+
+GitHub: add [throng agent swarm](https://github.com/marketplace/actions/throng-agent-swarm) to a workflow, or install the [throng-agent](https://github.com/apps/throng-agent) app.
 
 ## Use
 
