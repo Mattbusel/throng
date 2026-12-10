@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -38,7 +39,14 @@ def ensure_image(iid: str) -> None:
     if subprocess.run(["docker", "image", "inspect", dst], capture_output=True).returncode == 0:
         return
     t0 = time.time()
-    subprocess.run(["docker", "pull", "-q", src], check=True, capture_output=True)
+    for attempt in range(4):
+        r = subprocess.run(["docker", "pull", "-q", src], capture_output=True, text=True)
+        if r.returncode == 0:
+            break
+        log(f"{iid}: pull failed ({r.stderr.strip()[-200:]}), attempt {attempt + 1}")
+        time.sleep(30)
+    else:
+        raise RuntimeError(f"could not pull {src}")
     subprocess.run(["docker", "tag", src, dst], check=True)
     log(f"{iid}: pulled in {time.time() - t0:.0f}s")
 
@@ -155,6 +163,9 @@ def main() -> int:
             log(line[0] if line else f"{arm} {iid}: (not graded) {r.stdout[-300:]} {r.stderr[-300:]}")
         if not a.keep_images:
             remove_image(iid)
+            # Docker Desktop's VM disk only gives freed blocks back to Windows after a trim.
+            subprocess.run(["docker", "run", "--rm", "--privileged", "--pid=host", "alpine:3", "nsenter", "-t", "1", "-m", "--", "fstrim", "-a"],
+                           capture_output=True, env=dict(os.environ, MSYS_NO_PATHCONV="1"))
         # throng keeps a snapshot and slot copies of every worker's repo copy in THRONG_HOME and never
         # deletes them (about 1 GB per Django task); drop them between tasks.
         th = WORK / "th"
