@@ -127,6 +127,9 @@ pub struct TurnOutcome {
     /// Did the engine check pass on the final state? None when nothing changed.
     pub verified: Option<bool>,
     pub check: Option<CheckBrief>,
+    /// How the verdict was reached: "verified (N pre-existing failures unchanged)",
+    /// or the newly failing tests when not verified.
+    pub verify_note: Option<String>,
     /// Why the turn stopped early: interrupted, budget, max steps, error.
     pub stopped: Option<String>,
     pub steps: usize,
@@ -252,6 +255,9 @@ struct Inner {
     interactive: bool,
     auto_approve: bool,
     seq: std::sync::atomic::AtomicU64,
+    /// Grade of the untouched workspace at session start (None: it did not run).
+    baseline: tokio::sync::OnceCell<Option<crate::agent::Grade>>,
+    baseline_ws: (Arc<Project>, WorkspaceState),
 }
 
 /// A conversation with the lead agent. Cheap to clone; all clones share it.
@@ -400,6 +406,7 @@ impl Session {
             let _ = e2.ensure_ready(&p2).await;
         });
         let mut ws = WorkspaceState::new(project.base.clone());
+        let baseline_ws = (project.clone(), WorkspaceState::new(project.base.clone()));
 
         let default_lead = config::detect_default(&|k| std::env::var(k).ok());
         let mut router = Router::new(&cfg, default_lead);
@@ -480,9 +487,18 @@ impl Session {
             interactive: opts.interactive,
             auto_approve: opts.auto_approve,
             seq: std::sync::atomic::AtomicU64::new(0),
+            baseline: tokio::sync::OnceCell::new(),
+            baseline_ws,
             cfg,
         };
         let s = Session { inner: Arc::new(inner) };
+        if !s.strict_verify() {
+            // Grade the untouched workspace in the background; the engine caches it.
+            let me = s.clone();
+            tokio::spawn(async move {
+                let _ = me.baseline().await;
+            });
+        }
         if !resumed {
             let st = s.inner.st.lock();
             s.inner.store.append(&Entry::Meta { id: id.clone(), repo: store::canonical(&repo), created_ms: now_ms(), model: st.router.lead().label(), mode: st.mode.as_str().into() });
@@ -1083,6 +1099,7 @@ impl Session {
         let mut nudges = 0;
         let mut steps = 0;
         let mut last_check: Option<CheckBrief> = None;
+        let mut verify_note: Option<String> = None;
         loop {
             if cancel.is_cancelled() {
                 out.stopped = Some("interrupted".into());
@@ -1170,22 +1187,36 @@ impl Session {
                     };
                     match self.inner.engine.check(&project, &ws, project.default_profile(), "session", Priority::Blocking, false).await {
                         Ok(r) => {
-                            let b = CheckBrief::from(&r, "session");
+                            let mut b = CheckBrief::from(&r, "session");
+                            let (good, note, detail) = self.judge(&r).await;
+                            if good {
+                                b.ok = true;
+                            }
+                            if let Some(n) = &note {
+                                b.summary = format!("{} - {n}", b.summary);
+                            }
+                            if !detail.is_empty() {
+                                b.summary = format!("{} - not verified, {detail}", b.summary);
+                            }
+                            verify_note = if detail.is_empty() { note } else { Some(detail.clone()) };
                             self.emit(SessionEvent::Check { check: b.clone(), source: "final".into() });
-                            self.inner.stats.lock().note(&lead, r.ok);
+                            self.inner.stats.lock().note(&lead, good);
                             last_check = Some(b.clone());
-                            if !r.ok && fixes_left > 0 && !cancel.is_cancelled() && self.over_budget().is_none() {
+                            if !good && fixes_left > 0 && !cancel.is_cancelled() && self.over_budget().is_none() {
                                 fixes_left -= 1;
                                 self.note_lead_check(false);
                                 let mut fb = format!("[throng] The verification engine ran `{}` on your changes and it FAILED: {}\n", r.profile, status_of(&r));
                                 for u in b.units.iter().filter(|u| !u.ok).take(3) {
                                     fb.push_str(&format!("--- {} (exit {}) failing: {}\n{}\n", u.unit, u.exit_code, u.failing.join(", "), compact::head_tail(&u.output_tail, 3000)));
                                 }
+                                if !detail.is_empty() {
+                                    fb.push_str(&format!("Compared with the untouched repo: {detail}.\n"));
+                                }
                                 fb.push_str("Fix the code (not the tests, unless a test is wrong) and run check. If you cannot make it pass, say so plainly.");
                                 self.push_msg(Message::user(fb));
                                 continue;
                             }
-                            self.note_lead_check(r.ok);
+                            self.note_lead_check(good);
                         }
                         Err(e) => self.notice("warn", format!("final check could not run: {e:#}")),
                     }
@@ -1226,6 +1257,7 @@ impl Session {
         out.changed = crate::swarm::changed_between(&ws0, &ws);
         out.pending = ws.changed();
         out.check = last_check.clone();
+        out.verify_note = verify_note;
         out.verified = if out.pending.is_empty() && out.changed.is_empty() { None } else { last_check.as_ref().map(|c| c.ok).or(Some(false)) };
         // A stopped turn's last check may be stale.
         if let (Some(c), false) = (&last_check, ws.overlay.is_empty()) {
@@ -1243,6 +1275,52 @@ impl Session {
         self.persist_pending();
         out.cost_usd = self.inner.st.lock().ledger.usd() - cost0;
         Ok(out)
+    }
+
+    fn strict_verify(&self) -> bool {
+        self.inner.cfg.session.strict_verify.unwrap_or(false)
+    }
+
+    async fn baseline(&self) -> Option<&crate::agent::Grade> {
+        let inner = &self.inner;
+        inner
+            .baseline
+            .get_or_init(|| async {
+                let (project, ws) = &inner.baseline_ws;
+                match inner.engine.check(project, ws, project.default_profile(), "baseline", Priority::Speculative, false).await {
+                    Ok(r) => Some(crate::agent::Grade::of(&r)),
+                    Err(_) => None,
+                }
+            })
+            .await
+            .as_ref()
+    }
+
+    /// Is this check result good enough to hand back? Judged against the
+    /// baseline unless `strict_verify` is set. Returns (verified, note, newly-failing detail).
+    async fn judge(&self, r: &throng_engine::CheckResult) -> (bool, Option<String>, String) {
+        if r.ok {
+            return (true, None, String::new());
+        }
+        if self.strict_verify() {
+            return (false, None, String::new());
+        }
+        // A unit that failed without running any tests (build error, lint) is a real failure.
+        if r.units.iter().any(|u| !u.ok && u.counts.is_none()) {
+            return (false, None, String::new());
+        }
+        let after = crate::agent::Grade::of(r);
+        let Some(base) = self.baseline().await else { return (false, None, String::new()) };
+        if !base.ran {
+            return (false, None, String::new());
+        }
+        let (ok, detail) = base.held_by(&after);
+        if ok {
+            let n = after.failing.len();
+            (true, Some(format!("verified ({n} pre-existing failure{} unchanged)", if n == 1 { "" } else { "s" })), String::new())
+        } else {
+            (false, None, detail)
+        }
     }
 
     fn note_lead_check(&self, ok: bool) {

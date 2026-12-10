@@ -76,6 +76,24 @@ impl Grade {
         Grade { passed: c.passed as u64, failing, ran }
     }
 
+    /// Does `after` hold the line over this baseline: the suite ran and no
+    /// test that passed here now fails? Pre-existing failures are tolerated.
+    pub fn held_by(&self, after: &Grade) -> (bool, String) {
+        let broke: Vec<&String> = after.failing.iter().filter(|t| !self.failing.contains(*t)).collect();
+        let ok = after.ran && broke.is_empty();
+        let mut d = String::new();
+        if !after.ran {
+            d.push_str("the test suite did not build or run");
+        }
+        if !broke.is_empty() {
+            if !d.is_empty() {
+                d.push_str("; ");
+            }
+            d.push_str(&format!("newly failing: {}", broke.iter().take(8).map(|s| s.as_str()).collect::<Vec<_>>().join(", ")));
+        }
+        (ok, d)
+    }
+
     /// Is `after` progress over `self`: more tests pass, and none that passed now fails?
     pub fn improved_by(&self, after: &Grade) -> (bool, String) {
         let broke: Vec<&String> = after.failing.iter().filter(|t| !self.failing.contains(*t)).collect();

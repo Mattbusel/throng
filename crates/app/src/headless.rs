@@ -106,8 +106,11 @@ pub async fn run(data_dir: Option<PathBuf>, a: PrintArgs) -> anyhow::Result<i32>
             } else {
                 println!("{}", outcome.text.trim());
                 let verdict = match outcome.verified {
-                    Some(true) => "verified".to_string(),
-                    Some(false) => "NOT verified".to_string(),
+                    Some(true) => outcome.verify_note.clone().filter(|n| n.starts_with("verified")).unwrap_or_else(|| "verified".to_string()),
+                    Some(false) => match &outcome.verify_note {
+                        Some(n) => format!("NOT verified ({n})"),
+                        None => "NOT verified".to_string(),
+                    },
                     None => "no changes".to_string(),
                 };
                 let applied = if outcome.applied.is_empty() { String::new() } else { format!(" · applied {}", outcome.applied.join(", ")) };

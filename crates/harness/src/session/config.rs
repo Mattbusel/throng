@@ -26,6 +26,7 @@
 //! safe_commands = ["make test"]
 //! allow_network = false
 //! allow_git_push = false
+//! strict_verify = false                 # true: pre-existing test failures also block "verified"
 //! ```
 //!
 //! API keys are never read from or written to config files: a provider
@@ -152,6 +153,9 @@ pub struct SessionSection {
     pub allow_git_push: Option<bool>,
     /// Automatic fix rounds when the final check fails (default 2).
     pub fix_rounds: Option<usize>,
+    /// Strict verification: any failing test means not verified, even one
+    /// that already failed before the session touched anything.
+    pub strict_verify: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -242,6 +246,7 @@ impl Config {
         merge_opt(&mut s.allow_network, &os.allow_network);
         merge_opt(&mut s.allow_git_push, &os.allow_git_push);
         merge_opt(&mut s.fix_rounds, &os.fix_rounds);
+        merge_opt(&mut s.strict_verify, &os.strict_verify);
         s.safe_commands.extend(os.safe_commands.iter().cloned());
     }
 
