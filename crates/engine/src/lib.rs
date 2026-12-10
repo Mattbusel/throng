@@ -15,6 +15,7 @@ pub mod hidden;
 pub mod lanes;
 pub mod mutate;
 pub mod proc;
+pub mod remote_cache;
 pub mod rust;
 pub mod slots;
 pub mod tree;
@@ -60,6 +61,9 @@ pub struct EngineConfig {
     pub pin_lanes: bool,
     /// Persist results on disk.
     pub persist_cache: bool,
+    /// Shared remote cache level (None = local only). `default_in` reads the
+    /// environment and user config; projects may add `[cache]` in .throng/config.toml.
+    pub remote_cache: Option<remote_cache::RemoteConfig>,
 }
 
 impl EngineConfig {
@@ -74,6 +78,7 @@ impl EngineConfig {
             offline: true,
             pin_lanes: true,
             persist_cache: true,
+            remote_cache: remote_cache::RemoteConfig::resolve(None),
         }
     }
 }
@@ -124,6 +129,8 @@ pub enum Outcome {
     Partial,
     /// Everything ran now.
     Ran,
+    /// Every missing unit came from the shared remote cache; nothing ran.
+    RemoteHit,
 }
 
 /// A verified check result. `units` hold the real exit codes and output.
@@ -185,6 +192,10 @@ pub struct Profile {
 
 #[derive(Default, Debug, Serialize, Clone)]
 pub struct EngineStats {
+    /// Units served by the remote cache.
+    pub remote_hits: u64,
+    /// Checks answered entirely by the remote cache (builds not run).
+    pub builds_saved: u64,
     pub requests: u64,
     pub hits: u64,
     pub coalesced: u64,
@@ -200,6 +211,8 @@ pub struct EngineStats {
 
 #[derive(Default)]
 struct Counters {
+    remote_hits: AtomicU64,
+    builds_saved: AtomicU64,
     requests: AtomicU64,
     hits: AtomicU64,
     coalesced: AtomicU64,
@@ -320,6 +333,9 @@ struct Inner {
     salt: Vec<u8>,
     memo: HashMemo,
     cache: Cache,
+    remote: parking_lot::RwLock<Option<Arc<remote_cache::RemoteCache>>>,
+    /// Remote fixed by the config or environment; projects cannot override it.
+    remote_fixed: bool,
     sched: Mutex<Sched>,
     wake: Notify,
     events: broadcast::Sender<EngineEvent>,
@@ -417,6 +433,15 @@ fn toolchain_salt() -> Vec<u8> {
 }
 
 impl Engine {
+    /// Record a deterministic result: local first, then the shared remote level.
+    async fn store(&self, k: Hash, r: UnitResult) {
+        let r = self.inner.cache.put(k, r);
+        let remote = self.inner.remote.read().clone();
+        if let Some(rc) = remote {
+            rc.put(&k, &r).await;
+        }
+    }
+
     pub fn new(cfg: EngineConfig) -> Engine {
         let topo = Topology::detect();
         let cache_dir = if cfg.persist_cache { Some(cfg.data_dir.join("cache")) } else { None };
@@ -429,6 +454,8 @@ impl Engine {
             salt: toolchain_salt(),
             memo: HashMemo::default(),
             cache: Cache::new(cache_dir),
+            remote: parking_lot::RwLock::new(cfg.remote_cache.as_ref().and_then(remote_cache::RemoteCache::new).map(Arc::new)),
+            remote_fixed: std::env::var(remote_cache::ENV_URL).map(|v| !v.trim().is_empty()).unwrap_or(false),
             sched: Mutex::new(Sched::default()),
             wake: Notify::new(),
             events: tx,
@@ -475,6 +502,8 @@ impl Engine {
     pub fn stats(&self) -> EngineStats {
         let c = &self.inner.counters;
         EngineStats {
+            remote_hits: c.remote_hits.load(Ordering::Relaxed),
+            builds_saved: c.builds_saved.load(Ordering::Relaxed),
             requests: c.requests.load(Ordering::Relaxed),
             hits: c.hits.load(Ordering::Relaxed),
             coalesced: c.coalesced.load(Ordering::Relaxed),
@@ -514,6 +543,14 @@ impl Engine {
     /// Register a source tree the engine will verify. `root` must be a stable
     /// snapshot directory the engine can read from while agents work.
     pub fn open_project(&self, root: &Path, name: &str) -> Result<Arc<Project>> {
+        if !self.inner.remote_fixed {
+            if let Some(c) = remote_cache::RemoteConfig::resolve(Some(root)) {
+                let same = self.inner.remote.read().as_ref().map(|r| r.matches(&c)).unwrap_or(false);
+                if !same {
+                    *self.inner.remote.write() = remote_cache::RemoteCache::new(&c).map(Arc::new);
+                }
+            }
+        }
         let base = BaseTree::index(root, &self.inner.memo)?;
         let id = hex(&tree::hash_bytes(base.root.to_string_lossy().to_lowercase().as_bytes()))[..16].to_string();
         {
@@ -646,20 +683,30 @@ impl Engine {
             let plan = self.plan(project, state, &prof);
             let mut missing = Vec::new();
             let mut cached = 0usize;
+            let mut remote_n = 0usize;
+            let remote = self.inner.remote.read().clone();
             for (u, k) in &plan {
                 if fresh && attempts == 1 {
                     missing.push((u.clone(), *k));
                 } else if self.inner.cache.get(k).is_some() {
                     cached += 1;
+                } else if let Some(r) = match &remote { Some(rc) => rc.get(k).await, None => None } {
+                    self.inner.cache.put(*k, r);
+                    cached += 1;
+                    remote_n += 1;
                 } else {
                     missing.push((u.clone(), *k));
                 }
             }
+            self.inner.counters.remote_hits.fetch_add(remote_n as u64, Ordering::Relaxed);
             if missing.is_empty() {
                 let units: Vec<UnitResult> = plan.iter().filter_map(|(_, k)| self.inner.cache.get(k)).map(|r| (*r).clone()).collect();
                 let saved: u64 = units.iter().map(|u| u.duration_ms).sum();
-                let outcome = if attempts == 1 { Outcome::Hit } else { Outcome::Coalesced };
-                if outcome == Outcome::Hit {
+                let outcome = if attempts == 1 && remote_n > 0 { Outcome::RemoteHit } else if attempts == 1 { Outcome::Hit } else { Outcome::Coalesced };
+                if outcome == Outcome::RemoteHit {
+                    self.inner.counters.builds_saved.fetch_add(1, Ordering::Relaxed);
+                }
+                if matches!(outcome, Outcome::Hit | Outcome::RemoteHit) {
                     self.inner.counters.hits.fetch_add(1, Ordering::Relaxed);
                     self.inner.counters.saved_ms.fetch_add(saved, Ordering::Relaxed);
                     self.inner.counters.units_cached.fetch_add(units.len() as u64, Ordering::Relaxed);
@@ -1284,7 +1331,7 @@ impl Engine {
                     };
                     let ok = res.ok;
                     if code != -2 {
-                        self.inner.cache.put(*k, res);
+                        self.store(*k, res).await;
                     }
                     self.inner.counters.units_run.fetch_add(1, Ordering::Relaxed);
                     (ok, 1)
@@ -1369,13 +1416,13 @@ impl Engine {
                         ran_for: agent.to_string(),
                     };
                     if deterministic && !cap.timed_out {
-                        self.inner.cache.put(*k, r);
+                        self.store(*k, r).await;
                     }
                 }
                 // Doc tests would fail the same way; record them too.
                 if let Some((u, k)) = doc_unit {
                     if deterministic {
-                        self.inner.cache.put(
+                        self.store(
                             *k,
                             UnitResult {
                                 unit: u.id.clone(),
@@ -1390,7 +1437,7 @@ impl Engine {
                                 ran_at_ms: now_ms(),
                                 ran_for: agent.to_string(),
                             },
-                        );
+                        ).await;
                     }
                 }
                 self.inner.counters.units_run.fetch_add(units.len() as u64, Ordering::Relaxed);
@@ -1539,7 +1586,7 @@ impl Engine {
                 ran_for: agent,
             };
             if !timed_out && !spawn_failed {
-                self.inner.cache.put(k, res);
+                self.store(k, res).await;
             }
         }
         self.inner.counters.units_run.fetch_add(n as u64, Ordering::Relaxed);
@@ -1823,6 +1870,19 @@ mod offline_env_tests {
         for k in ["NO_PROXY", "no_proxy"] {
             let v = get(k);
             assert!(v.split(',').any(|h| h == "127.0.0.1") && v.split(',').any(|h| h == "localhost"), "{k}={v}");
+        }
+    }
+}
+
+impl Outcome {
+    /// Human label, e.g. "remote hit".
+    pub fn label(&self) -> &'static str {
+        match self {
+            Outcome::Hit => "hit",
+            Outcome::Coalesced => "coalesced",
+            Outcome::Partial => "partial",
+            Outcome::Ran => "ran",
+            Outcome::RemoteHit => "remote hit",
         }
     }
 }

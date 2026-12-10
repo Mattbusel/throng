@@ -606,6 +606,7 @@ pub fn check_badge(c: &throng_harness::events::CheckBrief) -> String {
     let how = match c.outcome.as_str() {
         "hit" => "cache hit".to_string(),
         "coalesced" => "shared run".to_string(),
+        "remote hit" => "remote cache hit".to_string(),
         "partial" => format!("{} of {} units cached", c.units.iter().filter(|u| u.cached).count(), c.units.len()),
         _ => "ran".to_string(),
     };

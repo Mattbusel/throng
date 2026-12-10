@@ -14,6 +14,7 @@
 //!   throng bench-llm | bench-runtime
 
 mod bench;
+mod cache_serve;
 mod bridge;
 mod ci;
 mod cli;
@@ -67,6 +68,21 @@ struct Cli {
     repo: Option<PathBuf>,
     #[command(subcommand)]
     cmd: Option<Cmd>,
+}
+
+#[derive(Subcommand, Debug)]
+enum CacheCmd {
+    /// Serve a remote result cache (GET/PUT /v1/results/{key}), one file per key.
+    Serve {
+        #[arg(long, default_value_t = 7979)]
+        port: u16,
+        /// Directory holding the results.
+        #[arg(long)]
+        dir: PathBuf,
+        /// Name of the environment variable holding the bearer token.
+        #[arg(long)]
+        token_env: Option<String>,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -127,6 +143,11 @@ enum Cmd {
     },
     /// List the tools throng has forged.
     Forged,
+    /// Shared result cache for a team.
+    Cache {
+        #[command(subcommand)]
+        cmd: CacheCmd,
+    },
     /// Serve the UI and API on 127.0.0.1 (for headless testing or a browser).
     Serve {
         /// Port on 127.0.0.1; 0 picks a free one. The first stdout line is JSON
@@ -263,6 +284,7 @@ fn main() {
                         eprintln!("throng: this build has no desktop app (built without the `desktop` feature). Run `throng serve` and open the URL it prints.");
                         Ok(2)
                     }
+                    Cmd::Cache { cmd: CacheCmd::Serve { port, dir, token_env } } => cache_serve::serve(port, dir, token_env).await,
                     Cmd::Mcp => mcp::serve(cli.data_dir.clone()).await,
                     Cmd::Run(a) => cli::run(a, cli.data_dir.clone()).await,
                     Cmd::Ci(a) => ci::run(a, cli.data_dir.clone()).await,

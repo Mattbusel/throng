@@ -68,7 +68,7 @@ impl CheckBrief {
         CheckBrief {
             profile: r.profile.clone(),
             ok: r.ok,
-            outcome: format!("{:?}", r.outcome).to_lowercase(),
+            outcome: r.outcome.label().to_string(),
             summary: r.summary.clone(),
             wait_ms: r.wait_ms,
             state_id: r.state_id.clone(),
@@ -88,7 +88,7 @@ impl CheckBrief {
                         exit_code: u.exit_code,
                         passed: c.passed,
                         failed: c.failed,
-                        cached: u.ran_for != agent || r.outcome == throng_engine::Outcome::Hit,
+                        cached: u.ran_for != agent || matches!(r.outcome, throng_engine::Outcome::Hit | throng_engine::Outcome::RemoteHit),
                         ran_for: u.ran_for.clone(),
                         ran_at_ms: u.ran_at_ms,
                         failing: u.failing.iter().take(50).cloned().collect(),

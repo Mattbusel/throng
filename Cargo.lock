@@ -4402,6 +4402,7 @@ name = "throng-engine"
 version = "0.3.0"
 dependencies = [
  "anyhow",
+ "axum",
  "blake3",
  "file-id",
  "globset",
@@ -4409,6 +4410,7 @@ dependencies = [
  "libc",
  "parking_lot",
  "rayon",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
  "similar",
