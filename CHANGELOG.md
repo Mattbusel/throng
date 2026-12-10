@@ -14,7 +14,7 @@ Release notes come from this file: the release job publishes the section whose h
 - Keep Unix jobs off the screen: no DISPLAY or Wayland, no session bus, no-op `xdg-open`, `open` and `$BROWSER`.
 - Read CPU topology and free memory on Linux (sysfs, /proc, cgroup limits) and macOS (sysctl, Mach).
 - Build a lean CLI with `cargo install throng --no-default-features`: no Tauri, no webview libraries. `throng serve` still serves the web UI.
-- Ship 7 binaries on every `v*` tag: Linux x86_64 and aarch64 (static musl), Linux desktop x86_64, macOS Intel and Apple Silicon, Windows x64 and ARM64.
+- Ship 6 binaries on every `v*` tag: Linux x86_64 and aarch64 (static musl), Linux desktop x86_64, macOS Apple Silicon, Windows x64 and ARM64. Intel Macs: `cargo install throng`.
 - Install in one line with `install.sh` or `install.ps1`. Both check the sha256.
 - Test every push on Linux, Windows and macOS.
 - Chat first in every UI (desktop app, browser, VS Code): talk to the lead, review verified change sets, apply or discard. The swarm views stay one click away.
