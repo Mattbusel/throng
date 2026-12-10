@@ -1,7 +1,9 @@
 //! throng: desktop app, CLI and local bridge in one executable.
 //!
-//!   throng                       in a terminal: interactive session on the current repo
+//!   throng                       in a terminal: a conversation with the lead agent on the current repo
 //!                                double-clicked: the desktop app
+//!   throng --resume [ID]         continue the latest (or a given) session on this repo
+//!   throng -p "goal" [--json]    one turn, no UI; exit 0 verified, 3 not verified, 1 error
 //!   throng app                   open the desktop app (builds with the `desktop` feature)
 //!   throng mcp                   MCP server on stdio (for Claude Code and other agents)
 //!   throng run --repo . --goal "..." --agents 8 --provider ollama
@@ -17,9 +19,12 @@ mod core;
 mod forge;
 #[cfg(feature = "desktop")]
 mod gui;
+mod headless;
 mod mcp;
 mod repl;
 mod selftest;
+mod session_api;
+mod tui;
 
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
@@ -34,6 +39,30 @@ struct Cli {
     /// %LOCALAPPDATA%\throng, ~/Library/Application Support/throng or ~/.local/share/throng).
     #[arg(long, global = true)]
     data_dir: Option<PathBuf>,
+    /// Run one turn of the lead agent on this goal and print the answer (- reads stdin).
+    #[arg(short = 'p', long = "print", value_name = "GOAL")]
+    print: Option<String>,
+    /// With -p: stream every session event as a JSON line, then a result line.
+    #[arg(long)]
+    json: bool,
+    /// Resume the latest session on this repo, or the session with this id.
+    #[arg(long, num_args = 0..=1, default_missing_value = "", value_name = "ID")]
+    resume: Option<String>,
+    /// Apply mode: ask (you apply edits), verified (edits apply once the check passes) or plan (read-only).
+    #[arg(long)]
+    mode: Option<String>,
+    /// Lead model as provider/model, e.g. anthropic/claude-opus-5 or ollama/qwen3.5:9b.
+    #[arg(long)]
+    model: Option<String>,
+    /// With -p: allow commands that would ask for permission.
+    #[arg(long)]
+    yes: bool,
+    /// Stop when the session has spent this many dollars.
+    #[arg(long)]
+    budget: Option<f64>,
+    /// Repository folder (default: the git root of the current folder).
+    #[arg(long)]
+    repo: Option<PathBuf>,
     #[command(subcommand)]
     cmd: Option<Cmd>,
 }
@@ -163,8 +192,10 @@ fn main() {
     // No subcommand: a terminal gets the interactive session, a double-click
     // from Explorer (no shared console) gets the desktop app.
     // Without the desktop feature a bare `throng` is always the terminal session.
-    let bare = cli.cmd.is_none() && !cli.selftest;
-    let gui = cfg!(feature = "desktop") && (matches!(cli.cmd, Some(Cmd::App(_))) || (bare && !launched_from_terminal()));
+    let bare = cli.cmd.is_none() && !cli.selftest && cli.print.is_none();
+    // Session flags mean the terminal session, even without a shared console.
+    let session_flags = cli.resume.is_some() || cli.repo.is_some() || cli.mode.is_some() || cli.model.is_some() || cli.budget.is_some();
+    let gui = cfg!(feature = "desktop") && (matches!(cli.cmd, Some(Cmd::App(_))) || (bare && !session_flags && !launched_from_terminal()));
     let repl = bare && !gui;
     #[cfg(windows)]
     if gui {
@@ -197,8 +228,21 @@ fn main() {
                 if cli.selftest {
                     return selftest::run(cli.data_dir.clone()).await;
                 }
+                let mode = match cli.mode.as_deref() {
+                    Some(m) => Some(throng_harness::session::Mode::parse(m).ok_or_else(|| anyhow::anyhow!("--mode must be ask, verified or plan"))?),
+                    None => None,
+                };
+                let model = cli.model.as_deref().and_then(throng_harness::session::config::ModelSpec::parse);
+                if let Some(p) = cli.print.clone() {
+                    let a = headless::PrintArgs { prompt: p, json: cli.json, mode, model, yes: cli.yes, budget: cli.budget, resume: cli.resume.clone(), repo: cli.repo.clone() };
+                    return headless::run(cli.data_dir.clone(), a).await;
+                }
                 if repl {
-                    return repl::run(cli.data_dir.clone()).await;
+                    if std::env::var_os("THRONG_CLASSIC").is_some() {
+                        return repl::run(cli.data_dir.clone()).await;
+                    }
+                    let a = tui::TuiArgs { resume: cli.resume.clone(), mode, model, budget: cli.budget, repo: cli.repo.clone() };
+                    return tui::run(cli.data_dir.clone(), a).await;
                 }
                 match cli.cmd.expect("subcommand") {
                     Cmd::App(_) => {

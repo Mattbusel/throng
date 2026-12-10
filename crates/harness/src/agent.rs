@@ -333,12 +333,15 @@ pub fn parse_text_calls(text: &str, start_id: usize) -> Vec<ToolCall> {
 /// documented one (seen from qwen3-coder), accepted only for known tool names:
 ///   <tool read_file>{"path": "a"}</tool>      <tool read_file={"path": "a"}></tool>
 ///   <tool read_file path="a" start="3">       <function=read_file><parameter=path>a</parameter></function>
+///   <check profile="test"></check>            <read_file path="a"/>
+///   <read_file>{"path": "a"}</read_file>     <edit_file><path>a</path><old>x</old><new>y</new></edit_file>
 fn parse_loose_calls(text: &str, start_id: usize) -> Vec<ToolCall> {
     static TAG: OnceLock<Regex> = OnceLock::new();
     static ATTR: OnceLock<Regex> = OnceLock::new();
     static FUNC: OnceLock<Regex> = OnceLock::new();
     static PARAM: OnceLock<Regex> = OnceLock::new();
-    let known: Vec<String> = tools::specs().into_iter().map(|t| t.name.to_string()).collect();
+    let mut known: Vec<String> = tools::specs().into_iter().map(|t| t.name.to_string()).collect();
+    known.extend(crate::session::tools::lead_specs(crate::session::Mode::Ask).into_iter().map(|t| t.name));
     let mut out = Vec::new();
     let push = |name: &str, args: Value, out: &mut Vec<ToolCall>| {
         if known.iter().any(|k| k == name) {
@@ -394,6 +397,53 @@ fn parse_loose_calls(text: &str, start_id: usize) -> Vec<ToolCall> {
                 })
                 .collect();
             push(&c[1], Value::Object(args), &mut out);
+        }
+    }
+
+    if out.is_empty() {
+        // The tool name as the tag: attributes, a JSON body or one child tag per argument.
+        static NAMED: OnceLock<Regex> = OnceLock::new();
+        static CHILD: OnceLock<Regex> = OnceLock::new();
+        let named = NAMED.get_or_init(|| Regex::new(r#"<([a-z_]+)((?:\s+[A-Za-z_]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(/?)>"#).unwrap());
+        let child = CHILD.get_or_init(|| Regex::new(r#"(?s)<([a-z_]+)>
+?(.*?)
+?</([a-z_]+)>"#).unwrap());
+        let mut pos = 0;
+        while let Some(c) = named.captures_at(text, pos) {
+            let m = c.get(0).unwrap();
+            pos = m.end();
+            let name = c[1].to_string();
+            if !known.iter().any(|k| *k == name) {
+                continue;
+            }
+            let mut args: serde_json::Map<String, Value> = attr
+                .captures_iter(c.get(2).map(|x| x.as_str()).unwrap_or(""))
+                .map(|a| {
+                    let v = a.get(2).or(a.get(3)).or(a.get(4)).map(|m| m.as_str()).unwrap_or("");
+                    let v = serde_json::from_str::<Value>(v).ok().filter(|x| x.is_number()).unwrap_or_else(|| Value::String(v.to_string()));
+                    (a[1].to_string(), v)
+                })
+                .collect();
+            if &c[3] != "/" {
+                let close = format!("</{name}>");
+                let Some(end) = text[pos..].find(&close) else { continue };
+                let body = &text[pos..pos + end];
+                pos += end + close.len();
+                let json_body = if body.trim_start().starts_with('{') { first_json_object(body).and_then(parse_json_lenient) } else { None };
+                if let Some(Value::Object(o)) = json_body {
+                    args.extend(o);
+                } else {
+                    for p in child.captures_iter(body) {
+                        if p[1] != p[3] {
+                            continue;
+                        }
+                        let v = &p[2];
+                        let v = serde_json::from_str::<Value>(v.trim()).ok().filter(|x| x.is_number() || x.is_boolean() || x.is_array()).unwrap_or_else(|| Value::String(v.to_string()));
+                        args.insert(p[1].to_string(), v);
+                    }
+                }
+            }
+            push(&name, Value::Object(args), &mut out);
         }
     }
     out
@@ -754,6 +804,21 @@ mod tests {
         let q = parse_text_calls("<tool_call>\n<function=edit_file>\n<parameter=path>\nsrc/a.rs\n</parameter>\n<parameter=old>\nfn a() {}\n</parameter>\n</function>\n</tool_call>", 0);
         assert_eq!((q[0].name.as_str(), q[0].args["path"].as_str(), q[0].args["old"].as_str()), ("edit_file", Some("src/a.rs"), Some("fn a() {}")));
         assert!(parse_text_calls("the <tool sandwich> is not a tool", 0).is_empty());
+        // The tool name as the tag (a qwen3.5 worker wrote the first one).
+        let n = parse_text_calls("Now I verify.
+<check profile=\"test\"></check>", 0);
+        assert_eq!((n[0].name.as_str(), n[0].args["profile"].as_str()), ("check", Some("test")));
+        let n = parse_text_calls("<read_file path=\"src/a.rs\" start=\"5\"/>", 0);
+        assert_eq!((n[0].args["path"].as_str(), n[0].args["start"].as_u64()), (Some("src/a.rs"), Some(5)));
+        let n = parse_text_calls("<edit_file>
+<path>src/a.rs</path>
+<old>fn a() {}</old>
+<new>fn a() { b() }</new>
+</edit_file>", 0);
+        assert_eq!((n[0].args["path"].as_str(), n[0].args["new"].as_str()), (Some("src/a.rs"), Some("fn a() { b() }")));
+        let n = parse_text_calls("<todo>{\"items\": [{\"text\": \"x\", \"status\": \"pending\"}]}</todo>", 0);
+        assert_eq!(n[0].name, "todo");
+        assert!(parse_text_calls("use the <b>bold</b> tag and <check> later", 0).is_empty());
         let hopeless = parse_text_calls("<tool name=\"read_file\">not json at all</tool>", 0);
         assert!(hopeless[0].args.get("_malformed").is_some());
         let f = "```json\n{\"tool\": \"finish\", \"args\": {\"summary\": \"ok\"}}\n```";

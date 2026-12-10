@@ -1,0 +1,1719 @@
+//! A session: one conversation with a lead agent on one repository.
+//!
+//! The lead reads, edits and checks code in a session workspace (an overlay
+//! of the repo snapshot, like every swarm agent's), can start swarms whose
+//! verified result merges back into that workspace, keeps a todo list, asks
+//! the user questions and uses git. Its edits reach the user's files by the
+//! apply mode: `ask` (the user applies), `verified` (applied once the engine
+//! check passes) or `plan` (read-only). Sessions persist as JSON lines and
+//! resume. Every front end (terminal, `throng -p`, the bridge for the VS Code
+//! extension and desktop app) drives the same `Session` and renders the same
+//! [`SessionEvent`] stream.
+
+pub mod compact;
+pub mod config;
+pub mod context;
+pub mod cost;
+pub mod mock;
+pub mod permission;
+pub mod routing;
+pub mod store;
+pub mod tools;
+
+use crate::agent::parse_text_calls;
+use crate::events::{AgentState, CheckBrief, SwarmEvent};
+use crate::guard::{Guard, GuardPolicy};
+use crate::llm::sched::{Budget, BudgetState, LlmError, LlmScheduler};
+use crate::llm::{build_provider, ChatRequest, ChatResponse, Message, Role, ToolCall, ToolSpec};
+use crate::swarm::{Pattern, Swarm, SwarmSpec};
+use crate::tools::{unified_diff, ToolCtx};
+use anyhow::{anyhow, Result};
+use config::{Config, ModelSpec};
+use cost::Ledger;
+use parking_lot::Mutex;
+use regex::Regex;
+use routing::{RouteStats, Router};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
+use store::{Entry, Store};
+use throng_engine::proc::tokio_util_cancel::Token;
+use throng_engine::tree::WorkspaceState;
+use throng_engine::{Engine, Priority, Project};
+use tokio::sync::{broadcast, oneshot};
+
+// ---------- public types ----------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Hash)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    Ask,
+    Verified,
+    Plan,
+}
+
+impl Mode {
+    pub fn parse(s: &str) -> Option<Mode> {
+        Some(match s.trim().to_ascii_lowercase().as_str() {
+            "ask" | "default" => Mode::Ask,
+            "verified" | "verify" | "auto" => Mode::Verified,
+            "plan" | "read-only" | "readonly" => Mode::Plan,
+            _ => return None,
+        })
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Mode::Ask => "ask",
+            Mode::Verified => "verified",
+            Mode::Plan => "plan",
+        }
+    }
+    /// Shift+Tab order.
+    pub fn next(self) -> Mode {
+        match self {
+            Mode::Ask => Mode::Verified,
+            Mode::Verified => Mode::Plan,
+            Mode::Plan => Mode::Ask,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Todo {
+    pub text: String,
+    /// pending | in_progress | done
+    pub status: String,
+}
+
+impl Todo {
+    pub fn mark(&self) -> &'static str {
+        match self.status.as_str() {
+            "done" => "x",
+            "in_progress" => "~",
+            _ => " ",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct StatusInfo {
+    pub session: String,
+    pub model: String,
+    pub mode: String,
+    pub context_tokens: u64,
+    pub context_window: u64,
+    pub context_pct: f64,
+    pub cost_usd: f64,
+    pub budget_usd: Option<f64>,
+    pub agents_running: usize,
+    pub cache_hit_pct: f64,
+    pub pending_files: usize,
+    pub turn_running: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct TurnOutcome {
+    /// The lead's last answer.
+    pub text: String,
+    /// Files changed in the session workspace during the turn.
+    pub changed: Vec<String>,
+    /// Files with unapplied edits after the turn.
+    pub pending: Vec<String>,
+    /// Files written to the user's repo at the end of the turn.
+    pub applied: Vec<String>,
+    /// Did the engine check pass on the final state? None when nothing changed.
+    pub verified: Option<bool>,
+    pub check: Option<CheckBrief>,
+    /// Why the turn stopped early: interrupted, budget, max steps, error.
+    pub stopped: Option<String>,
+    pub steps: usize,
+    pub cost_usd: f64,
+}
+
+/// Everything a front end renders. Serialized with a `type` tag.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum SessionEvent {
+    #[serde(rename = "session.started")]
+    Started { session: String, repo: String, model: String, mode: Mode, resumed: bool, messages: usize },
+    #[serde(rename = "session.turn")]
+    Turn { phase: String, text: String, outcome: Option<TurnOutcome> },
+    /// phase: delta (streamed text) or final (the whole message).
+    #[serde(rename = "session.message")]
+    Message { phase: String, role: String, text: String },
+    /// phase: start or end.
+    #[serde(rename = "session.tool")]
+    Tool { phase: String, call_id: String, name: String, label: String, ok: Option<bool>, output: String, ms: u64 },
+    #[serde(rename = "session.diff")]
+    Diff { path: String, diff: String, added: usize, removed: usize, source: String },
+    #[serde(rename = "session.check")]
+    Check { check: CheckBrief, source: String },
+    #[serde(rename = "session.todo")]
+    Todo { items: Vec<Todo> },
+    #[serde(rename = "session.cost")]
+    Cost { usd: f64, budget_usd: Option<f64>, tokens: u64, last_call_usd: f64, model: String },
+    /// The lead wants to do something risky; answer with `Session::answer(id, "y" | "a" | "n")`.
+    #[serde(rename = "session.permission")]
+    Permission { id: String, kind: String, detail: String },
+    /// The lead asks the user; answer with `Session::answer(id, text)`.
+    #[serde(rename = "session.question")]
+    Question { id: String, question: String, options: Vec<String> },
+    #[serde(rename = "session.status")]
+    Status { status: StatusInfo },
+    /// A swarm the lead started: the swarm's own events.
+    #[serde(rename = "session.swarm")]
+    Swarm { swarm: String, event: SwarmEvent },
+    #[serde(rename = "session.applied")]
+    Applied { files: Vec<String> },
+    #[serde(rename = "session.notice")]
+    Notice { level: String, text: String },
+}
+
+pub struct SessionOptions {
+    pub repo: PathBuf,
+    /// The engine's data dir; sessions live in `<data_dir>/sessions`.
+    pub data_dir: PathBuf,
+    pub config: Config,
+    pub mode: Option<Mode>,
+    /// Lead model override.
+    pub model: Option<ModelSpec>,
+    /// Resume this session id; empty string: the latest session on this repo.
+    pub resume: Option<String>,
+    /// A person can answer permission prompts and questions.
+    pub interactive: bool,
+    /// Without a person: allow commands that would ask.
+    pub auto_approve: bool,
+    pub budget_usd: Option<f64>,
+}
+
+impl SessionOptions {
+    pub fn new(repo: PathBuf, data_dir: PathBuf) -> SessionOptions {
+        let config = Config::load(&repo);
+        SessionOptions { repo, data_dir, config, mode: None, model: None, resume: None, interactive: true, auto_approve: false, budget_usd: None }
+    }
+}
+
+// ---------- internals ----------
+
+struct Applied {
+    /// (path, content before, content written)
+    files: Vec<(String, Option<Vec<u8>>, Option<Vec<u8>>)>,
+}
+
+struct TurnMark {
+    msg_index: usize,
+    ws: WorkspaceState,
+}
+
+struct State {
+    messages: Vec<Message>,
+    todos: Vec<Todo>,
+    mode: Mode,
+    router: Router,
+    ledger: Ledger,
+    budget: Option<f64>,
+    project: Arc<Project>,
+    ws: WorkspaceState,
+    undo: Vec<Applied>,
+    turns: Vec<TurnMark>,
+    allow_always: HashSet<String>,
+    native_off: HashSet<String>,
+    /// Models that made well-formed native tool calls in this session.
+    native_ok: HashSet<String>,
+    last_prompt_tokens: u64,
+    turn_running: bool,
+    title: String,
+}
+
+struct Inner {
+    id: String,
+    repo: PathBuf,
+    data_dir: PathBuf,
+    cfg: Config,
+    engine: Engine,
+    sched: Arc<LlmScheduler>,
+    tx: broadcast::Sender<SessionEvent>,
+    st: Mutex<State>,
+    turn_lock: tokio::sync::Mutex<()>,
+    cancel: Mutex<Token>,
+    answers: Mutex<HashMap<String, oneshot::Sender<String>>>,
+    budget_state: Arc<BudgetState>,
+    store: Store,
+    guard: Arc<Guard>,
+    bus: Arc<crate::bus::Bus>,
+    requests: Arc<crate::requests::ToolRequests>,
+    knowledge: Arc<crate::knowledge::Knowledge>,
+    stats: Mutex<RouteStats>,
+    active_swarm: Mutex<Option<Arc<Swarm>>>,
+    last_swarm: Mutex<Option<Arc<Swarm>>>,
+    interactive: bool,
+    auto_approve: bool,
+    seq: std::sync::atomic::AtomicU64,
+}
+
+/// A conversation with the lead agent. Cheap to clone; all clones share it.
+#[derive(Clone)]
+pub struct Session {
+    inner: Arc<Inner>,
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+fn new_id() -> String {
+    let t = now_ms();
+    let r = fastrand::u32(..) & 0xffff;
+    format!("{}-{r:04x}", t / 1000)
+}
+
+fn clip(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        s.to_string()
+    } else {
+        format!("{}…", s.chars().take(n.saturating_sub(1)).collect::<String>())
+    }
+}
+
+fn tool_block_strip_re() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r#"(?s)<tool[\s_>].*?(?:</tool>|</tool_call>|$)"#).unwrap())
+}
+
+/// The visible part of an assistant reply: tool blocks removed.
+pub fn visible_text(text: &str) -> String {
+    tool_block_strip_re().replace_all(text, "").trim().to_string()
+}
+
+/// Hides `<tool ...>...</tool>` blocks from streamed text.
+#[derive(Default)]
+struct DeltaFilter {
+    hide: bool,
+    buf: String,
+}
+
+impl DeltaFilter {
+    fn push(&mut self, s: &str) -> String {
+        self.buf.push_str(s);
+        let mut out = String::new();
+        loop {
+            if self.hide {
+                let end = ["</tool_call>", "</tool>"].iter().filter_map(|t| self.buf.find(t).map(|i| i + t.len())).min();
+                match end {
+                    Some(e) => {
+                        self.buf.drain(..e);
+                        self.hide = false;
+                    }
+                    None => {
+                        if self.buf.len() > 64 {
+                            let keep = self.buf.len() - 12;
+                            let cut = (0..=keep).rev().find(|i| self.buf.is_char_boundary(*i)).unwrap_or(0);
+                            self.buf.drain(..cut);
+                        }
+                        return out;
+                    }
+                }
+            } else {
+                match self.buf.find("<tool") {
+                    Some(i) => {
+                        out.push_str(&self.buf[..i]);
+                        self.buf.drain(..i);
+                        self.hide = true;
+                    }
+                    None => {
+                        // Hold back a possible partial "<tool" at the end.
+                        let hold = (1..5).rev().find(|k| self.buf.len() >= *k && self.buf.is_char_boundary(self.buf.len() - k) && "<tool".starts_with(&self.buf[self.buf.len() - k..])).unwrap_or(0);
+                        let n = self.buf.len() - hold;
+                        out.push_str(&self.buf[..n]);
+                        self.buf.drain(..n);
+                        return out;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A reply that announces work instead of doing it ("Let me read the file:").
+fn looks_unfinished(text: &str) -> bool {
+    let t = visible_text(text);
+    let last = t.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_lowercase();
+    if last.is_empty() {
+        return true;
+    }
+    last.ends_with(':') || ["let me ", "i'll ", "i will ", "now i ", "next, i", "next i ", "i'm going to", "let's "].iter().any(|p| last.starts_with(p) || last.contains(&format!(". {p}")))
+}
+
+fn gutter_re() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"^\s*\d+ \| ?").unwrap())
+}
+
+/// Every non-empty line starts with a read_file gutter ("   12 | ").
+fn has_gutter(s: &str) -> bool {
+    let lines: Vec<&str> = s.lines().filter(|l| !l.trim().is_empty()).collect();
+    !lines.is_empty() && lines.iter().all(|l| gutter_re().is_match(l))
+}
+
+fn strip_gutter(s: &str) -> String {
+    s.lines().map(|l| gutter_re().replace(l, "").to_string()).collect::<Vec<_>>().join("\n")
+}
+
+fn status_of(r: &throng_engine::CheckResult) -> String {
+    let c = r.counts();
+    format!("{} {} ({} passed, {} failed)", r.profile, if r.ok { "PASS" } else { "FAIL" }, c.passed, c.failed)
+}
+
+impl Session {
+    // ----- lifecycle -----
+
+    /// Open a new session on `opts.repo`, or resume one.
+    pub async fn open(opts: SessionOptions, engine: Engine, sched: Arc<LlmScheduler>) -> Result<Session> {
+        let repo = opts.repo.canonicalize().map(|p| throng_engine::tree::strip_verbatim(&p)).map_err(|e| anyhow!("open {}: {e}", opts.repo.display()))?;
+        if !repo.is_dir() {
+            return Err(anyhow!("not a folder: {}", repo.display()));
+        }
+        let cfg = opts.config.clone();
+        // Resume: find the session file and replay it.
+        let (id, replay) = match &opts.resume {
+            Some(want) => {
+                let id = if want.is_empty() {
+                    store::list(&opts.data_dir, Some(&repo)).first().map(|m| m.id.clone()).ok_or_else(|| anyhow!("no earlier session on {}", repo.display()))?
+                } else {
+                    want.clone()
+                };
+                let r = Store::new(&opts.data_dir, &id).replay().map_err(|e| anyhow!("cannot resume session {id}: {e}"))?;
+                (id, Some(r))
+            }
+            None => (new_id(), None),
+        };
+        let name = repo.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "repo".into());
+        let base_dir = crate::repo::snapshot(&repo, &engine.instance_dir())?;
+        let project = engine.open_project(&base_dir, &name)?;
+        // Warm the engine (first build) in the background: the user can type
+        // meanwhile, and the first check waits for it.
+        let (e2, p2) = (engine.clone(), project.clone());
+        tokio::spawn(async move {
+            let _ = e2.ensure_ready(&p2).await;
+        });
+        let mut ws = WorkspaceState::new(project.base.clone());
+
+        let default_lead = config::detect_default(&|k| std::env::var(k).ok());
+        let mut router = Router::new(&cfg, default_lead);
+        let mut mode = opts.mode.or_else(|| cfg.session.mode.as_deref().and_then(Mode::parse)).unwrap_or(Mode::Ask);
+        let mut budget = opts.budget_usd.or(cfg.session.budget_usd);
+        let (mut messages, mut todos, mut ledger, mut title) = (Vec::new(), Vec::new(), Ledger::default(), String::new());
+        let resumed = replay.is_some();
+        if let Some(r) = replay {
+            messages = r.messages;
+            todos = r.todos;
+            ledger = r.ledger;
+            title = r.title;
+            if opts.mode.is_none() {
+                if let Some(m) = r.mode.as_deref().and_then(Mode::parse) {
+                    mode = m;
+                }
+            }
+            if opts.budget_usd.is_none() {
+                if let Some(b) = r.budget {
+                    budget = b;
+                }
+            }
+            for (role, spec) in &r.models {
+                if let Some(m) = ModelSpec::parse(spec) {
+                    router.set(role, m);
+                }
+            }
+            for (p, content) in &r.pending {
+                ws = match content {
+                    Some(c) => ws.with_file(p, c.clone().into_bytes()),
+                    None => ws.with_deleted(p),
+                };
+            }
+        }
+        if let Some(m) = &opts.model {
+            router.set("lead", m.clone());
+        }
+        let policy = GuardPolicy { allow_network: cfg.session.allow_network.unwrap_or(false), ..GuardPolicy::default() };
+        let (tx, _) = broadcast::channel(8192);
+        let store = Store::new(&opts.data_dir, &id);
+        let inner = Inner {
+            id: id.clone(),
+            repo: repo.clone(),
+            data_dir: opts.data_dir.clone(),
+            engine: engine.clone(),
+            sched,
+            tx,
+            st: Mutex::new(State {
+                messages,
+                todos,
+                mode,
+                router,
+                ledger,
+                budget,
+                project,
+                ws,
+                undo: vec![],
+                turns: vec![],
+                allow_always: HashSet::new(),
+                native_off: HashSet::new(),
+                native_ok: HashSet::new(),
+                last_prompt_tokens: 0,
+                turn_running: false,
+                title,
+            }),
+            turn_lock: tokio::sync::Mutex::new(()),
+            cancel: Mutex::new(Token::default()),
+            answers: Mutex::new(HashMap::new()),
+            budget_state: Arc::new(BudgetState::new(Budget::default())),
+            store,
+            guard: Arc::new(Guard::new(policy)),
+            bus: Arc::new(crate::bus::Bus::default()),
+            requests: crate::requests::ToolRequests::open(&opts.data_dir),
+            knowledge: crate::knowledge::Knowledge::open(&opts.data_dir, &repo),
+            stats: Mutex::new(RouteStats::open(&opts.data_dir, &repo)),
+            active_swarm: Mutex::new(None),
+            last_swarm: Mutex::new(None),
+            interactive: opts.interactive,
+            auto_approve: opts.auto_approve,
+            seq: std::sync::atomic::AtomicU64::new(0),
+            cfg,
+        };
+        let s = Session { inner: Arc::new(inner) };
+        if !resumed {
+            let st = s.inner.st.lock();
+            s.inner.store.append(&Entry::Meta { id: id.clone(), repo: store::canonical(&repo), created_ms: now_ms(), model: st.router.lead().label(), mode: st.mode.as_str().into() });
+            s.inner.store.append(&Entry::Mode { mode: st.mode.as_str().into() });
+            if let Some(b) = st.budget {
+                s.inner.store.append(&Entry::Budget { usd: Some(b) });
+            }
+        }
+        let (model, mode, n) = {
+            let st = s.inner.st.lock();
+            (st.router.lead().label(), st.mode, st.messages.len())
+        };
+        s.emit(SessionEvent::Started { session: id, repo: repo.display().to_string(), model, mode, resumed, messages: n });
+        Ok(s)
+    }
+
+    pub fn id(&self) -> &str {
+        &self.inner.id
+    }
+    pub fn repo(&self) -> &Path {
+        &self.inner.repo
+    }
+    /// The data dir this session is stored under.
+    pub fn data_dir(&self) -> &Path {
+        &self.inner.data_dir
+    }
+    pub fn engine(&self) -> &Engine {
+        &self.inner.engine
+    }
+    pub fn config(&self) -> &Config {
+        &self.inner.cfg
+    }
+    pub fn subscribe(&self) -> broadcast::Receiver<SessionEvent> {
+        self.inner.tx.subscribe()
+    }
+    fn emit(&self, e: SessionEvent) {
+        let _ = self.inner.tx.send(e);
+    }
+    fn notice(&self, level: &str, text: impl Into<String>) {
+        self.emit(SessionEvent::Notice { level: level.into(), text: text.into() });
+    }
+
+    // ----- state accessors -----
+
+    pub fn mode(&self) -> Mode {
+        self.inner.st.lock().mode
+    }
+    pub fn set_mode(&self, m: Mode) {
+        self.inner.st.lock().mode = m;
+        self.inner.store.append(&Entry::Mode { mode: m.as_str().into() });
+        self.emit_status();
+    }
+    pub fn model(&self, role: &str) -> ModelSpec {
+        let st = self.inner.st.lock();
+        let stats = self.inner.stats.lock();
+        st.router.role(role, &stats)
+    }
+    pub fn set_model(&self, role: &str, m: ModelSpec) {
+        self.inner.st.lock().router.set(role, m.clone());
+        self.inner.store.append(&Entry::Model { role: role.into(), spec: m.label() });
+        self.emit_status();
+    }
+    pub fn routing(&self) -> String {
+        let st = self.inner.st.lock();
+        let stats = self.inner.stats.lock();
+        st.router.describe(&stats)
+    }
+    pub fn budget(&self) -> Option<f64> {
+        self.inner.st.lock().budget
+    }
+    pub fn set_budget(&self, usd: Option<f64>) {
+        self.inner.st.lock().budget = usd.filter(|b| *b > 0.0);
+        self.inner.store.append(&Entry::Budget { usd });
+        self.emit_status();
+    }
+    pub fn ledger(&self) -> Ledger {
+        self.inner.st.lock().ledger.clone()
+    }
+    pub fn cost_report(&self) -> String {
+        let st = self.inner.st.lock();
+        st.ledger.report(st.budget)
+    }
+    pub fn todos(&self) -> Vec<Todo> {
+        self.inner.st.lock().todos.clone()
+    }
+    pub fn messages(&self) -> Vec<Message> {
+        self.inner.st.lock().messages.clone()
+    }
+    pub fn workspace(&self) -> WorkspaceState {
+        self.inner.st.lock().ws.clone()
+    }
+    pub fn project(&self) -> Arc<Project> {
+        self.inner.st.lock().project.clone()
+    }
+    /// Files with unapplied edits.
+    pub fn pending(&self) -> Vec<String> {
+        self.inner.st.lock().ws.changed()
+    }
+    /// Unified diff of the unapplied edits.
+    pub fn pending_diff(&self) -> String {
+        crate::repo::patch_text(&self.workspace())
+    }
+    /// The user turns so far: (index, first line).
+    pub fn turns(&self) -> Vec<(usize, String)> {
+        let st = self.inner.st.lock();
+        st.messages
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.role == Role::User && !m.content.starts_with("[throng") && !m.content.starts_with("[tool result"))
+            .map(|(i, m)| (i, m.content.lines().next().unwrap_or("").chars().take(100).collect()))
+            .collect()
+    }
+    pub fn is_running(&self) -> bool {
+        self.inner.st.lock().turn_running
+    }
+
+    pub fn status(&self) -> StatusInfo {
+        let st = self.inner.st.lock();
+        let stats = self.inner.stats.lock();
+        let lead = st.router.role("lead", &stats);
+        drop(stats);
+        let p = self.inner.cfg.provider(&lead.provider);
+        let window = cost::context_window(&lead.provider, &lead.model, p.num_ctx.or(if lead.provider == "ollama" { Some(16384) } else { None }));
+        let used = if st.last_prompt_tokens > 0 { st.last_prompt_tokens } else { compact::approx_tokens(&st.messages) + 3000 };
+        let es = self.inner.engine.stats();
+        let served = es.hits + es.coalesced;
+        let agents_running = self.inner.active_swarm.lock().as_ref().map(|s| s.snapshot.lock().agents.iter().filter(|a| !a.state.is_terminal()).count()).unwrap_or(0);
+        StatusInfo {
+            session: self.inner.id.clone(),
+            model: lead.label(),
+            mode: st.mode.as_str().into(),
+            context_tokens: used,
+            context_window: window,
+            context_pct: (used as f64 / window.max(1) as f64 * 100.0).min(100.0),
+            cost_usd: st.ledger.usd(),
+            budget_usd: st.budget,
+            agents_running,
+            cache_hit_pct: if es.requests > 0 { served as f64 / es.requests as f64 * 100.0 } else { 0.0 },
+            pending_files: st.ws.overlay.len(),
+            turn_running: st.turn_running,
+        }
+    }
+
+    fn emit_status(&self) {
+        self.emit(SessionEvent::Status { status: self.status() });
+    }
+
+    // ----- interaction -----
+
+    /// Stop the running turn (Esc). Pending questions are answered "no".
+    pub fn interrupt(&self) {
+        self.inner.cancel.lock().cancel();
+        if let Some(sw) = self.inner.active_swarm.lock().as_ref() {
+            sw.stop();
+        }
+        let pending: Vec<oneshot::Sender<String>> = self.inner.answers.lock().drain().map(|(_, v)| v).collect();
+        for p in pending {
+            let _ = p.send("n".into());
+        }
+    }
+
+    /// Answer a permission prompt or question by id. False if nothing waits on it.
+    pub fn answer(&self, id: &str, text: &str) -> bool {
+        match self.inner.answers.lock().remove(id) {
+            Some(tx) => tx.send(text.to_string()).is_ok(),
+            None => false,
+        }
+    }
+
+    async fn wait_answer(&self, id: String, event: SessionEvent, cancel: &Token) -> Option<String> {
+        let (tx, rx) = oneshot::channel();
+        self.inner.answers.lock().insert(id.clone(), tx);
+        self.emit(event);
+        tokio::select! {
+            r = rx => r.ok(),
+            _ = cancel.cancelled() => {
+                self.inner.answers.lock().remove(&id);
+                None
+            }
+        }
+    }
+
+    fn next_id(&self, prefix: &str) -> String {
+        format!("{prefix}{}", self.inner.seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1)
+    }
+
+    /// Ask the user to allow something risky. Remembers "always" answers.
+    async fn permit(&self, kind: &str, detail: &str, key: &str, cancel: &Token) -> bool {
+        if self.inner.st.lock().allow_always.contains(key) {
+            return true;
+        }
+        if !self.inner.interactive {
+            return self.inner.auto_approve;
+        }
+        let id = self.next_id("p");
+        let ev = SessionEvent::Permission { id: id.clone(), kind: kind.into(), detail: detail.into() };
+        match self.wait_answer(id, ev, cancel).await.as_deref().map(|s| s.trim().to_ascii_lowercase()) {
+            Some(a) if a == "a" || a == "always" => {
+                self.inner.st.lock().allow_always.insert(key.to_string());
+                true
+            }
+            Some(a) => a == "y" || a == "yes" || a == "once",
+            None => false,
+        }
+    }
+
+    // ----- models -----
+
+    fn lane_for(&self, spec: &ModelSpec) -> Result<String> {
+        let pc = self.inner.cfg.provider_config(spec);
+        let lane = format!("session:{}:{}", spec.provider, pc.base_url.clone().unwrap_or_default());
+        if self.inner.sched.lane(&lane).is_none() {
+            let p = build_provider(&pc)?;
+            self.inner.sched.add_lane(&lane, p, pc.concurrency.unwrap_or(4), pc.rpm);
+        }
+        Ok(lane)
+    }
+
+    fn native_for(&self, spec: &ModelSpec) -> bool {
+        if let Some(n) = self.inner.cfg.provider(&spec.provider).native_tools {
+            return n;
+        }
+        !self.inner.st.lock().native_off.contains(&spec.label())
+    }
+
+    fn num_ctx_for(&self, spec: &ModelSpec) -> Option<u32> {
+        let p = self.inner.cfg.provider(&spec.provider);
+        p.num_ctx.or(if spec.provider == "ollama" { Some(16384) } else { None })
+    }
+
+    fn window_for(&self, spec: &ModelSpec) -> u64 {
+        cost::context_window(&spec.provider, &spec.model, self.num_ctx_for(spec))
+    }
+
+    fn record_cost(&self, agent: &str, spec: &ModelSpec, resp: &ChatResponse) -> f64 {
+        let p = self.inner.cfg.provider(&spec.provider);
+        let over = p.price_in.zip(p.price_out);
+        let (usd, total, budget) = {
+            let mut st = self.inner.st.lock();
+            let usd = st.ledger.record(agent, &spec.provider, &spec.model, &resp.usage, over);
+            if agent == "lead" && resp.usage.prompt_tokens() > 0 {
+                st.last_prompt_tokens = resp.usage.prompt_tokens() + resp.usage.output_tokens;
+            }
+            (usd, st.ledger.clone(), st.budget)
+        };
+        self.emit(SessionEvent::Cost { usd: total.usd(), budget_usd: budget, tokens: total.total.tokens(), last_call_usd: usd, model: spec.label() });
+        usd
+    }
+
+    fn over_budget(&self) -> Option<String> {
+        let st = self.inner.st.lock();
+        match st.budget {
+            Some(b) if st.ledger.usd() >= b => Some(format!("budget of ${b:.2} reached (spent ${:.4})", st.ledger.usd())),
+            _ => None,
+        }
+    }
+
+    /// One model call, streamed, cancellable.
+    async fn chat(&self, spec: &ModelSpec, messages: Vec<Message>, tools: Vec<ToolSpec>, native: bool, max_tokens: u32, cancel: &Token, stream: bool) -> std::result::Result<ChatResponse, LlmError> {
+        let lane = self.lane_for(spec).map_err(|e| LlmError::Provider(format!("{e:#}")))?;
+        let req = ChatRequest {
+            model: spec.model.clone(),
+            messages,
+            tools: if native { tools } else { vec![] },
+            native_tools: native,
+            temperature: if spec.provider == "anthropic" { None } else { Some(0.2) },
+            seed: None,
+            max_tokens,
+            num_ctx: self.num_ctx_for(spec),
+        };
+        let filter = Mutex::new(DeltaFilter::default());
+        let me = self.clone();
+        let on_delta = move |s: &str| {
+            if !stream {
+                return;
+            }
+            let vis = if native { s.to_string() } else { filter.lock().push(s) };
+            if !vis.is_empty() {
+                me.emit(SessionEvent::Message { phase: "delta".into(), role: "assistant".into(), text: vis });
+            }
+        };
+        tokio::select! {
+            r = self.inner.sched.chat(&lane, &req, "lead", &self.inner.budget_state, &on_delta) => r,
+            _ = cancel.cancelled() => Err(LlmError::Cancelled),
+        }
+    }
+
+    fn max_tokens_for(&self, spec: &ModelSpec) -> u32 {
+        if spec.is_local() {
+            4096
+        } else {
+            16000
+        }
+    }
+
+    // ----- workspace -----
+
+    /// Re-read the repo from disk; unapplied edits are carried over by a
+    /// three-way merge against what the user changed meanwhile.
+    async fn refresh_base(&self) -> Result<Vec<String>> {
+        let (old_project, old_ws) = {
+            let st = self.inner.st.lock();
+            (st.project.clone(), st.ws.clone())
+        };
+        // Capture what the edits were made against before the snapshot dir changes.
+        let carried: Vec<(String, Option<Vec<u8>>, Option<Vec<u8>>)> = old_ws.changed().into_iter().map(|p| (p.clone(), old_ws.base.files.get(&p).and_then(|_| old_ws.base.read(&p).ok()), old_ws.read(&p).ok())).collect();
+        let name = self.inner.repo.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "repo".into());
+        let base_dir = crate::repo::snapshot(&self.inner.repo, &self.inner.engine.instance_dir())?;
+        let project = self.inner.engine.open_project(&base_dir, &name)?;
+        if project.base.id == old_project.base.id {
+            return Ok(vec![]);
+        }
+        let (e2, p2) = (self.inner.engine.clone(), project.clone());
+        tokio::spawn(async move {
+            let _ = e2.ensure_ready(&p2).await;
+        });
+        let mut ws = WorkspaceState::new(project.base.clone());
+        let mut conflicts = Vec::new();
+        for (p, base, theirs) in carried {
+            let ours = ws.read(&p).ok();
+            if ours == base {
+                ws = match theirs {
+                    Some(t) => ws.with_file(&p, t),
+                    None => ws.with_deleted(&p),
+                };
+            } else if ours == theirs {
+                continue;
+            } else if let (Some(b), Some(o), Some(t)) = (&base, &ours, &theirs) {
+                match diffy::merge(&String::from_utf8_lossy(b), &String::from_utf8_lossy(o), &String::from_utf8_lossy(t)) {
+                    Ok(m) => ws = ws.with_file(&p, m.into_bytes()),
+                    Err(_) => conflicts.push(p),
+                }
+            } else {
+                conflicts.push(p);
+            }
+        }
+        {
+            let mut st = self.inner.st.lock();
+            st.project = project;
+            st.ws = ws;
+        }
+        if !conflicts.is_empty() {
+            self.notice("warn", format!("your edits on disk conflict with unapplied session edits in {}; the session now has your version of those files", conflicts.join(", ")));
+        }
+        Ok(conflicts)
+    }
+
+    fn persist_pending(&self) {
+        let ws = self.workspace();
+        let mut files = BTreeMap::new();
+        for p in ws.changed() {
+            files.insert(p.clone(), ws.read(&p).ok().map(|b| String::from_utf8_lossy(&b).to_string()));
+        }
+        self.inner.store.append(&Entry::Pending { files });
+    }
+
+    /// Write the unapplied edits into the user's files. Refuses if a file
+    /// changed on disk since the session read it.
+    pub async fn apply(&self) -> Result<Vec<String>> {
+        let _g = self.inner.turn_lock.try_lock().map_err(|_| anyhow!("a turn is running; apply when it ends"))?;
+        self.apply_inner().await
+    }
+
+    async fn apply_inner(&self) -> Result<Vec<String>> {
+        let ws = self.workspace();
+        if ws.overlay.is_empty() {
+            return Ok(vec![]);
+        }
+        let before: Vec<(String, Option<Vec<u8>>)> = ws.changed().into_iter().map(|p| (p.clone(), std::fs::read(self.inner.repo.join(&p)).ok())).collect();
+        let files = crate::repo::apply_checked(&self.inner.repo, &ws)?;
+        let record = Applied { files: before.into_iter().map(|(p, b)| (p.clone(), b, ws.read(&p).ok())).collect() };
+        self.inner.st.lock().undo.push(record);
+        self.refresh_base().await?;
+        self.persist_pending();
+        self.emit(SessionEvent::Applied { files: files.clone() });
+        self.emit_status();
+        Ok(files)
+    }
+
+    /// Undo the last apply, if the files are still as it left them.
+    pub async fn undo(&self) -> Result<Vec<String>> {
+        let _g = self.inner.turn_lock.try_lock().map_err(|_| anyhow!("a turn is running"))?;
+        let rec = self.inner.st.lock().undo.pop().ok_or_else(|| anyhow!("nothing to undo"))?;
+        let changed: Vec<&String> = rec.files.iter().filter(|(p, _, after)| std::fs::read(self.inner.repo.join(p)).ok() != *after).map(|(p, _, _)| p).collect();
+        if !changed.is_empty() {
+            let names = changed.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ");
+            self.inner.st.lock().undo.push(rec);
+            return Err(anyhow!("not undone: these files changed after the apply: {names}"));
+        }
+        let mut out = Vec::new();
+        for (p, before, _) in &rec.files {
+            let path = self.inner.repo.join(p);
+            match before {
+                Some(b) => std::fs::write(&path, b)?,
+                None => {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+            out.push(p.clone());
+        }
+        self.refresh_base().await?;
+        self.emit_status();
+        Ok(out)
+    }
+
+    /// Drop the unapplied edits.
+    pub fn discard(&self) -> Vec<String> {
+        let mut st = self.inner.st.lock();
+        let files = st.ws.changed();
+        st.ws = WorkspaceState::new(st.project.base.clone());
+        drop(st);
+        self.persist_pending();
+        files
+    }
+
+    /// Run a check on the session workspace through the engine.
+    pub async fn verify(&self, profile: Option<&str>) -> Result<CheckBrief> {
+        let (project, ws) = {
+            let st = self.inner.st.lock();
+            (st.project.clone(), st.ws.clone())
+        };
+        let prof = profile.filter(|p| !p.is_empty()).unwrap_or(project.default_profile()).to_string();
+        let r = self.inner.engine.check(&project, &ws, &prof, "session", Priority::Blocking, false).await?;
+        let b = CheckBrief::from(&r, "session");
+        self.emit(SessionEvent::Check { check: b.clone(), source: "user".into() });
+        Ok(b)
+    }
+
+    // ----- conversation management -----
+
+    /// Start over: empty conversation and todos; the workspace stays.
+    pub fn clear(&self) {
+        let mut st = self.inner.st.lock();
+        st.messages.clear();
+        st.todos.clear();
+        st.turns.clear();
+        st.last_prompt_tokens = 0;
+        drop(st);
+        self.inner.store.append(&Entry::Clear);
+        self.emit(SessionEvent::Todo { items: vec![] });
+        self.emit_status();
+    }
+
+    /// Go back to before user turn `msg_index` (from `turns()`): the
+    /// conversation is cut there and unapplied edits return to that point.
+    /// Edits already applied stay (use undo).
+    pub fn rewind(&self, msg_index: usize) -> Result<String> {
+        let mut st = self.inner.st.lock();
+        if msg_index >= st.messages.len() {
+            return Err(anyhow!("no such turn"));
+        }
+        let text = st.messages[msg_index].content.clone();
+        st.messages.truncate(msg_index);
+        if let Some(pos) = st.turns.iter().position(|t| t.msg_index == msg_index) {
+            let mark = &st.turns[pos];
+            if Arc::ptr_eq(&mark.ws.base, &st.ws.base) || mark.ws.base.id == st.ws.base.id {
+                st.ws = mark.ws.clone();
+            }
+            st.turns.truncate(pos);
+        }
+        st.last_prompt_tokens = 0;
+        drop(st);
+        self.inner.store.append(&Entry::Rewind { to: msg_index });
+        self.persist_pending();
+        self.emit_status();
+        Ok(text)
+    }
+
+    /// Summarize older turns into a digest now (also automatic near the window).
+    pub async fn compact(&self, focus: Option<&str>) -> Result<(u64, u64)> {
+        let _g = self.inner.turn_lock.try_lock().map_err(|_| anyhow!("a turn is running"))?;
+        let spec = self.model("lead");
+        self.compact_inner(&spec, focus, &Token::default()).await
+    }
+
+    async fn compact_inner(&self, spec: &ModelSpec, focus: Option<&str>, cancel: &Token) -> Result<(u64, u64)> {
+        let (msgs, todos, pending) = {
+            let st = self.inner.st.lock();
+            (st.messages.clone(), st.todos.clone(), st.ws.changed())
+        };
+        let before = compact::approx_tokens(&msgs);
+        let keep = 6;
+        let cut = compact::cut_point(&msgs, keep);
+        if cut == 0 {
+            return Ok((before, before));
+        }
+        let mut old = msgs[..cut].to_vec();
+        compact::shrink_tool_outputs(&mut old, 1500);
+        let transcript = compact::render_transcript(&old, 4000);
+        let mut ask = format!("Transcript to compress:\n\n{}", compact::head_tail(&transcript, 120_000));
+        if let Some(f) = focus.filter(|f| !f.trim().is_empty()) {
+            ask.push_str(&format!("\n\nThe user asks the summary to focus on: {f}"));
+        }
+        let req = vec![Message::system(compact::SUMMARY_PROMPT), Message::user(ask)];
+        let digest = match self.chat(spec, req, vec![], true, 2000, cancel, false).await {
+            Ok(r) if !r.text.trim().is_empty() => {
+                self.record_cost("compactor", spec, &r);
+                r.text.trim().to_string()
+            }
+            Ok(_) | Err(_) => compact::fallback_digest(&old),
+        };
+        let digest = format!("{digest}\n{}", compact::session_facts(&todos, &pending));
+        let mut tail = msgs[cut..].to_vec();
+        compact::shrink_tool_outputs(&mut tail, 8000);
+        let new_msgs = compact::with_digest(&digest, tail.clone());
+        let after = compact::approx_tokens(&new_msgs);
+        {
+            let mut st = self.inner.st.lock();
+            // Messages added meanwhile (none: turns are serialized) stay after the tail.
+            st.messages = new_msgs;
+            st.last_prompt_tokens = 0;
+            for t in st.turns.iter_mut() {
+                t.msg_index = t.msg_index.saturating_sub(cut);
+            }
+        }
+        self.inner.store.append(&Entry::Compact { kept: tail.len(), digest });
+        self.notice("info", format!("compacted the conversation: ~{before} -> ~{after} tokens"));
+        self.emit_status();
+        Ok((before, after))
+    }
+
+    async fn maybe_compact(&self, spec: &ModelSpec, cancel: &Token) {
+        let window = self.window_for(spec);
+        let (used, n) = {
+            let st = self.inner.st.lock();
+            let est = compact::approx_tokens(&st.messages) + 3000;
+            (st.last_prompt_tokens.max(est), st.messages.len())
+        };
+        if n > 8 && used as f64 > window as f64 * 0.8 {
+            let _ = self.compact_inner(spec, None, cancel).await;
+        }
+    }
+
+    fn knowledge_brief(&self, task: &str) -> String {
+        self.inner.knowledge.brief(task, &[]).text
+    }
+
+    // ----- the turn -----
+
+    /// Send a user message and run the lead until it answers. Events stream
+    /// on `subscribe()` while it runs.
+    pub async fn send(&self, text: &str) -> Result<TurnOutcome> {
+        let _g = self.inner.turn_lock.lock().await;
+        let cancel = Token::default();
+        *self.inner.cancel.lock() = cancel.clone();
+        self.inner.st.lock().turn_running = true;
+        self.emit(SessionEvent::Turn { phase: "start".into(), text: text.to_string(), outcome: None });
+        let r = self.turn(text, &cancel).await;
+        self.inner.st.lock().turn_running = false;
+        match &r {
+            Ok(o) => {
+                self.emit(SessionEvent::Turn { phase: "end".into(), text: o.text.clone(), outcome: Some(o.clone()) });
+                let ledger = self.inner.st.lock().ledger.clone();
+                self.inner.store.append(&Entry::Cost { ledger });
+            }
+            Err(e) => {
+                self.notice("error", format!("{e:#}"));
+                self.emit(SessionEvent::Turn { phase: "end".into(), text: String::new(), outcome: None });
+            }
+        }
+        self.emit_status();
+        r
+    }
+
+    fn push_msg(&self, m: Message) {
+        self.inner.store.append(&Entry::Msg { m: m.clone() });
+        self.inner.st.lock().messages.push(m);
+    }
+
+    async fn turn(&self, text: &str, cancel: &Token) -> Result<TurnOutcome> {
+        if let Err(e) = self.refresh_base().await {
+            self.notice("warn", format!("could not re-read the repo: {e:#}"));
+        }
+        let cost0 = self.inner.st.lock().ledger.usd();
+        let (ws0, title_empty) = {
+            let st = self.inner.st.lock();
+            (st.ws.clone(), st.title.is_empty())
+        };
+        if title_empty {
+            let t: String = text.lines().next().unwrap_or("").chars().take(80).collect();
+            self.inner.st.lock().title = t.clone();
+            self.inner.store.append(&Entry::Title { title: t });
+        }
+        let (content, attached) = context::expand_mentions(&ws0, text, 60_000);
+        if !attached.is_empty() {
+            self.notice("info", format!("attached {}", attached.join(", ")));
+        }
+        {
+            let mut st = self.inner.st.lock();
+            let idx = st.messages.len();
+            st.turns.push(TurnMark { msg_index: idx, ws: ws0.clone() });
+        }
+        self.push_msg(Message::user(content));
+
+        let max_steps = self.inner.cfg.session.max_steps.unwrap_or(60);
+        let mut fixes_left = self.inner.cfg.session.fix_rounds.unwrap_or(2);
+        let mut out = TurnOutcome::default();
+        let mut nudges = 0;
+        let mut steps = 0;
+        let mut last_check: Option<CheckBrief> = None;
+        loop {
+            if cancel.is_cancelled() {
+                out.stopped = Some("interrupted".into());
+                break;
+            }
+            if let Some(why) = self.over_budget() {
+                self.notice("warn", format!("stopped: {why}. Raise it with /budget."));
+                out.stopped = Some("budget".into());
+                break;
+            }
+            if steps >= max_steps {
+                self.notice("warn", format!("stopped after {max_steps} steps; say \"continue\" to go on"));
+                out.stopped = Some("max steps".into());
+                break;
+            }
+            steps += 1;
+            let lead = self.model("lead");
+            self.maybe_compact(&lead, cancel).await;
+            let mode = self.mode();
+            let native = self.native_for(&lead);
+            let specs = tools::lead_specs(mode);
+            let system = {
+                let st = self.inner.st.lock();
+                let knowledge = self.knowledge_brief(text);
+                let small = lead.is_local();
+                context::system_prompt(&context::PromptInputs {
+                    mode,
+                    project: &st.project,
+                    ws: &st.ws,
+                    native_tools: native,
+                    tools: &specs,
+                    knowledge: &knowledge,
+                    focus: text,
+                    map_tokens: if small { 600 } else { 1500 },
+                    small_model: small,
+                })
+            };
+            let mut req_msgs = vec![Message::system(system)];
+            req_msgs.extend(self.inner.st.lock().messages.iter().cloned());
+            let resp = self.chat(&lead, req_msgs, specs.clone(), native, self.max_tokens_for(&lead), cancel, true).await;
+            let resp = match resp {
+                Ok(r) => r,
+                Err(LlmError::Cancelled) => {
+                    out.stopped = Some("interrupted".into());
+                    break;
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    let low = msg.to_ascii_lowercase();
+                    if native && (low.contains("does not support tools") || low.contains("tool use is not supported") || low.contains("tools is not supported")) {
+                        self.inner.st.lock().native_off.insert(lead.label());
+                        self.notice("info", format!("{} has no native tool calling; using the text protocol", lead.label()));
+                        steps -= 1;
+                        continue;
+                    }
+                    self.notice("error", format!("model call failed: {msg}"));
+                    out.stopped = Some(format!("error: {}", clip(&msg, 200)));
+                    break;
+                }
+            };
+            self.record_cost("lead", &lead, &resp);
+            if native && !resp.tool_calls.is_empty() {
+                self.inner.st.lock().native_ok.insert(lead.label());
+            }
+            let mut calls = if resp.tool_calls.is_empty() { parse_text_calls(&resp.text, steps * 10) } else { resp.tool_calls.clone() };
+            calls.truncate(if native { 16 } else { 4 });
+            let shown = if native { resp.text.trim().to_string() } else { visible_text(&resp.text) };
+            self.push_msg(Message::assistant(resp.text.clone(), if native { calls.clone() } else { vec![] }, resp.raw.clone()));
+            if !shown.is_empty() {
+                out.text = shown.clone();
+                self.emit(SessionEvent::Message { phase: "final".into(), role: "assistant".into(), text: shown.clone() });
+            }
+            if calls.is_empty() {
+                if nudges < 2 && looks_unfinished(&resp.text) && mode != Mode::Plan || (nudges < 2 && shown.is_empty()) {
+                    nudges += 1;
+                    let hint = if native { "Continue: call the tool you need now, or give your final answer." } else { "Continue: write the <tool name=\"...\">{...}</tool> block for the tool you need now, or give your final answer." };
+                    self.push_msg(Message::user(format!("[throng] {hint}")));
+                    continue;
+                }
+                // Hand-back gate: unapplied edits must pass the engine check.
+                if mode != Mode::Plan && !self.workspace().overlay.is_empty() {
+                    let (project, ws) = {
+                        let st = self.inner.st.lock();
+                        (st.project.clone(), st.ws.clone())
+                    };
+                    match self.inner.engine.check(&project, &ws, project.default_profile(), "session", Priority::Blocking, false).await {
+                        Ok(r) => {
+                            let b = CheckBrief::from(&r, "session");
+                            self.emit(SessionEvent::Check { check: b.clone(), source: "final".into() });
+                            self.inner.stats.lock().note(&lead, r.ok);
+                            last_check = Some(b.clone());
+                            if !r.ok && fixes_left > 0 && !cancel.is_cancelled() && self.over_budget().is_none() {
+                                fixes_left -= 1;
+                                self.note_lead_check(false);
+                                let mut fb = format!("[throng] The verification engine ran `{}` on your changes and it FAILED: {}\n", r.profile, status_of(&r));
+                                for u in b.units.iter().filter(|u| !u.ok).take(3) {
+                                    fb.push_str(&format!("--- {} (exit {}) failing: {}\n{}\n", u.unit, u.exit_code, u.failing.join(", "), compact::head_tail(&u.output_tail, 3000)));
+                                }
+                                fb.push_str("Fix the code (not the tests, unless a test is wrong) and run check. If you cannot make it pass, say so plainly.");
+                                self.push_msg(Message::user(fb));
+                                continue;
+                            }
+                            self.note_lead_check(r.ok);
+                        }
+                        Err(e) => self.notice("warn", format!("final check could not run: {e:#}")),
+                    }
+                }
+                break;
+            }
+            nudges = 0;
+            let mut results: Vec<(String, String, String)> = Vec::new();
+            let mut interrupted = false;
+            for c in &calls {
+                if interrupted || cancel.is_cancelled() {
+                    interrupted = true;
+                    results.push((c.id.clone(), c.name.clone(), "not run: the user interrupted".into()));
+                    continue;
+                }
+                let t0 = Instant::now();
+                let label = tools::label(&c.name, &c.args);
+                self.emit(SessionEvent::Tool { phase: "start".into(), call_id: c.id.clone(), name: c.name.clone(), label: label.clone(), ok: None, output: String::new(), ms: 0 });
+                let (ok, content) = self.call_tool(c, mode, cancel).await;
+                if c.name == "check" {
+                    self.note_lead_check(ok);
+                }
+                self.emit(SessionEvent::Tool { phase: "end".into(), call_id: c.id.clone(), name: c.name.clone(), label, ok: Some(ok), output: clip(&content, 2000), ms: t0.elapsed().as_millis() as u64 });
+                results.push((c.id.clone(), c.name.clone(), content));
+            }
+            for (cid, name, content) in results {
+                let body = compact::head_tail(&content, 12_000);
+                self.push_msg(if native { Message::tool(cid, body) } else { Message::tool(cid, format!("{name}: {body}")) });
+            }
+            self.emit_status();
+            if interrupted {
+                out.stopped = Some("interrupted".into());
+                break;
+            }
+        }
+        out.steps = steps;
+        let ws = self.workspace();
+        out.changed = crate::swarm::changed_between(&ws0, &ws);
+        out.pending = ws.changed();
+        out.check = last_check.clone();
+        out.verified = if out.pending.is_empty() && out.changed.is_empty() { None } else { last_check.as_ref().map(|c| c.ok).or(Some(false)) };
+        // A stopped turn's last check may be stale.
+        if let (Some(c), false) = (&last_check, ws.overlay.is_empty()) {
+            if !throng_engine::tree::hex(&ws.id()).starts_with(&c.state_id) && out.stopped.is_some() {
+                out.verified = Some(false);
+            }
+        }
+        if self.mode() == Mode::Verified && out.verified == Some(true) && !out.pending.is_empty() {
+            match self.apply_inner().await {
+                Ok(files) => out.applied = files,
+                Err(e) => self.notice("warn", format!("verified, but not applied: {e:#}")),
+            }
+            out.pending = self.pending();
+        }
+        self.persist_pending();
+        out.cost_usd = self.inner.st.lock().ledger.usd() - cost0;
+        Ok(out)
+    }
+
+    fn note_lead_check(&self, ok: bool) {
+        let up = self.inner.st.lock().router.note_lead_check(ok);
+        if let Some(m) = up {
+            self.notice("info", format!("two failed verifications in a row: escalating the lead to {m}"));
+        }
+    }
+
+    fn ctx(&self, project: Arc<Project>, ws: WorkspaceState) -> ToolCtx {
+        let me = self.clone();
+        ToolCtx {
+            agent: "lead".into(),
+            state: Mutex::new(ws),
+            project,
+            engine: self.inner.engine.clone(),
+            guard: self.inner.guard.clone(),
+            bus: self.inner.bus.clone(),
+            emit: Arc::new(move |e| {
+                if let SwarmEvent::Check { check, .. } = e {
+                    me.emit(SessionEvent::Check { check, source: "lead".into() });
+                }
+            }),
+            notes: Default::default(),
+            speculate: true,
+            requests: Some(self.inner.requests.clone()),
+            last_check: Default::default(),
+            scope: vec![],
+            writable: vec![],
+            target: None,
+        }
+    }
+
+    /// Run one tool call for the lead: (ok, text for the model).
+    async fn call_tool(&self, c: &ToolCall, mode: Mode, cancel: &Token) -> (bool, String) {
+        let a = &c.args;
+        let s = |k: &str| a.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if let Some(raw) = a.get("_malformed").and_then(|v| v.as_str()) {
+            return (false, format!("Your arguments for {} were not valid JSON, so nothing ran. Escape every \" inside a string value as \\\". You sent: {}", c.name, clip(raw, 300)));
+        }
+        if mode == Mode::Plan && tools::WRITE_TOOLS.contains(&c.name.as_str()) {
+            return (false, "Plan mode is read-only: no edits, commits or swarms. Write the plan as your answer instead.".into());
+        }
+        match c.name.as_str() {
+            "edit_file" => {
+                // Small models paste read_file's "  12 | " gutter into `old`/`new`.
+                let old = s("old");
+                let ws = self.workspace();
+                let cur = ws.read(&crate::tools::norm_path(&s("path"))).map(|b| String::from_utf8_lossy(&b).to_string()).unwrap_or_default();
+                if !old.is_empty() && !cur.contains(&old) && has_gutter(&old) {
+                    let mut fixed = c.clone();
+                    fixed.args["old"] = json!(strip_gutter(&old));
+                    if has_gutter(&s("new")) {
+                        fixed.args["new"] = json!(strip_gutter(&s("new")));
+                    }
+                    return self.file_tool(&fixed).await;
+                }
+                self.file_tool(c).await
+            }
+            "list_files" | "read_file" | "search" | "write_file" | "check" => self.file_tool(c).await,
+            "run" => {
+                let cmd = s("command");
+                let safe = permission::is_safe(&cmd, &self.inner.cfg.session.safe_commands);
+                if mode == Mode::Plan && !safe {
+                    return (false, format!("Plan mode is read-only: `{cmd}` is not on the read-only list. Describe it in the plan instead."));
+                }
+                if mode == Mode::Ask && !safe && !cmd.trim().is_empty() {
+                    let key = permission::always_key(&cmd);
+                    if !self.permit("run", &cmd, &key, cancel).await {
+                        return (false, format!("The user declined to run `{cmd}`. Do not retry it; do the task another way or ask the user why."));
+                    }
+                }
+                let before = self.workspace();
+                let r = self.file_tool(c).await;
+                if mode == Mode::Plan {
+                    self.inner.st.lock().ws = before;
+                }
+                r
+            }
+            "repo_map" => {
+                if crate::tools::specs().iter().any(|t| t.name == "repo_map") {
+                    return self.file_tool(c).await;
+                }
+                let n = a.get("max_tokens").and_then(|v| v.as_u64()).unwrap_or(1500) as usize;
+                (true, context::repo_map_text(&self.workspace(), &s("focus"), n.clamp(200, 8000)))
+            }
+            "find_code" => {
+                let q = s("query");
+                let g = s("glob");
+                (true, context::find_code(&self.workspace(), &q, if g.is_empty() { None } else { Some(&g) }, 8))
+            }
+            "todo" => self.tool_todo(a),
+            "ask_user" => self.tool_ask(a, cancel).await,
+            "swarm" => match self.run_swarm_inner(&s("goal"), &s("pattern"), a.get("agents").and_then(|v| v.as_u64()).map(|n| n as usize), a.get("items"), cancel).await {
+                Ok(t) => t,
+                Err(e) => (false, format!("swarm failed to run: {e:#}")),
+            },
+            "git_status" | "git_diff" | "git_log" | "git_commit" | "git_branch" | "git_pr" => self.git_tool(c, mode, cancel).await,
+            other => (false, format!("unknown tool '{other}'. Available: {}", tools::lead_specs(mode).iter().map(|t| t.name.clone()).collect::<Vec<_>>().join(", "))),
+        }
+    }
+
+    async fn file_tool(&self, c: &ToolCall) -> (bool, String) {
+        let (project, ws) = {
+            let st = self.inner.st.lock();
+            (st.project.clone(), st.ws.clone())
+        };
+        let ctx = self.ctx(project, ws.clone());
+        let out = ctx.execute(c).await;
+        let after = ctx.state();
+        if after.id() != ws.id() {
+            for p in crate::swarm::changed_between(&ws, &after) {
+                let old = ws.read(&p).map(|b| String::from_utf8_lossy(&b).to_string()).unwrap_or_default();
+                let new = after.read(&p).map(|b| String::from_utf8_lossy(&b).to_string()).unwrap_or_default();
+                let (d, added, removed) = unified_diff(&p, &old, &new);
+                self.emit(SessionEvent::Diff { path: p, diff: d, added, removed, source: "lead".into() });
+            }
+            self.inner.st.lock().ws = after;
+        }
+        (out.ok, out.content)
+    }
+
+    fn tool_todo(&self, a: &Value) -> (bool, String) {
+        let Some(items) = a.get("items").and_then(|v| v.as_array()) else { return (false, "items must be an array of {text, status}".into()) };
+        let todos: Vec<Todo> = items
+            .iter()
+            .filter_map(|i| {
+                let text = i.get("text").or(i.get("content")).or(i.get("title")).and_then(|v| v.as_str())?.trim().to_string();
+                let status = match i.get("status").and_then(|v| v.as_str()).unwrap_or("pending").to_ascii_lowercase().as_str() {
+                    "done" | "completed" | "complete" | "x" => "done",
+                    "in_progress" | "in-progress" | "doing" | "active" => "in_progress",
+                    _ => "pending",
+                };
+                (!text.is_empty()).then(|| Todo { text, status: status.into() })
+            })
+            .collect();
+        self.inner.st.lock().todos = todos.clone();
+        self.inner.store.append(&Entry::Todo { items: todos.clone() });
+        self.emit(SessionEvent::Todo { items: todos.clone() });
+        let list: String = todos.iter().map(|t| format!("[{}] {}\n", t.mark(), t.text)).collect();
+        (true, format!("todo list updated:\n{list}"))
+    }
+
+    async fn tool_ask(&self, a: &Value, cancel: &Token) -> (bool, String) {
+        let q = a.get("question").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let options: Vec<String> = a.get("options").and_then(|v| v.as_array()).map(|v| v.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+        if q.trim().is_empty() {
+            return (false, "question is required".into());
+        }
+        if !self.inner.interactive {
+            return (true, "No user is available in this run. Choose the safest reasonable option yourself, say which one you chose, and continue.".into());
+        }
+        let id = self.next_id("q");
+        match self.wait_answer(id.clone(), SessionEvent::Question { id, question: q, options }, cancel).await {
+            Some(ans) if !ans.trim().is_empty() => (true, format!("The user answered: {ans}")),
+            _ => (true, "The user did not answer. Choose the safest reasonable option, say which, and continue.".into()),
+        }
+    }
+
+    async fn git_tool(&self, c: &ToolCall, mode: Mode, cancel: &Token) -> (bool, String) {
+        let a = &c.args;
+        let s = |k: &str| a.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let repo = self.inner.repo.clone();
+        if !repo.join(".git").exists() {
+            return (false, "this folder is not a git repository".into());
+        }
+        let pending = self.pending();
+        let pending_note = if pending.is_empty() { String::new() } else { format!("\nSession edits not yet applied to disk: {}", pending.join(", ")) };
+        let git = |args: &[&str]| crate::repo::git(&repo, args).map_err(|e| format!("{e:#}"));
+        match c.name.as_str() {
+            "git_status" => match git(&["status", "--short", "--branch"]) {
+                Ok(o) => (true, format!("{}{pending_note}", if o.trim().is_empty() { "clean".to_string() } else { o })),
+                Err(e) => (false, e),
+            },
+            "git_diff" => {
+                let mut args = vec!["diff"];
+                if a.get("staged").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    args.push("--staged");
+                }
+                let p = s("path");
+                if !p.is_empty() {
+                    args.push("--");
+                    args.push(&p);
+                }
+                match git(&args) {
+                    Ok(o) => {
+                        let mut t = compact::head_tail(&o, 12_000);
+                        if !pending.is_empty() {
+                            t.push_str(&format!("\n\nUnapplied session edits:\n{}", compact::head_tail(&self.pending_diff(), 8000)));
+                        }
+                        (true, if t.trim().is_empty() { "no changes".into() } else { t })
+                    }
+                    Err(e) => (false, e),
+                }
+            }
+            "git_log" => {
+                let n = format!("-n{}", a.get("n").and_then(|v| v.as_u64()).unwrap_or(15).min(100));
+                match git(&["log", "--oneline", &n]) {
+                    Ok(o) => (true, o),
+                    Err(e) => (false, e),
+                }
+            }
+            "git_commit" => {
+                let msg = s("message");
+                if msg.trim().is_empty() {
+                    return (false, "message is required".into());
+                }
+                if !pending.is_empty() {
+                    return (false, format!("The session has unapplied edits ({}). They must be applied before a commit: the user applies them (ask mode) or they apply when verified.", pending.join(", ")));
+                }
+                if mode == Mode::Ask && !self.permit("git commit", &msg, "git commit", cancel).await {
+                    return (false, "The user declined the commit.".into());
+                }
+                if let Err(e) = git(&["add", "-A"]) {
+                    return (false, e);
+                }
+                match git(&["commit", "-q", "-m", &msg]) {
+                    Ok(_) => (true, git(&["log", "--oneline", "-n1"]).unwrap_or_default()),
+                    Err(e) => (false, e),
+                }
+            }
+            "git_branch" => {
+                let name = s("name");
+                if name.trim().is_empty() || name.contains(char::is_whitespace) {
+                    return (false, "a branch name without spaces is required".into());
+                }
+                if mode == Mode::Ask && !self.permit("git branch", &name, "git branch", cancel).await {
+                    return (false, "The user declined the branch.".into());
+                }
+                match git(&["switch", "-c", &name]) {
+                    Ok(_) => (true, format!("on new branch {name}")),
+                    Err(e) => (false, e),
+                }
+            }
+            "git_pr" => {
+                if !self.inner.cfg.session.allow_git_push.unwrap_or(false) {
+                    return (false, "Pushing is off. The user can enable it with allow_git_push = true under [session] in .throng/config.toml.".into());
+                }
+                let title = s("title");
+                let body = s("body");
+                if !self.permit("git push + pull request", &title, &format!("pr {title}"), cancel).await {
+                    return (false, "The user declined the pull request.".into());
+                }
+                let run = |prog: &str, args: &[&str]| -> Result<String, String> {
+                    let o = std::process::Command::new(prog).args(args).current_dir(&repo).output().map_err(|e| format!("{prog}: {e}"))?;
+                    let txt = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+                    if o.status.success() {
+                        Ok(txt)
+                    } else {
+                        Err(txt)
+                    }
+                };
+                if let Err(e) = run("git", &["push", "-u", "origin", "HEAD"]) {
+                    return (false, format!("git push failed: {e}"));
+                }
+                match run("gh", &["pr", "create", "--title", &title, "--body", if body.is_empty() { &title } else { &body }]) {
+                    Ok(o) => (true, o),
+                    Err(e) => (false, format!("gh pr create failed: {e}")),
+                }
+            }
+            _ => (false, "unknown git tool".into()),
+        }
+    }
+
+    // ----- swarms -----
+
+    /// Run a swarm on the session workspace and merge its verified result
+    /// into it (the `/swarm` command; the lead's swarm tool does the same).
+    pub async fn run_swarm(&self, goal: &str, pattern: &str, agents: Option<usize>, items: Vec<String>) -> Result<(bool, String)> {
+        let _g = self.inner.turn_lock.try_lock().map_err(|_| anyhow!("a turn is running"))?;
+        let cancel = Token::default();
+        *self.inner.cancel.lock() = cancel.clone();
+        self.inner.st.lock().turn_running = true;
+        let items = if items.is_empty() { None } else { Some(json!(items)) };
+        let r = self.run_swarm_inner(goal, pattern, agents, items.as_ref(), &cancel).await;
+        self.inner.st.lock().turn_running = false;
+        self.persist_pending();
+        self.emit_status();
+        r
+    }
+
+    async fn run_swarm_inner(&self, goal: &str, pattern: &str, agents: Option<usize>, items: Option<&Value>, cancel: &Token) -> Result<(bool, String)> {
+        if goal.trim().is_empty() {
+            return Ok((false, "goal is required".into()));
+        }
+        let pattern: Pattern = if pattern.trim().is_empty() { Pattern::FanOut } else { pattern.parse()? };
+        if !matches!(pattern, Pattern::FanOut | Pattern::Map | Pattern::Target | Pattern::Pipeline) {
+            return Ok((false, "pattern must be fanout, map or target".into()));
+        }
+        let items: Vec<String> = items.and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+        let default_agents = self.inner.cfg.session.swarm_agents.unwrap_or(3);
+        let n = agents.unwrap_or(if pattern == Pattern::Map && !items.is_empty() { items.len().min(default_agents.max(1)) } else { default_agents }).clamp(1, 32);
+        let worker = self.model("worker");
+        let pc = self.inner.cfg.provider_config(&worker);
+        let mut spec = SwarmSpec::new(self.inner.repo.clone(), goal, pattern, n, pc);
+        spec.item_list = items;
+        spec.stream_tokens = false;
+        spec.max_steps = self.inner.cfg.session.worker_steps.unwrap_or(30);
+        spec.guard = GuardPolicy { allow_network: self.inner.cfg.session.allow_network.unwrap_or(false), ..GuardPolicy::default() };
+        spec.num_ctx = self.num_ctx_for(&worker);
+        // Workers use native tool calls when the config says so, or when this
+        // session has already seen the model make them (local models included).
+        spec.native_tools = self.inner.cfg.provider(&worker.provider).native_tools.or_else(|| self.inner.st.lock().native_ok.contains(&worker.label()).then_some(true));
+        if pattern == Pattern::Target {
+            spec.max_rounds = 3;
+        }
+        {
+            let st = self.inner.st.lock();
+            if let Some(b) = st.budget {
+                spec.budget.max_cost_usd = Some((b - st.ledger.usd()).max(0.0001));
+            }
+        }
+        let (project, start) = {
+            let st = self.inner.st.lock();
+            (st.project.clone(), st.ws.clone())
+        };
+        let swarm = Swarm::prepare(spec, self.inner.engine.clone(), self.inner.sched.clone()).await?;
+        swarm.start_from(project, start.clone());
+        *self.inner.active_swarm.lock() = Some(swarm.clone());
+        let sid = swarm.id.clone();
+        let mut rx = swarm.subscribe();
+        let me = self.clone();
+        let sid2 = sid.clone();
+        let fwd = tokio::spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(SwarmEvent::Token { .. }) => {}
+                    Ok(e) => {
+                        let done = matches!(e, SwarmEvent::SwarmDone { .. });
+                        me.emit(SessionEvent::Swarm { swarm: sid2.clone(), event: e });
+                        if done {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => break,
+                }
+            }
+        });
+        let sw2 = swarm.clone();
+        let c2 = cancel.clone();
+        let stopper = tokio::spawn(async move {
+            c2.cancelled().await;
+            sw2.stop();
+        });
+        let result = swarm.run().await;
+        stopper.abort();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), fwd).await;
+        *self.inner.active_swarm.lock() = None;
+        *self.inner.last_swarm.lock() = Some(swarm.clone());
+        let result = result?;
+        self.inner.st.lock().ledger.record_external(&format!("swarm {sid}"), &worker.label(), result.tokens, result.cost_usd);
+        let snap = swarm.snapshot.lock().clone();
+        let outcomes: Vec<String> = snap
+            .agents
+            .iter()
+            .filter(|a| a.role == "worker" || a.role == "reviewer")
+            .map(|a| format!("- {} {:?}: {}", a.id, a.state, clip(if a.summary.is_empty() { &a.detail } else { &a.summary }, 200)))
+            .collect();
+        let good = result.status == "verified" || result.status == "progress";
+        self.inner.stats.lock().note(&worker, good);
+        let final_state = swarm.final_state.lock().clone();
+        let mut report = format!(
+            "swarm {sid} ({} agents, pattern {:?}): {}. {} of {} agents verified. {}\n",
+            result.agents,
+            pattern,
+            result.status,
+            result.verified_agents,
+            result.agents,
+            result.verified.as_ref().map(|v| format!("Engine: {}", v.summary)).unwrap_or_default()
+        );
+        report.push_str(&outcomes.join("\n"));
+        match (good, final_state) {
+            (true, Some(fs)) => {
+                let now = self.workspace();
+                match crate::swarm::merge_into(&now, &start, &fs) {
+                    Ok(merged) => {
+                        let files = crate::swarm::changed_between(&now, &merged);
+                        for p in &files {
+                            let old = now.read(p).map(|b| String::from_utf8_lossy(&b).to_string()).unwrap_or_default();
+                            let new = merged.read(p).map(|b| String::from_utf8_lossy(&b).to_string()).unwrap_or_default();
+                            let (d, added, removed) = unified_diff(p, &old, &new);
+                            self.emit(SessionEvent::Diff { path: p.clone(), diff: d.clone(), added, removed, source: format!("swarm {sid}") });
+                        }
+                        let patch: String = files
+                            .iter()
+                            .map(|p| {
+                                let old = now.read(p).map(|b| String::from_utf8_lossy(&b).to_string()).unwrap_or_default();
+                                let new = merged.read(p).map(|b| String::from_utf8_lossy(&b).to_string()).unwrap_or_default();
+                                unified_diff(p, &old, &new).0
+                            })
+                            .collect();
+                        self.inner.st.lock().ws = merged;
+                        report.push_str(&format!("\nThe verified change is merged into your workspace ({} file(s)):\n{}", files.len(), compact::head_tail(&patch, 6000)));
+                        Ok((true, report))
+                    }
+                    Err(e) => {
+                        report.push_str(&format!("\nThe verified change could not merge into your workspace: {e}"));
+                        Ok((false, report))
+                    }
+                }
+            }
+            _ => {
+                report.push_str("\nNothing was merged: no verified change.");
+                if cancel.is_cancelled() {
+                    report.push_str(" (stopped by the user)");
+                }
+                Ok((false, report))
+            }
+        }
+    }
+
+    /// A finished swarm's agents (for /agents).
+    pub fn last_swarm_agents(&self) -> Vec<crate::swarm::AgentRow> {
+        let active = self.inner.active_swarm.lock().clone();
+        active.or_else(|| self.inner.last_swarm.lock().clone()).map(|s| s.snapshot.lock().agents.clone()).unwrap_or_default()
+    }
+
+    /// `/init`: the prompt that has the lead write `.throng/instructions.md`.
+    pub fn init_prompt(&self) -> String {
+        let ws = self.workspace();
+        let project = self.project();
+        let langs = context::languages(&ws);
+        let existing: Vec<&str> = context::INSTRUCTION_FILES.iter().copied().filter(|f| ws.exists(f)).collect();
+        format!(
+            "Scan this repository and write `.throng/instructions.md`: the instructions every future session and swarm agent gets. Keep it under 60 lines, specific to this repo: what the project is (one line), how to build, test and lint (exact commands; the engine's check profiles are: {}), the layout (which directories hold what), conventions the code follows (naming, error handling, test style), and traps to avoid. Read the README, the build files and a few core source files first. Languages: {}. {}Write the file with write_file, then answer with a 3-line summary.",
+            project.profiles.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", "),
+            langs.iter().take(5).map(|(l, n)| format!("{l} ({n} files)")).collect::<Vec<_>>().join(", "),
+            if existing.is_empty() { String::new() } else { format!("Existing instruction files to reconcile with (do not contradict them): {}. ", existing.join(", ")) }
+        )
+    }
+
+    /// Recent sessions on a repo, newest first.
+    pub fn list(data_dir: &Path, repo: Option<&Path>) -> Vec<store::SessionMeta> {
+        store::list(data_dir, repo)
+    }
+
+    pub fn running_agents(&self) -> Vec<(String, AgentState, String)> {
+        self.last_swarm_agents().into_iter().map(|a| (a.id, a.state, if a.last_tool.is_empty() { a.detail } else { a.last_tool })).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delta_filter_hides_tool_blocks() {
+        let mut f = DeltaFilter::default();
+        let mut out = String::new();
+        for piece in ["I will read ", "it.\n<to", "ol name=\"read_file\">{\"path\":", " \"a\"}</tool> done", ""] {
+            out.push_str(&f.push(piece));
+        }
+        assert_eq!(out, "I will read it.\n done");
+        assert_eq!(visible_text("hi <tool name=\"x\">{}</tool> there"), "hi  there");
+        assert!(looks_unfinished("Let me read the file:"));
+        assert!(looks_unfinished("I'll check the tests now."));
+        assert!(!looks_unfinished("Fixed the bug in src/lib.rs. check: pass, 4 tests."));
+        assert!(has_gutter("   12 | let x = 1;\n   13 |     y();"));
+        assert!(!has_gutter("let x = 1;"));
+        assert_eq!(strip_gutter("   12 | let x = 1;\n   13 |     y();"), "let x = 1;\n    y();");
+        assert_eq!(Mode::Ask.next(), Mode::Verified);
+        assert_eq!(Mode::parse("plan"), Some(Mode::Plan));
+    }
+
+    #[test]
+    fn events_serialize_with_session_names() {
+        let e = SessionEvent::Message { phase: "delta".into(), role: "assistant".into(), text: "hi".into() };
+        let v = serde_json::to_value(&e).unwrap();
+        assert_eq!(v["type"], "session.message");
+        let t = SessionEvent::Todo { items: vec![Todo { text: "a".into(), status: "done".into() }] };
+        assert_eq!(serde_json::to_value(&t).unwrap()["type"], "session.todo");
+    }
+}

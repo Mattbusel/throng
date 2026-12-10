@@ -23,6 +23,7 @@ pub mod ollama_mgr;
 pub mod repo;
 pub mod repomap;
 pub mod requests;
+pub mod session;
 pub mod swarm;
 pub mod tools;
 

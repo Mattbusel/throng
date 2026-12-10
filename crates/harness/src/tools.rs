@@ -285,11 +285,22 @@ impl ToolCtx {
                     match cur.matches(old).count() {
                         1 => cur.replacen(old, new, 1),
                         0 => {
+                            // A CRLF file edited with LF snippets: match and write in CRLF,
+                            // so the rest of the file keeps its line endings.
+                            let crlf = |s: &str| s.replace("\r\n", "\n").replace('\n', "\r\n");
+                            let (oc, nc) = (crlf(old), crlf(new));
                             // Tolerate CRLF vs LF and trailing whitespace differences.
                             let norm = |s: &str| s.replace("\r\n", "\n").lines().map(|l| l.trim_end()).collect::<Vec<_>>().join("\n");
                             let (cn, on) = (norm(cur), norm(old));
-                            if cn.matches(&on).count() == 1 {
-                                cn.replacen(&on, &new.replace("\r\n", "\n"), 1) + if cur.ends_with('\n') { "\n" } else { "" }
+                            if cur.contains("\r\n") && cur.matches(oc.as_str()).count() == 1 {
+                                cur.replacen(oc.as_str(), &nc, 1)
+                            } else if cn.matches(&on).count() == 1 {
+                                let out = cn.replacen(&on, &new.replace("\r\n", "\n"), 1) + if cur.ends_with('\n') { "\n" } else { "" };
+                                if cur.contains("\r\n") {
+                                    out.replace('\n', "\r\n")
+                                } else {
+                                    out
+                                }
                             } else {
                                 return ToolOut::err(format!("`old` was not found in {p}. Read the file again and copy the exact lines."));
                             }

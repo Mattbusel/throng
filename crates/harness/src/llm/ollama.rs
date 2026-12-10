@@ -88,6 +88,11 @@ impl Provider for Ollama {
             options["num_ctx"] = json!(c);
         }
         let mut body = json!({"model": req.model, "messages": messages, "stream": true, "options": options, "keep_alive": "30m"});
+        // Agent loops run faster without hidden reasoning (qwen3.x thinks by
+        // default); THRONG_OLLAMA_THINK=1 turns it back on.
+        if std::env::var("THRONG_OLLAMA_THINK").map(|v| v != "1").unwrap_or(true) {
+            body["think"] = json!(false);
+        }
         if req.native_tools && !req.tools.is_empty() {
             body["tools"] = json!(req
                 .tools
