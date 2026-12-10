@@ -12,8 +12,8 @@ export const EXE = process.platform === "win32" ? "throng.exe" : "throng";
 
 /** One-line installs, shown when no binary is found. */
 export const INSTALL = {
-  windows: "irm https://raw.githubusercontent.com/Mattbusel/throng/main/scripts/install.ps1 | iex",
-  unix: "curl -fsSL https://raw.githubusercontent.com/Mattbusel/throng/main/scripts/install.sh | sh",
+  windows: "irm https://raw.githubusercontent.com/Mattbusel/throng/main/install.ps1 | iex",
+  unix: "curl -fsSL https://raw.githubusercontent.com/Mattbusel/throng/main/install.sh | sh",
   cargo: "cargo install throng",
 };
 
