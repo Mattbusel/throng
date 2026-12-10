@@ -127,6 +127,8 @@ def run(iid: str, work: Path | None, baseline: bool = False) -> dict:
         changed, deleted = {}, []
     else:
         changed, deleted = changes(work, iid)
+        if len(deleted) > 0.5 * task["files"]:
+            raise SystemExit(f"swebench-test: {work} is not the repository root ({len(deleted)} of {task['files']} files missing)")
     gold = task["test_cmd"]
     extra = []
     for rel in sorted(changed):

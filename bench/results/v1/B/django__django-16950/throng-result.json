@@ -1,0 +1,38 @@
+{
+  "id": "s5180661",
+  "status": "verified",
+  "winner": "w-0",
+  "branch": null,
+  "patch": "C:\\Users\\Matthew\\sbw\\th\\runs\\s5180661\\result.patch",
+  "applied": true,
+  "verified": {
+    "profile": "test",
+    "ok": true,
+    "outcome": "hit",
+    "summary": "PASS test, 3 passed, 0 failed (1 unit(s): 1 cached, 0 ran; Hit) in 1 ms",
+    "wait_ms": 1,
+    "state_id": "0ff58e9e7e7912b2",
+    "units": [
+      {
+        "unit": "test",
+        "ok": true,
+        "exit_code": 0,
+        "passed": 3,
+        "failed": 0,
+        "cached": true,
+        "ran_for": "grade",
+        "ran_at_ms": 1796905316914,
+        "failing": [],
+        "flaky": [],
+        "output_tail": "\nRESULT: PASS. 3 tests pass; no test that passed before fails.\n\nfailures:\n\ntest result: ok. 3 passed; 0 failed; 0 ignored"
+      }
+    ]
+  },
+  "agents": 3,
+  "verified_agents": 3,
+  "wall_ms": 143648,
+  "tokens": 227355,
+  "cost_usd": 0.104006,
+  "summary": "winner w-0 (3 of 3 agents verified): I changed `BaseInlineFormSet.add_fields` in `django/forms/models.py`. Inline formsets no longer wipe a parent's default-generated key when the foreign key points at a non-pk field and form data is submitted.\n\nThe old code cleared the parent's `UUIDField` default (`id`) whenever the parent was being added. That is what set `id` to null in the issue's example. It now clears the value only when the field is the parent's pk, or when there is no form data.\n\n`throng grade --repo .` reports `SCORE: 3 of 3 tests pass (0 fail)`. It printed no PROGRESS line, so I can't confirm the \"more tests pass than before\" check. I didn't add a regression test for this case.\n\nDONE",
+  "run_dir": "C:\\Users\\Matthew\\sbw\\th\\runs\\s5180661"
+}

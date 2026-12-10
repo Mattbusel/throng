@@ -1,0 +1,38 @@
+{
+  "id": "s5428712",
+  "status": "verified",
+  "winner": "w-1",
+  "branch": null,
+  "patch": "C:\\Users\\Matthew\\sbw\\th\\runs\\s5428712\\result.patch",
+  "applied": true,
+  "verified": {
+    "profile": "test",
+    "ok": true,
+    "outcome": "hit",
+    "summary": "PASS test, 43 passed, 0 failed (1 unit(s): 1 cached, 0 ran; Hit) in 0 ms",
+    "wait_ms": 0,
+    "state_id": "e630e022c9326e92",
+    "units": [
+      {
+        "unit": "test",
+        "ok": true,
+        "exit_code": 0,
+        "passed": 43,
+        "failed": 0,
+        "cached": true,
+        "ran_for": "grade",
+        "ran_at_ms": 1796905451579,
+        "failing": [],
+        "flaky": [],
+        "output_tail": "RESULT: PASS. 43 tests pass; no test that passed before fails.\n(2 test(s) already failed before any change; they are ignored.)\n\nfailures:\n\ntest result: ok. 43 passed; 0 failed; 2 ignored"
+      }
+    ]
+  },
+  "agents": 3,
+  "verified_agents": 2,
+  "wall_ms": 27251,
+  "tokens": 164061,
+  "cost_usd": 0.045104,
+  "summary": "winner w-1 (2 of 3 agents verified): In `Function._eval_evalf` (`sympy/core/function.py`), the `_imp_` fallback now calls `evalf(prec)` on each argument before applying `_imp_`. That should make `f(g(2)).evalf()` evaluate the inner `g(2)` first and return a number instead of `f(g(2))`.\n\nI didn't run the example from the issue directly, and I didn't add a test for it. `throng grade --repo .` reports 43 of 43 tests passing, but it printed no PROGRESS line, so I can't confirm the \"more tests pass than before\" condition.\n\nDONE",
+  "run_dir": "C:\\Users\\Matthew\\sbw\\th\\runs\\s5428712"
+}

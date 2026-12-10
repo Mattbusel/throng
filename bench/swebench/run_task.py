@@ -128,6 +128,7 @@ def run_a(iid: str, out: Path, a) -> dict:
     prompt = TASK_TEXT.format(ps=task["problem_statement"].strip()) + A_TOOLS
     env = base_env("A", iid, a.max_turns)
     env["PATH"] = str(BIN) + os.pathsep + env["PATH"]
+    env["SWEB_ROOT"] = str(work)
     cmd = [claude_exe(), "-p", "--output-format", "stream-json", "--verbose", "--model", a.model,
            "--permission-mode", "acceptEdits",
            "--allowedTools", "Read", "Write", "Edit", "Glob", "Grep", "Bash(swebench-test:*)",
