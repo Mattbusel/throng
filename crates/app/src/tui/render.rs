@@ -133,8 +133,9 @@ impl Live {
     pub fn print(&mut self, text: &str) {
         let mut o = std::io::stdout().lock();
         self.erase(&mut o);
+        let nl = if self.tty { "\r\n" } else { "\n" };
         for l in text.split('\n') {
-            let _ = write!(o, "{l}{RESET}\r\n");
+            let _ = write!(o, "{l}{RESET}{nl}");
         }
         self.draw(&mut o);
         let _ = o.flush();

@@ -260,7 +260,7 @@ const FRAMES: [&str; 8] = ["✻", "✺", "✹", "✸", "✷", "✶", "✵", "✴
 impl View {
     fn new(status: StatusInfo) -> View {
         View {
-            live: Live::new(true),
+            live: Live::new(std::io::IsTerminal::is_terminal(&std::io::stdout())),
             md: render::Md::new(),
             streaming: false,
             deltas: false,

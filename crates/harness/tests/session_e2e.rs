@@ -319,3 +319,18 @@ async fn plan_mode_is_read_only_and_text_protocol_works() {
     assert!(msgs.iter().any(|m| m.content.contains("<tool name=\"read_file\">")), "raw kept for the model");
     assert!(!out.text.contains("<tool"));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn crlf_files_keep_their_line_endings() {
+    let e = env();
+    write(e.repo.path(), "value.txt", "first\r\nbroken\r\nlast\r\n");
+    let m = Scripted::register("mock-crlf");
+    m.script(LEAD, vec![call("edit_file", json!({"path": "value.txt", "old": "broken\nlast", "new": "fixed\nlast"})), reply("done")]);
+    let s = Session::open(opts(&e, "mock-crlf", Mode::Verified, ""), e.engine.clone(), e.sched.clone()).await.unwrap();
+    let ev = collect(&s);
+    let out = s.send("fix").await.unwrap();
+    assert_eq!(out.verified, Some(true), "{out:?}");
+    assert_eq!(std::fs::read_to_string(e.repo.path().join("value.txt")).unwrap(), "first\r\nfixed\r\nlast\r\n");
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(ev.lock().iter().any(|x| matches!(x, SessionEvent::Diff { added: 1, removed: 1, .. })), "only the edited line changes");
+}
