@@ -1,0 +1,3 @@
+#!/bin/bash
+# Runs the task's tests in its real environment (see bench/swebench/devtest.py). Takes no arguments.
+exec "${SWEB_PYTHON:-python}" "$(dirname "$0")/../swebench/devtest.py" --dir "$PWD"
