@@ -9,7 +9,7 @@ use throng_harness::events::SwarmEvent;
 use throng_harness::llm::sched::LlmScheduler;
 use throng_harness::llm::ProviderConfig;
 use throng_harness::session::mock::{call, reply, Scripted};
-use throng_harness::swarm::{Pattern, Swarm, SwarmResult, SwarmSpec};
+use throng_harness::swarm::{Escalation, Pattern, Swarm, SwarmResult, SwarmSpec};
 
 fn write(root: &Path, rel: &str, s: &str) {
     let p = root.join(rel);
@@ -32,6 +32,10 @@ fn finish() -> throng_harness::llm::ChatResponse {
 }
 
 async fn run(kind: &str, repro_scripts: Vec<(&str, &str, &str)>, k_r: usize, patches: Vec<Vec<throng_harness::llm::ChatResponse>>) -> (SwarmResult, Vec<SwarmEvent>) {
+    run_with(kind, repro_scripts, k_r, patches, Escalation::AllAtOnce).await
+}
+
+async fn run_with(kind: &str, repro_scripts: Vec<(&str, &str, &str)>, k_r: usize, patches: Vec<Vec<throng_harness::llm::ChatResponse>>, esc: Escalation) -> (SwarmResult, Vec<SwarmEvent>) {
     let repo = tempfile::tempdir().unwrap();
     write(repo.path(), "Cargo.toml", "[package]\nname = \"tiny\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n");
     write(repo.path(), "src/lib.rs", LIB);
@@ -53,6 +57,7 @@ async fn run(kind: &str, repro_scripts: Vec<(&str, &str, &str)>, k_r: usize, pat
     spec.max_steps = 8;
     spec.solve_repro = Some(k_r);
     spec.solve_patch = Some(n);
+    spec.escalation = esc;
     let sw = Swarm::prepare(spec, engine, Arc::new(LlmScheduler::new())).await.unwrap();
     let mut rx = sw.subscribe();
     let r = sw.run().await.unwrap();
@@ -130,4 +135,30 @@ async fn without_kept_repro_tests_it_falls_back_to_the_existing_profile() {
 #[test]
 fn pattern_parses() {
     assert_eq!("solve".parse::<Pattern>().unwrap(), Pattern::Solve);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn adaptive_solve_stops_after_the_first_verified_patch() {
+    let (r, evs) = run_with("mock-solve-d", vec![("repro-0", "tests/repro_0.rs", FAILING)], 1, three(), Escalation::Adaptive).await;
+    let (cands, _, _, selected) = selection(&evs);
+    assert_eq!(cands, vec!["patch-0"]);
+    assert_eq!(selected.as_deref(), Some("patch-0"));
+    assert_eq!(r.waves.len(), 1);
+    assert_eq!(r.waves[0].workers, 1);
+    assert!(r.waves[0].verified);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn adaptive_solve_escalates_when_the_first_patch_fails() {
+    let patches = vec![
+        vec![call("edit_file", edit("a - b", "a * b")), finish()],
+        vec![call("edit_file", edit("a - b", "a + b")), finish()],
+        vec![call("edit_file", edit("a - b", "a + b")), finish()],
+    ];
+    let (r, evs) = run_with("mock-solve-e", vec![("repro-0", "tests/repro_0.rs", FAILING)], 1, patches, Escalation::Adaptive).await;
+    let (cands, _, _, selected) = selection(&evs);
+    assert_eq!(cands, vec!["patch-0", "patch-1", "patch-2"]);
+    assert_ne!(selected.as_deref(), Some("patch-0"));
+    assert_eq!(r.waves.iter().map(|w| w.workers).collect::<Vec<_>>(), vec![1, 2]);
+    assert!(r.waves[1].verified && !r.waves[0].verified);
 }

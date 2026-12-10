@@ -81,6 +81,59 @@ impl Ambition {
     }
 }
 
+/// How a race of workers (fan-out, solve patches) is started.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Escalation {
+    /// One worker on the cheapest model; only if it fails, 2 more on the next
+    /// rung (told how the first failed); then the rest on the strongest.
+    #[default]
+    Adaptive,
+    /// Every worker starts at once (the original behaviour).
+    AllAtOnce,
+}
+
+impl std::str::FromStr for Escalation {
+    type Err = anyhow::Error;
+    fn from_str(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().replace('_', "-").as_str() {
+            "adaptive" => Ok(Escalation::Adaptive),
+            "all-at-once" | "allatonce" | "all" => Ok(Escalation::AllAtOnce),
+            o => Err(anyhow::anyhow!("unknown escalation '{o}' (adaptive or all-at-once)")),
+        }
+    }
+}
+
+/// What one wave of workers did.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct WaveReport {
+    pub wave: usize,
+    pub workers: usize,
+    pub models: Vec<String>,
+    pub tokens: u64,
+    pub cost_usd: f64,
+    pub verified: bool,
+}
+
+/// Wave sizes for `total` workers: 1, then 2, then the rest (adaptive), or one wave.
+pub fn wave_sizes(total: usize, esc: Escalation) -> Vec<usize> {
+    let total = total.max(1);
+    if esc == Escalation::AllAtOnce || total == 1 {
+        return vec![total];
+    }
+    let mut v = vec![1];
+    let mut left = total - 1;
+    for take in [2usize, usize::MAX] {
+        let n = left.min(take);
+        if n == 0 {
+            break;
+        }
+        v.push(n);
+        left -= n;
+    }
+    v
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SwarmSpec {
     pub repo: PathBuf,
@@ -152,6 +205,10 @@ pub struct SwarmSpec {
     pub solve_repro: Option<usize>,
     #[serde(default)]
     pub solve_patch: Option<usize>,
+    /// Fan-out and solve: start one worker and add waves only on failure
+    /// (adaptive, default), or start every worker at once.
+    #[serde(default)]
+    pub escalation: Escalation,
 }
 
 fn yes() -> bool {
@@ -192,6 +249,7 @@ impl SwarmSpec {
             batch: false,
             solve_repro: None,
             solve_patch: None,
+            escalation: Escalation::Adaptive,
         }
     }
 
@@ -290,6 +348,9 @@ pub struct SwarmResult {
     pub prefix_cache_hit_ratio: f64,
     pub summary: String,
     pub run_dir: String,
+    /// Waves of workers (fan-out, solve): workers started, tokens and cost per wave.
+    #[serde(default)]
+    pub waves: Vec<WaveReport>,
 }
 
 pub struct Swarm {
@@ -314,6 +375,9 @@ pub struct Swarm {
     /// Failed verifications per task, and the model each agent ran on (cost ladder).
     rung_fails: Mutex<HashMap<String, usize>>,
     used: Mutex<HashMap<String, ProviderConfig>>,
+    /// Escalation: the model a given agent id must run on, and the waves so far.
+    forced_pc: Mutex<HashMap<String, ProviderConfig>>,
+    pub(crate) waves: Mutex<Vec<WaveReport>>,
     repo_maps: Mutex<HashMap<String, Arc<str>>>,
     cycle: std::sync::atomic::AtomicUsize,
     lane: String,
@@ -468,6 +532,8 @@ impl Swarm {
             briefs: Mutex::new(HashMap::new()),
             rung_fails: Mutex::new(HashMap::new()),
             used: Mutex::new(HashMap::new()),
+            forced_pc: Mutex::new(HashMap::new()),
+            waves: Mutex::new(Vec::new()),
             repo_maps: Mutex::new(HashMap::new()),
             cycle: std::sync::atomic::AtomicUsize::new(0),
             lane,
@@ -587,7 +653,8 @@ impl Swarm {
 
     async fn run_one(self: &Arc<Self>, spec: AgentSpec, project: Arc<throng_engine::Project>, cancel: Token) -> AgentResult {
         self.emit(SwarmEvent::AgentSpawned { agent: spec.id.clone(), idx: spec.idx, role: spec.role.as_str().into(), task: spec.task.clone() });
-        let pc = self.pc_for(&spec.role, &spec.task);
+        let forced = self.forced_pc.lock().get(&spec.id).cloned();
+        let pc = forced.unwrap_or_else(|| self.pc_for(&spec.role, &spec.task));
         if spec.role == Role::Worker {
             if !self.spec.ladder.is_empty() {
                 self.log(format!("{} runs on {}", spec.id, crate::session::routing::label_pc(&pc)));
@@ -678,6 +745,7 @@ impl Swarm {
                 prefix_cache_hit_ratio: crate::llm::prefix_cache_hit_ratio(self.budget.prompt_usage().0, self.budget.prompt_usage().1),
                 summary: String::new(),
                 run_dir: self.run_dir.display().to_string(),
+                waves: self.waves.lock().clone(),
             },
         };
         self.emit(SwarmEvent::Metrics {
@@ -823,45 +891,154 @@ impl Swarm {
             prefix_cache_hit_ratio: crate::llm::prefix_cache_hit_ratio(self.budget.prompt_usage().0, self.budget.prompt_usage().1),
             summary,
             run_dir: self.run_dir.display().to_string(),
+            waves: self.waves.lock().clone(),
         })
     }
 
-    async fn fan_out(self: &Arc<Self>, project: &Arc<throng_engine::Project>, base: &WorkspaceState, tree: &str) -> Result<(WorkspaceState, Option<String>, usize, String)> {
-        let race = Token::default();
-        let mut set = tokio::task::JoinSet::new();
-        for i in 0..self.spec.agents.max(1) {
-            let spec = self.spec_for(i, Role::Worker, self.spec.goal.clone(), base.clone(), vec![], tree.to_string());
-            let me = self.clone();
-            let p = project.clone();
-            let c = self.linked(&race);
-            set.spawn(async move { me.run_one(spec, p, c).await });
+    /// The model a wave runs on (adaptive escalation with a cost ladder): wave 1
+    /// the ladder's pick, wave 2 the next rung, wave 3 the strongest. None = no
+    /// override (no ladder, or wave 1).
+    pub(crate) fn wave_pc(&self, wave: usize, waves: usize) -> Option<ProviderConfig> {
+        if self.spec.ladder.is_empty() || wave == 0 {
+            return None;
         }
+        let labels: Vec<String> = self.spec.ladder.iter().map(crate::session::routing::label_pc).collect();
+        let kind = crate::knowledge::task_kind(&self.spec.goal);
+        let start = crate::session::routing::pick_rung(&labels, kind, &self.knowledge, 0);
+        let top = self.spec.ladder.len() - 1;
+        let rung = if wave + 1 >= waves.max(3) && wave >= 2 { top } else { (start + wave).min(top) };
+        self.spec.ladder.get(rung).cloned()
+    }
+
+    /// The model wave 0 will use, for the report.
+    pub(crate) fn wave_label(&self, forced: &Option<ProviderConfig>) -> String {
+        match forced {
+            Some(pc) => crate::session::routing::label_pc(pc),
+            None => crate::session::routing::label_pc(&self.pc_for(&Role::Worker, &self.spec.goal)),
+        }
+    }
+
+    /// What an earlier failed attempt looked like, for the next wave's task.
+    pub(crate) fn failure_note(&self, base: &WorkspaceState, failed: &[&AgentResult]) -> String {
+        let mut out = String::new();
+        for r in failed.iter().take(2) {
+            let mut why = String::new();
+            if let Some(c) = &r.check {
+                let failing: Vec<String> = c.units.iter().flat_map(|u| u.failing.clone()).take(8).collect();
+                if !failing.is_empty() {
+                    why.push_str(&format!("failing tests: {}\n", failing.join(", ")));
+                }
+                if let Some(u) = c.units.iter().find(|u| !u.ok) {
+                    why.push_str(&failure_gist(&u.output));
+                    why.push('\n');
+                }
+            }
+            if why.trim().is_empty() {
+                why = match (&r.error, r.files_changed) {
+                    (Some(e), _) => format!("{e}\n"),
+                    (None, 0) => format!("it gave up without changing anything: {}\n", r.summary.chars().take(300).collect::<String>()),
+                    _ => format!("it finished without a verified result: {}\n", r.summary.chars().take(300).collect::<String>()),
+                };
+            }
+            let files = changed_between(base, &r.final_state);
+            let diff = if files.is_empty() { "no files changed".to_string() } else { format!("changed {} (+{} -{} lines)", files.join(", "), r.added, r.removed) };
+            out.push_str(&format!("Attempt {} failed.\nFailure output:\n{}Its diff: {}\n\n", r.id, why, diff));
+        }
+        if out.is_empty() {
+            return out;
+        }
+        format!("\n\nAn earlier attempt failed this way; do not repeat it.\n{}", out.trim_end())
+    }
+
+    pub(crate) fn record_wave(&self, wave: usize, workers: usize, models: Vec<String>, tok0: u64, cost0: f64, verified: bool) {
+        let rep = WaveReport { wave: wave + 1, workers, models, tokens: self.budget.tokens().saturating_sub(tok0), cost_usd: (self.budget.cost_usd() - cost0).max(0.0), verified };
+        self.log(format!("wave {}: {} worker(s) on {}, {} tokens, ${:.4}{}", rep.wave, rep.workers, rep.models.join(", "), rep.tokens, rep.cost_usd, if verified { ", verified" } else { "" }));
+        self.waves.lock().push(rep);
+    }
+
+    pub(crate) fn waves_text(&self) -> String {
+        let w = self.waves.lock();
+        if w.is_empty() {
+            return String::new();
+        }
+        let workers: usize = w.iter().map(|x| x.workers).sum();
+        let mut t = format!("escalation: {} wave(s), {} worker(s) started\n", w.len(), workers);
+        for x in w.iter() {
+            t.push_str(&format!("  wave {}: {} worker(s) [{}], {} tokens, ${:.4}{}\n", x.wave, x.workers, x.models.join(", "), x.tokens, x.cost_usd, if x.verified { ", verified" } else { "" }));
+        }
+        t
+    }
+
+    async fn fan_out(self: &Arc<Self>, project: &Arc<throng_engine::Project>, base: &WorkspaceState, tree: &str) -> Result<(WorkspaceState, Option<String>, usize, String)> {
+        let total = self.spec.agents.max(1);
+        // Waves only make sense when the first verified result ends the race.
+        let esc = if self.spec.stop_on_first { self.spec.escalation } else { Escalation::AllAtOnce };
+        let sizes = wave_sizes(total, esc);
         let mut done: Vec<AgentResult> = Vec::new();
         let mut winner: Option<AgentResult> = None;
-        while let Some(r) = set.join_next().await {
-            let Ok(r) = r else { continue };
-            if r.state == AgentState::Verified && r.files_changed > 0 && winner.is_none() && self.spec.stop_on_first {
-                self.log(format!("{} produced the first verified result; stopping the others", r.id));
-                winner = Some(r.clone());
-                race.cancel();
+        let mut next = 0usize;
+        let mut note = String::new();
+        for (w, size) in sizes.iter().enumerate() {
+            if w > 0 && (self.cancel.is_cancelled() || self.budget.stopped().is_some()) {
+                break;
             }
-            done.push(r);
+            let forced = if esc == Escalation::Adaptive { self.wave_pc(w, sizes.len()) } else { None };
+            let (tok0, cost0) = (self.budget.tokens(), self.budget.cost_usd());
+            let race = Token::default();
+            let mut set = tokio::task::JoinSet::new();
+            let first = next;
+            for i in first..first + size {
+                let task = format!("{}{}", self.spec.goal, note);
+                let spec = self.spec_for(i, Role::Worker, task, base.clone(), vec![], tree.to_string());
+                if let Some(pc) = &forced {
+                    self.forced_pc.lock().insert(spec.id.clone(), pc.clone());
+                }
+                let me = self.clone();
+                let p = project.clone();
+                let c = self.linked(&race);
+                set.spawn(async move { me.run_one(spec, p, c).await });
+            }
+            next += size;
+            let model = self.wave_label(&forced);
+            let mut this_wave: Vec<AgentResult> = Vec::new();
+            while let Some(r) = set.join_next().await {
+                let Ok(r) = r else { continue };
+                if r.state == AgentState::Verified && r.files_changed > 0 && winner.is_none() && self.spec.stop_on_first {
+                    self.log(format!("{} produced the first verified result; stopping the others", r.id));
+                    winner = Some(r.clone());
+                    race.cancel();
+                }
+                this_wave.push(r);
+            }
+            let ok = this_wave.iter().any(|r| r.state == AgentState::Verified && r.files_changed > 0);
+            self.record_wave(w, *size, vec![model], tok0, cost0, ok);
+            this_wave.sort_by(|a, b| a.id.len().cmp(&b.id.len()).then(a.id.cmp(&b.id)));
+            if !ok && w + 1 < sizes.len() {
+                let failed: Vec<&AgentResult> = this_wave.iter().collect();
+                note = self.failure_note(base, &failed);
+                self.log(format!("wave {} failed verification; escalating", w + 1));
+            }
+            done.extend(this_wave);
+            if winner.is_some() && self.spec.stop_on_first {
+                break;
+            }
         }
         let verified: Vec<&AgentResult> = done.iter().filter(|r| r.state == AgentState::Verified && r.files_changed > 0).collect();
         let n = verified.len();
         if winner.is_none() {
             winner = verified.iter().min_by_key(|r| (r.added + r.removed, r.wall_ms)).map(|r| (*r).clone());
         }
+        let waves = self.waves_text();
         match winner {
             Some(w) => {
-                let s = format!("winner {} ({} of {} agents verified): {}", w.id, n, done.len(), w.summary);
-                Ok((w.final_state.clone(), Some(w.id.clone()), n, s))
+                let s = format!("winner {} ({} of {} agents verified): {}\n{}", w.id, n, done.len(), w.summary, waves);
+                Ok((w.final_state.clone(), Some(w.id.clone()), n, s.trim_end().to_string()))
             }
             None => {
                 // Hand back the attempt with the fewest failing tests, unverified.
                 let best = done.iter().filter(|r| r.files_changed > 0).min_by_key(|r| r.check.as_ref().map(|c| c.counts().failed).unwrap_or(u32::MAX));
                 let st = best.map(|b| b.final_state.clone()).unwrap_or_else(|| base.clone());
-                Ok((st, None, 0, format!("no agent produced a verified change ({} agents ran)", done.len())))
+                Ok((st, None, 0, format!("no agent produced a verified change ({} agents ran)\n{}", done.len(), waves).trim_end().to_string()))
             }
         }
     }

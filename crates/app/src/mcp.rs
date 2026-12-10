@@ -34,6 +34,7 @@ fn tools() -> Value {
                 "provider": {"type": "string", "enum": ["ollama", "anthropic", "openai"], "description": "Model provider (default ollama, local and free)."},
                 "model": {"type": "string", "description": "Model name (default: qwen3.8:27b for ollama)."},
                 "base_url": {"type": "string", "description": "openai provider: base URL of an OpenAI-compatible server."},
+                "escalation": {"type": "string", "enum": ["adaptive", "all-at-once"], "description": "fanout/solve: adaptive (default) starts one worker on the cheapest model and adds waves (2 more on a stronger model, then the rest on the strongest) only if verification fails; all-at-once starts every agent immediately."},
                 "max_steps": {"type": "integer", "description": "Tool steps per agent (default 24)."},
                 "budget_tokens": {"type": "integer", "description": "Stop the swarm after this many tokens."},
                 "budget_usd": {"type": "number", "description": "Stop the swarm after this spend (hosted providers)."},
@@ -194,7 +195,7 @@ async fn call(core: &Arc<Core>, name: &str, a: &Value) -> Result<Value> {
             let repo = s("repo").ok_or_else(|| anyhow!("repo is required"))?;
             let goal = s("goal").ok_or_else(|| anyhow!("goal is required"))?;
             let mut args = json!({"repo": repo, "goal": goal, "agents": a.get("agents").and_then(|v| v.as_u64()).unwrap_or(6)});
-            for k in ["pattern", "items", "provider", "model", "base_url", "planner_model", "worker_model", "reviewer_model", "reflector_model"] {
+            for k in ["pattern", "items", "provider", "model", "base_url", "escalation", "planner_model", "worker_model", "reviewer_model", "reflector_model"] {
                 if let Some(v) = s(k) {
                     args[k] = json!(v);
                 }

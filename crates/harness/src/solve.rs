@@ -173,78 +173,123 @@ impl Swarm {
             ));
         }
         let off = self.snapshot.lock().agents.len();
-        let mut set = tokio::task::JoinSet::new();
-        for i in 0..k_p {
-            let mut spec = self.spec_for(off + i, Role::Worker, task.clone(), start.clone(), vec![], tree.to_string());
-            spec.id = format!("patch-{i}");
-            if spec.temperature.is_some() && k_p > 1 {
-                spec.temperature = Some(0.2 + 0.7 * i as f32 / (k_p - 1) as f32);
-            }
-            spec.seed = Some(1000 + i as u64);
-            let (me, p, c) = (self.clone(), project.clone(), self.cancel.clone());
-            set.spawn(async move { me.run_one(spec, p, c).await });
-        }
-        let mut cands: Vec<AgentResult> = Vec::new();
-        while let Some(r) = set.join_next().await {
-            if let Ok(r) = r {
-                cands.push(r);
-            }
-        }
-        cands.sort_by(|a, b| a.id.cmp(&b.id));
-
-        // Phase 3: select. Candidates run with the kept tests restored.
         let base_grade = {
             let r = self.engine.check(project, base, &profile, "solve-base", Priority::Speculative, false).await?;
             (grade_of(&r, &|_| false), r)
         };
-        let mut live: Vec<(String, WorkspaceState, BTreeSet<String>)> = Vec::new();
-        for c in &cands {
-            let mut st = c.final_state.clone();
-            for (p, content) in &repro_files {
-                st = st.with_file(p, content.clone());
+        let esc = self.spec.escalation;
+        let sizes = crate::swarm::wave_sizes(k_p, esc);
+        let mut cands: Vec<AgentResult> = Vec::new();
+        let mut next = 0usize;
+        let mut note = String::new();
+        let mut sel: Option<(Vec<(String, WorkspaceState, BTreeSet<String>)>, Vec<Row>, Vec<String>, Vec<String>)> = None;
+        for (w, size) in sizes.iter().enumerate() {
+            if w > 0 && (self.cancel.is_cancelled() || self.budget.stopped().is_some()) {
+                break;
             }
-            let d = diff_lines(&start, &st);
-            if d.is_empty() {
+            let forced = if esc == crate::swarm::Escalation::Adaptive { self.wave_pc(w, sizes.len()) } else { None };
+            let (tok0, cost0) = (self.budget.tokens(), self.budget.cost_usd());
+            let mut set = tokio::task::JoinSet::new();
+            for i in next..next + size {
+                let mut spec = self.spec_for(off + i, Role::Worker, format!("{task}{note}"), start.clone(), vec![], tree.to_string());
+                spec.id = format!("patch-{i}");
+                if spec.temperature.is_some() && k_p > 1 {
+                    spec.temperature = Some(0.2 + 0.7 * i as f32 / (k_p - 1) as f32);
+                }
+                spec.seed = Some(1000 + i as u64);
+                if let Some(pc) = &forced {
+                    self.forced_pc.lock().insert(spec.id.clone(), pc.clone());
+                }
+                let (me, p, c) = (self.clone(), project.clone(), self.cancel.clone());
+                set.spawn(async move { me.run_one(spec, p, c).await });
+            }
+            next += size;
+            let model = self.wave_label(&forced);
+            let mut wave_res: Vec<AgentResult> = Vec::new();
+            while let Some(r) = set.join_next().await {
+                if let Ok(r) = r {
+                    wave_res.push(r);
+                }
+            }
+            wave_res.sort_by(|a, b| a.id.len().cmp(&b.id.len()).then(a.id.cmp(&b.id)));
+            cands.extend(wave_res.iter().cloned());
+            cands.sort_by(|a, b| a.id.len().cmp(&b.id.len()).then(a.id.cmp(&b.id)));
+
+            // Select among everything so far. Candidates run with the kept tests restored.
+            let mut live: Vec<(String, WorkspaceState, BTreeSet<String>)> = Vec::new();
+            for c in &cands {
+                let mut st = c.final_state.clone();
+                for (p, content) in &repro_files {
+                    st = st.with_file(p, content.clone());
+                }
+                let d = diff_lines(&start, &st);
+                if d.is_empty() {
+                    continue;
+                }
+                live.push((c.id.clone(), st, d));
+            }
+            if live.is_empty() {
+                sel = None;
+                self.record_wave(w, *size, vec![model], tok0, cost0, false);
+                if w + 1 < sizes.len() {
+                    let failed: Vec<&AgentResult> = wave_res.iter().collect();
+                    note = self.failure_note(&start, &failed);
+                }
                 continue;
             }
-            live.push((c.id.clone(), st, d));
-        }
-        if live.is_empty() {
-            let s = format!("solve: no candidate produced a change ({} reproduction test(s) kept)\n{}", repro_files.len(), notes.join("\n"));
-            return Ok((base.clone(), None, 0, s));
-        }
-        let checks = futures_join(live.iter().map(|(id, st, _)| self.engine.check(project, st, &profile, "solve-select", Priority::Speculative, false))).await;
-        // Columns: kept reproduction tests, then the other units seen.
-        let mut others: BTreeSet<String> = base_grade.1.units.iter().map(|u| u.unit.clone()).filter(|u| !is_repro(u)).collect();
-        for r in checks.iter().flatten() {
-            others.extend(r.units.iter().map(|u| u.unit.clone()).filter(|u| !is_repro(u)));
-        }
-        let mut columns: Vec<String> = repro_units.iter().map(|n| format!("repro:{n}")).collect();
-        columns.extend(others.iter().map(|u| format!("existing:{u}")));
-        let base_ok: HashSet<&str> = base_grade.1.units.iter().filter(|u| u.ok).map(|u| u.unit.as_str()).collect();
-        let mut rows: Vec<Row> = Vec::new();
-        for (i, (id, _, d)) in live.iter().enumerate() {
-            let chk = checks[i].as_ref().ok();
-            let mut passed = Vec::new();
-            for n in &repro_units {
-                passed.push(chk.map(|r| r.units.iter().any(|u| unit_matches(&u.unit, n) && u.ok)).unwrap_or(false));
+            let checks = futures_join(live.iter().map(|(_, st, _)| self.engine.check(project, st, &profile, "solve-select", Priority::Speculative, false))).await;
+            // Columns: kept reproduction tests, then the other units seen.
+            let mut others: BTreeSet<String> = base_grade.1.units.iter().map(|u| u.unit.clone()).filter(|u| !is_repro(u)).collect();
+            for r in checks.iter().flatten() {
+                others.extend(r.units.iter().map(|u| u.unit.clone()).filter(|u| !is_repro(u)));
             }
-            for o in &others {
-                passed.push(chk.map(|r| r.units.iter().any(|u| &u.unit == o && u.ok)).unwrap_or(false));
-            }
-            let (broke, detail) = match chk {
-                Some(r) => {
-                    let g = grade_of(r, &is_repro);
-                    let new_fail = g.failing.iter().filter(|t| !base_grade.0.failing.contains(*t)).count();
-                    let units_broke = r.units.iter().filter(|u| !is_repro(&u.unit) && base_ok.contains(u.unit.as_str()) && !u.ok).count();
-                    let b = if g.ran { new_fail.max(units_broke) } else { usize::MAX };
-                    (b, base_grade.0.improved_by(&g).1)
+            let mut columns: Vec<String> = repro_units.iter().map(|n| format!("repro:{n}")).collect();
+            columns.extend(others.iter().map(|u| format!("existing:{u}")));
+            let base_ok: HashSet<&str> = base_grade.1.units.iter().filter(|u| u.ok).map(|u| u.unit.as_str()).collect();
+            let mut rows: Vec<Row> = Vec::new();
+            let mut fail_notes: Vec<String> = Vec::new();
+            for (i, (id, _, d)) in live.iter().enumerate() {
+                let chk = checks[i].as_ref().ok();
+                let mut passed = Vec::new();
+                for n in &repro_units {
+                    passed.push(chk.map(|r| r.units.iter().any(|u| unit_matches(&u.unit, n) && u.ok)).unwrap_or(false));
                 }
-                None => (usize::MAX, "check failed".to_string()),
-            };
-            let agreement: f64 = live.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, o)| jaccard(d, &o.2)).sum();
-            rows.push(Row { id: id.clone(), repro_passed: passed.iter().take(repro_units.len()).filter(|b| **b).count(), passed, broke, lines: d.len(), agreement, detail });
+                for o in &others {
+                    passed.push(chk.map(|r| r.units.iter().any(|u| &u.unit == o && u.ok)).unwrap_or(false));
+                }
+                let (broke, detail) = match chk {
+                    Some(r) => {
+                        let g = grade_of(r, &is_repro);
+                        let new_fail = g.failing.iter().filter(|t| !base_grade.0.failing.contains(*t)).count();
+                        let units_broke = r.units.iter().filter(|u| !is_repro(&u.unit) && base_ok.contains(u.unit.as_str()) && !u.ok).count();
+                        let b = if g.ran { new_fail.max(units_broke) } else { usize::MAX };
+                        (b, base_grade.0.improved_by(&g).1)
+                    }
+                    None => (usize::MAX, "check failed".to_string()),
+                };
+                let gist = chk.and_then(|r| r.units.iter().find(|u| !u.ok).map(|u| format!("{}: {}", u.unit, crate::swarm::failure_gist(&u.output)))).unwrap_or_default();
+                let failing: Vec<String> = chk.map(|r| r.units.iter().flat_map(|u| u.failing.clone()).take(8).collect()).unwrap_or_default();
+                let files = changed_between(&start, &live[i].1);
+                fail_notes.push(format!("Attempt {id} failed.\nFailure output: {detail}; failing tests: {}\n{gist}\nIts diff: changed {} ({} added/removed lines)", failing.join(", "), files.join(", "), d.len()));
+                let agreement: f64 = live.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, o)| jaccard(d, &o.2)).sum();
+                rows.push(Row { id: id.clone(), repro_passed: passed.iter().take(repro_units.len()).filter(|b| **b).count(), passed, broke, lines: d.len(), agreement, detail });
+            }
+            let best = rank(&rows)[0];
+            let ok = rows[best].repro_passed == repro_units.len() && rows[best].broke == 0;
+            self.record_wave(w, *size, vec![model], tok0, cost0, ok);
+            if !ok && w + 1 < sizes.len() {
+                note = format!("\n\nAn earlier attempt failed this way; do not repeat it.\n{}", fail_notes[best]);
+                self.log(format!("wave {} did not verify; escalating", w + 1));
+            }
+            sel = Some((live, rows, columns, fail_notes));
+            if ok {
+                break;
+            }
         }
+        let Some((live, rows, columns, _)) = sel else {
+            let s = format!("solve: no candidate produced a change ({} reproduction test(s) kept)\n{}\n{}", repro_files.len(), notes.join("\n"), self.waves_text());
+            return Ok((base.clone(), None, 0, s));
+        };
         let order = rank(&rows);
         let best = order[0];
         let winner = &rows[best];
@@ -289,7 +334,7 @@ impl Swarm {
             table.push_str(&format!("[{i}] {c}\n"));
         }
         let mode = if repro_units.is_empty() { "no reproduction test was kept; selected on the existing test profile" } else { "selected on reproduction tests, then regressions, then diff size" };
-        let summary = format!("solve: selected {} of {} candidates ({mode}){}\n{}\n{}", winner.id, rows.len(), if ok { "" } else { "; no candidate fully passed" }, notes.join("\n"), table);
+        let summary = format!("solve: selected {} of {} candidates ({mode}){}\n{}\n{}{}", winner.id, rows.len(), if ok { "" } else { "; no candidate fully passed" }, notes.join("\n"), table, self.waves_text());
         let st = live.iter().find(|l| l.0 == winner.id).map(|l| l.1.clone()).unwrap_or_else(|| base.clone());
         Ok((st, Some(winner.id.clone()), verified_n, summary))
     }

@@ -101,6 +101,10 @@ pub struct RunArgs {
     /// move up a rung per failed verification. Default: [models] pool in the repo config.
     #[arg(long)]
     pub ladder: Vec<String>,
+    /// Fan-out and solve: "adaptive" (default) starts one worker and adds waves
+    /// only when verification fails; "all-at-once" starts every worker together.
+    #[arg(long)]
+    pub escalation: Option<String>,
 }
 
 fn stamp(t0: Instant) -> String {
@@ -121,7 +125,7 @@ pub async fn run(a: RunArgs, data_dir: Option<PathBuf>) -> anyhow::Result<i32> {
         "worker_model": a.worker_model, "worker_provider": a.worker_provider,
         "reviewer_model": a.reviewer_model, "reviewer_provider": a.reviewer_provider,
         "reflector_model": a.reflector_model, "reflector_provider": a.reflector_provider,
-        "batch": a.batch, "ladder": a.ladder,
+        "batch": a.batch, "ladder": a.ladder, "escalation": a.escalation,
     });
     let id = core.start(args).await?;
     let swarm = core.swarm(Some(&id)).expect("swarm");

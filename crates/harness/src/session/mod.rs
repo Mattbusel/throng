@@ -1668,6 +1668,9 @@ impl Session {
         let pc = self.inner.cfg.provider_config(&worker);
         let mut spec = SwarmSpec::new(self.inner.repo.clone(), goal, pattern, n, pc);
         spec.item_list = items;
+        if let Some(e) = self.inner.cfg.session.escalation.as_deref().and_then(|e| e.parse().ok()) {
+            spec.escalation = e;
+        }
         // Planner/reviewer models configured differently from the worker get their own lane.
         for (role, slot) in [("planner", &mut spec.planner), ("reviewer", &mut spec.reviewer)] {
             let m = self.model(role);

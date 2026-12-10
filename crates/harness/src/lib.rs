@@ -30,4 +30,4 @@ pub mod swarm;
 pub mod tools;
 pub mod traces;
 
-pub use swarm::{Ambition, Pattern, Swarm, SwarmResult, SwarmSpec};
+pub use swarm::{Ambition, Escalation, Pattern, Swarm, SwarmResult, SwarmSpec, WaveReport};

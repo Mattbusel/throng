@@ -165,6 +165,9 @@ struct StartArgs {
     /// Cost ladder candidates as provider/model; default: the repo config's pool.
     #[serde(default)]
     ladder: Vec<String>,
+    /// "adaptive" (default) or "all-at-once"; default from the session config.
+    #[serde(default)]
+    escalation: Option<String>,
 }
 
 fn d_pattern() -> String {
@@ -520,6 +523,12 @@ impl Core {
             }
         }
         spec.batch = a.batch;
+        {
+            let cfg = throng_harness::session::config::Config::load(&PathBuf::from(&a.repo));
+            if let Some(e) = a.escalation.clone().filter(|e| !e.is_empty()).or(cfg.session.escalation.clone()) {
+                spec.escalation = e.parse()?;
+            }
+        }
         // route = "auto": unless the user pinned a worker model, workers climb a
         // cost ladder built from --ladder or the repo config's model pool.
         if spec.worker.is_none() {

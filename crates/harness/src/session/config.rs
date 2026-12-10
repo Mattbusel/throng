@@ -162,6 +162,8 @@ pub struct SessionSection {
     /// Minimum mutation score (killed / (killed + survived)) on the changed
     /// lines for the hand-back gate, when there are mutants (Rust projects).
     pub mutation_gate: Option<f64>,
+    /// Swarm races: "adaptive" (default; one worker, more only on failure) or "all-at-once".
+    pub escalation: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -247,6 +249,7 @@ impl Config {
         }
         let (s, os) = (&mut self.session, &o.session);
         merge_opt(&mut s.mode, &os.mode);
+        merge_opt(&mut s.escalation, &os.escalation);
         merge_opt(&mut s.budget_usd, &os.budget_usd);
         merge_opt(&mut s.max_steps, &os.max_steps);
         merge_opt(&mut s.swarm_agents, &os.swarm_agents);
