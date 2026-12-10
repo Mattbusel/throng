@@ -138,6 +138,9 @@ pub struct RunArgs {
     /// Memory ceiling of one scenario run, MB.
     #[arg(long, default_value_t = 6144)]
     pub max_mem_mb: u64,
+    /// Compile processes per build (subject builds, test suites, blue's checks).
+    #[arg(long, default_value_t = 3)]
+    pub jobs: usize,
 }
 
 fn repo_root(repo: &Path) -> Result<PathBuf> {
@@ -227,6 +230,7 @@ pub async fn run(cmd: ArenaCmd, data_dir: Option<PathBuf>) -> Result<i32> {
             cfg.blue_max_steps = r.blue_steps;
             cfg.blue_time_limit_secs = r.blue_minutes * 60;
             cfg.run_limits.max_mem_mb = r.max_mem_mb;
+            cfg.subject.jobs = r.jobs.max(1);
             let mut a = open(&root, dd, cfg)?;
             let ms = a.run().await?;
             print!("{}", throng_arena::report::table(&ms));

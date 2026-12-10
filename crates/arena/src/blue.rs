@@ -133,6 +133,8 @@ pub struct BlueRun<'a> {
     pub sandbox: &'a dyn SimSandbox,
     /// A fake home for the sandbox to hide (never the user's).
     pub home: &'a Path,
+    /// Most compile processes per build job.
+    pub jobs: usize,
 }
 
 /// Run blue's swarm once; its result, cut to the surface, is the candidate.
@@ -143,7 +145,7 @@ pub async fn propose(r: BlueRun<'_>) -> Result<Candidate> {
     cfg.remote_cache = None;
     cfg.slots_per_project = 2;
     cfg.max_running = 1;
-    cfg.max_build_jobs = Some(3);
+    cfg.max_build_jobs = Some(r.jobs.max(1));
     cfg.job_timeout = Duration::from_secs(r.time_limit_secs.max(60));
     r.sandbox.apply(&mut cfg, r.home, r.data_dir);
     let engine = Engine::new(cfg);

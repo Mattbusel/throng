@@ -338,6 +338,7 @@ impl Arena {
             data_dir: &data,
             sandbox: self.sandbox.as_ref(),
             home: &blue_home,
+            jobs: self.cfg.subject.jobs,
         })
         .await;
         self.subject.remove_worktree(&view);
