@@ -1,0 +1,314 @@
+{
+  "name": "throng",
+  "displayName": "throng: verified agent swarms",
+  "description": "Run a swarm of coding agents on your repo. Every change goes through your real build and tests before you see it. Your keys or local models, no token markup.",
+  "version": "0.2.0",
+  "publisher": "tensorust",
+  "license": "MIT",
+  "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#0A0B0D",
+    "theme": "dark"
+  },
+  "homepage": "https://github.com/Mattbusel/throng",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Mattbusel/throng.git",
+    "directory": "editors/vscode"
+  },
+  "bugs": {
+    "url": "https://github.com/Mattbusel/throng/issues"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "AI",
+    "Chat",
+    "Programming Languages",
+    "Testing"
+  ],
+  "keywords": [
+    "ai",
+    "agents",
+    "swarm",
+    "coding agent",
+    "verified",
+    "tests",
+    "ollama",
+    "anthropic",
+    "openai",
+    "rust"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "throng",
+          "title": "throng",
+          "icon": "media/activity.svg"
+        }
+      ]
+    },
+    "views": {
+      "throng": [
+        {
+          "type": "webview",
+          "id": "throng.sidebar",
+          "name": "Swarm",
+          "icon": "media/activity.svg",
+          "contextualTitle": "throng"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "throng.start",
+        "title": "Start swarm",
+        "category": "throng",
+        "icon": "$(play)"
+      },
+      {
+        "command": "throng.improve",
+        "title": "Make it better",
+        "category": "throng",
+        "icon": "$(sparkle)"
+      },
+      {
+        "command": "throng.verify",
+        "title": "Verify workspace",
+        "category": "throng",
+        "icon": "$(beaker)"
+      },
+      {
+        "command": "throng.apply",
+        "title": "Apply verified change",
+        "category": "throng",
+        "icon": "$(check)"
+      },
+      {
+        "command": "throng.discard",
+        "title": "Discard proposed change",
+        "category": "throng",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "throng.openPanel",
+        "title": "Open swarm panel",
+        "category": "throng",
+        "icon": "$(screen-full)"
+      },
+      {
+        "command": "throng.stop",
+        "title": "Stop",
+        "category": "throng",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "throng.showDiff",
+        "title": "Show diff",
+        "category": "throng",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "throng.setApiKey",
+        "title": "Set API key",
+        "category": "throng",
+        "icon": "$(key)"
+      },
+      {
+        "command": "throng.demo",
+        "title": "Watch a demo swarm",
+        "category": "throng",
+        "icon": "$(play-circle)"
+      },
+      {
+        "command": "throng.install",
+        "title": "Install throng",
+        "category": "throng"
+      },
+      {
+        "command": "throng.restart",
+        "title": "Restart the throng server",
+        "category": "throng"
+      },
+      {
+        "command": "throng.showLog",
+        "title": "Show log",
+        "category": "throng"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "throng.openPanel",
+          "when": "view == throng.sidebar",
+          "group": "navigation@1"
+        },
+        {
+          "command": "throng.stop",
+          "when": "view == throng.sidebar && throng.running",
+          "group": "navigation@0"
+        },
+        {
+          "command": "throng.verify",
+          "when": "view == throng.sidebar",
+          "group": "1_actions@1"
+        },
+        {
+          "command": "throng.improve",
+          "when": "view == throng.sidebar",
+          "group": "1_actions@2"
+        },
+        {
+          "command": "throng.setApiKey",
+          "when": "view == throng.sidebar",
+          "group": "2_setup@1"
+        },
+        {
+          "command": "throng.demo",
+          "when": "view == throng.sidebar",
+          "group": "2_setup@2"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "throng.apply",
+          "when": "resourceScheme == throng-proposed && throng.canApply",
+          "group": "navigation@1"
+        },
+        {
+          "command": "throng.discard",
+          "when": "resourceScheme == throng-proposed",
+          "group": "navigation@2"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "throng.apply",
+          "when": "throng.canApply"
+        },
+        {
+          "command": "throng.discard",
+          "when": "throng.hasProposal"
+        },
+        {
+          "command": "throng.stop",
+          "when": "throng.running"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "throng.openPanel",
+        "key": "ctrl+alt+t",
+        "mac": "cmd+alt+t"
+      },
+      {
+        "command": "throng.start",
+        "key": "ctrl+alt+g",
+        "mac": "cmd+alt+g"
+      }
+    ],
+    "configuration": {
+      "title": "throng",
+      "properties": {
+        "throng.provider": {
+          "type": "string",
+          "default": "ollama",
+          "enum": [
+            "anthropic",
+            "openai",
+            "openrouter",
+            "gemini",
+            "ollama",
+            "lmstudio",
+            "openai-compatible"
+          ],
+          "enumDescriptions": [
+            "Anthropic API (ANTHROPIC_API_KEY)",
+            "OpenAI API (OPENAI_API_KEY)",
+            "OpenRouter (OPENROUTER_API_KEY)",
+            "Google Gemini (GEMINI_API_KEY)",
+            "Ollama on this machine, free, nothing leaves it",
+            "LM Studio on this machine",
+            "Any OpenAI-compatible server: set throng.baseUrl"
+          ],
+          "markdownDescription": "Model provider. Keys are kept in VS Code's secret storage (`throng: Set API key`) and reach the throng process only through its environment.",
+          "order": 0
+        },
+        "throng.model": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Model id, for example `claude-sonnet-5`, `gpt-5-mini` or `qwen3.5:9b`. Empty uses the provider's default (for Ollama, the first installed model).",
+          "order": 1
+        },
+        "throng.baseUrl": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Base URL for `openai-compatible` (and to override any provider's endpoint), for example `http://127.0.0.1:8000/v1`.",
+          "order": 2
+        },
+        "throng.agents": {
+          "type": "number",
+          "default": 8,
+          "minimum": 1,
+          "maximum": 5000,
+          "markdownDescription": "Agents per swarm. More agents try more approaches at once; the engine shares builds between them.",
+          "order": 3
+        },
+        "throng.budgetUsd": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "default": null,
+          "minimum": 0,
+          "markdownDescription": "Stop a swarm when it has spent this many US dollars. Empty means no cap. Local models cost nothing.",
+          "order": 4
+        },
+        "throng.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "markdownDescription": "Path to the `throng` binary. Empty: use the one bundled with this extension, then `PATH`, then `~/.cargo/bin`.",
+          "order": 5
+        },
+        "throng.dataDir": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "markdownDescription": "Where throng keeps its cache and run logs. Empty uses throng's default.",
+          "order": 6
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src test",
+    "test": "node test/server.test.mjs",
+    "package": "npm run build && vsce package --no-dependencies",
+    "vscode:prepublish": "node esbuild.mjs --production"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "@types/node": "^20.11.0",
+    "@types/vscode": "1.90.0",
+    "@types/ws": "^8.18.2",
+    "@vscode/vsce": "^3.7.0",
+    "esbuild": "^0.25.0",
+    "eslint": "^9.39.5",
+    "globals": "^17.12.0",
+    "typescript": "~5.9",
+    "typescript-eslint": "^8.71.0",
+    "ws": "^8.18.0"
+  }
+}

@@ -85,12 +85,32 @@ pub fn has_ui() -> bool {
     Assets::get("index.html").is_some()
 }
 
-pub async fn serve(core: Arc<Core>, port: u16, token: Option<String>) -> anyhow::Result<()> {
+pub async fn serve(core: Arc<Core>, port: u16, token: Option<String>, exit_with_stdin: bool) -> anyhow::Result<()> {
     let token = token.unwrap_or_else(|| format!("{:016x}", fastrand_u64()));
     let st = AppState { core, token: Arc::new(token.clone()) };
     let app = Router::new().route("/api/{cmd}", post(api)).route("/ws", get(ws)).fallback(get(assets)).with_state(st);
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
-    println!("throng bridge: http://127.0.0.1:{port}/?token={token}");
+    // `--port 0` picks a free port: report the real one. The first stdout line is
+    // JSON so tools that spawn the bridge (the VS Code extension) can read it.
+    let port = listener.local_addr()?.port();
+    let url = format!("http://127.0.0.1:{port}/?token={token}");
+    println!("{}", json!({"event": "listening", "port": port, "url": url, "version": crate::core::VERSION}));
+    println!("throng bridge: {url}");
+    {
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+    }
+    if exit_with_stdin {
+        // The parent holds our stdin open; when it exits (even by crashing) the
+        // pipe closes and the bridge goes with it instead of lingering.
+        std::thread::spawn(|| {
+            use std::io::Read;
+            let mut buf = [0u8; 256];
+            let mut stdin = std::io::stdin();
+            while matches!(stdin.read(&mut buf), Ok(n) if n > 0) {}
+            std::process::exit(0);
+        });
+    }
     axum::serve(listener, app).await?;
     Ok(())
 }

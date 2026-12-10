@@ -84,11 +84,16 @@ enum Cmd {
     Forged,
     /// Serve the UI and API on 127.0.0.1 (for headless testing or a browser).
     Serve {
+        /// Port on 127.0.0.1; 0 picks a free one. The first stdout line is JSON
+        /// with the real port: {"event":"listening","port":N,"url":"..."}.
         #[arg(long, default_value_t = 7878)]
         port: u16,
         /// Fixed access token (default: random, printed at start).
         #[arg(long)]
         token: Option<String>,
+        /// Exit when stdin closes (for editors that spawn the bridge).
+        #[arg(long)]
+        exit_with_stdin: bool,
     },
     /// Measure model throughput at several swarm sizes.
     BenchLlm(bench::LlmArgs),
@@ -195,9 +200,9 @@ fn main() {
                         println!("{}", serde_json::to_string_pretty(&forge::listing())?);
                         Ok(0)
                     }
-                    Cmd::Serve { port, token } => {
+                    Cmd::Serve { port, token, exit_with_stdin } => {
                         let core = core::Core::new(cli.data_dir.clone());
-                        bridge::serve(core, port, token).await?;
+                        bridge::serve(core, port, token, exit_with_stdin).await?;
                         Ok(0)
                     }
                     Cmd::BenchLlm(a) => bench::llm(a, cli.data_dir.clone()).await,

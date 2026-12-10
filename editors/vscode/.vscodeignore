@@ -1,0 +1,10 @@
+**
+!dist/extension.js
+!webview/**
+!media/**
+!bin/**
+!README.md
+!CHANGELOG.md
+!LICENSE
+!package.json
+webview/**/*.map
