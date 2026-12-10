@@ -38,10 +38,7 @@ async fn run(kind: &str, extra: &str, new_value: &str) -> throng_harness::sessio
     cfg.slots_per_project = 2;
     let engine = Engine::new(cfg);
     let m = Scripted::register(kind);
-    m.script(
-        LEAD,
-        vec![call("edit_file", json!({"path": "src/lib.rs", "old": "    1\n", "new": format!("    {new_value}\n")})), reply("Done.")],
-    );
+    m.script(LEAD, vec![call("edit_file", json!({"path": "src/lib.rs", "old": "    1\n", "new": format!("    {new_value}\n")})), reply("Done.")]);
     let config = Config::parse(&format!("[models]\nlead = \"{kind}/lead-model\"\nworker = \"{kind}/worker-model\"\n[session]\nfix_rounds = 0\n{extra}")).unwrap();
     let opts = SessionOptions {
         repo: repo.path().to_path_buf(),

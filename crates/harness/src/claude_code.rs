@@ -104,7 +104,8 @@ fn prompt(spec: &AgentSpec, baseline: Option<&Path>) -> String {
         Some(b) => format!("throng grade --repo . --baseline \"{}\"", b.display()),
         None => "throng grade --repo .".to_string(),
     };
-    let writable = if spec.writable.is_empty() { String::new() } else { format!("Only change files under {}; everything else is read-only and changes there are discarded. ", spec.writable.join(", ")) };
+    let writable =
+        if spec.writable.is_empty() { String::new() } else { format!("Only change files under {}; everything else is read-only and changes there are discarded. ", spec.writable.join(", ")) };
     let forged = crate::forge::brief();
     let forged = if forged.is_empty() { String::new() } else { format!("\n\n{forged}") };
     format!(
@@ -367,7 +368,6 @@ pub async fn run(spec: AgentSpec, rt: Runtime, work_root: &Path) -> AgentResult 
         lessons: vec![],
     }
 }
-
 
 /// Settings for a worker: hooks off, and every plugin the user has installed
 /// disabled (an LSP plugin would spawn a language server per worker copy).

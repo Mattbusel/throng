@@ -38,9 +38,7 @@ impl Topology {
         let mut lanes = detect_platform();
         if lanes.is_empty() {
             let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
-            lanes = (0..n)
-                .map(|i| Lane { index: i, core: i as u32, class: 0, perf: true, sibling: false })
-                .collect();
+            lanes = (0..n).map(|i| Lane { index: i, core: i as u32, class: 0, perf: true, sibling: false }).collect();
         }
         lanes.sort_by_key(|l| l.index);
         let max_class = lanes.iter().map(|l| l.class).max().unwrap_or(0);
@@ -155,9 +153,7 @@ fn physical_memory() -> Option<(u64, u64)> {
 
 #[cfg(windows)]
 fn detect_platform() -> Vec<Lane> {
-    use windows_sys::Win32::System::SystemInformation::{
-        GetSystemCpuSetInformation, SYSTEM_CPU_SET_INFORMATION,
-    };
+    use windows_sys::Win32::System::SystemInformation::{GetSystemCpuSetInformation, SYSTEM_CPU_SET_INFORMATION};
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
     let mut out = Vec::new();
     unsafe {
@@ -168,13 +164,7 @@ fn detect_platform() -> Vec<Lane> {
         }
         // u64 backing keeps the buffer suitably aligned for the struct.
         let mut buf = vec![0u64; (needed as usize).div_ceil(8)];
-        let ok = GetSystemCpuSetInformation(
-            buf.as_mut_ptr() as *mut SYSTEM_CPU_SET_INFORMATION,
-            needed,
-            &mut needed,
-            GetCurrentProcess(),
-            0,
-        );
+        let ok = GetSystemCpuSetInformation(buf.as_mut_ptr() as *mut SYSTEM_CPU_SET_INFORMATION, needed, &mut needed, GetCurrentProcess(), 0);
         if ok == 0 {
             return out;
         }
@@ -187,13 +177,7 @@ fn detect_platform() -> Vec<Lane> {
             }
             let cs = &info.Anonymous.CpuSet;
             if cs.Group == 0 && (cs.LogicalProcessorIndex as usize) < usize::BITS as usize {
-                out.push(Lane {
-                    index: cs.LogicalProcessorIndex as usize,
-                    core: cs.CoreIndex as u32,
-                    class: cs.EfficiencyClass,
-                    perf: false,
-                    sibling: false,
-                });
+                out.push(Lane { index: cs.LogicalProcessorIndex as usize, core: cs.CoreIndex as u32, class: cs.EfficiencyClass, perf: false, sibling: false });
             }
             off += info.Size as usize;
         }

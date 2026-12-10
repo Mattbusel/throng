@@ -25,12 +25,7 @@ fn provider_id(kind: &str) -> Option<&'static str> {
 }
 
 fn convert(p: &llm_prices::Price) -> Option<ModelPrice> {
-    Some(ModelPrice {
-        input: p.input?,
-        output: p.output?,
-        cache_read: p.cache_read,
-        cache_write: p.cache_write("5m").or_else(|| p.cache_write.first().map(|(_, v)| *v)),
-    })
+    Some(ModelPrice { input: p.input?, output: p.output?, cache_read: p.cache_read, cache_write: p.cache_write("5m").or_else(|| p.cache_write.first().map(|(_, v)| *v)) })
 }
 
 /// Price for a model on a provider kind; tries the provider-specific row, then a plain lookup.

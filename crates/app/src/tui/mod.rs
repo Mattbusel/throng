@@ -339,12 +339,22 @@ impl View {
             Some(Asking::Permission { key_hint, .. }) => format!("{AMBER}waiting for you:{RESET} {key_hint}"),
             Some(Asking::Question { typed, options, .. }) => {
                 if typed.is_empty() {
-                    format!("{AMBER}waiting for you:{RESET} {}type an answer, Enter to send, Esc to skip", if options.is_empty() { String::new() } else { format!("1-{} picks an option, or ", options.len()) })
+                    format!(
+                        "{AMBER}waiting for you:{RESET} {}type an answer, Enter to send, Esc to skip",
+                        if options.is_empty() { String::new() } else { format!("1-{} picks an option, or ", options.len()) }
+                    )
                 } else {
                     format!("{AMBER}answer:{RESET} {typed}▏")
                 }
             }
-            None => format!("{AMBER}{}{RESET} {}{DIM} · {}:{:02} · {} · esc to interrupt{RESET}", FRAMES[self.frame % FRAMES.len()], one_line(&self.phase, 60), secs / 60, secs % 60, status_bits(&self.status)),
+            None => format!(
+                "{AMBER}{}{RESET} {}{DIM} · {}:{:02} · {} · esc to interrupt{RESET}",
+                FRAMES[self.frame % FRAMES.len()],
+                one_line(&self.phase, 60),
+                secs / 60,
+                secs % 60,
+                status_bits(&self.status)
+            ),
         };
         if !self.typed_ahead.is_empty() && self.asking.is_none() {
             rows.push(format!("{DIM}next ❯{RESET} {}▏", one_line(&self.typed_ahead, 100)));
@@ -542,7 +552,13 @@ impl View {
                     wall_ms as f64 / 1000.0
                 ));
                 for (id, (st, last, _)) in sw.rows.iter().take(12) {
-                    let c = if *st == AgentState::Verified { GREEN } else if *st == AgentState::Failed { RED } else { GREY };
+                    let c = if *st == AgentState::Verified {
+                        GREEN
+                    } else if *st == AgentState::Failed {
+                        RED
+                    } else {
+                        GREY
+                    };
                     self.live.print(&format!("  {GREY}⎿{RESET} {id:<8} {c}{:?}{RESET} {DIM}{}{RESET}", st, one_line(last, 100)));
                 }
                 if let Some(v) = verified {
@@ -635,19 +651,20 @@ impl Tui {
         println!("{GREY}│{RESET} {ITAL}{BOLD}throng{RESET} {DIM}{} · session {}{}{RESET}", crate::core::VERSION, self.session.id(), if resumed { " (resumed)" } else { "" });
         println!("{GREY}│{RESET} {DIM}repo{RESET}    {}", self.repo.display());
         println!("{GREY}│{RESET} {DIM}lead{RESET}    {}  {DIM}worker{RESET} {}", st.model, self.session.model("worker"));
-        println!(
-            "{GREY}│{RESET} {DIM}mode{RESET}    {} {DIM}· {}{RESET}{}",
-            st.mode,
-            input::mode_blurb(self.session.mode()),
-            st.budget_usd.map(|b| format!(" · budget ${b:.2}")).unwrap_or_default()
-        );
+        println!("{GREY}│{RESET} {DIM}mode{RESET}    {} {DIM}· {}{RESET}{}", st.mode, input::mode_blurb(self.session.mode()), st.budget_usd.map(|b| format!(" · budget ${b:.2}")).unwrap_or_default());
         let lead = self.session.model("lead");
         let ollama_ok = env["ollama"]["reachable"].as_bool() == Some(true);
         let engine = format!("{lanes} cpu lanes · profiles {}", self.session.project().profiles.iter().map(|p| p.name.clone()).collect::<Vec<_>>().join(", "));
         println!("{GREY}│{RESET} {DIM}engine{RESET}  {engine}");
         if lead.provider == "ollama" {
             let have = env["ollama"]["models"].as_array().map(|a| a.iter().any(|m| m.as_str() == Some(lead.model.as_str()))).unwrap_or(false);
-            let note = if !ollama_ok { format!("{AMBER}ollama is not running{RESET}") } else if !have { format!("{AMBER}{} is not pulled (ollama pull {}){RESET}", lead.model, lead.model) } else { format!("{DIM}local model, $0{RESET}") };
+            let note = if !ollama_ok {
+                format!("{AMBER}ollama is not running{RESET}")
+            } else if !have {
+                format!("{AMBER}{} is not pulled (ollama pull {}){RESET}", lead.model, lead.model)
+            } else {
+                format!("{DIM}local model, $0{RESET}")
+            };
             println!("{GREY}│{RESET} {DIM}ollama{RESET}  {note}");
         }
         let k = self.core.knowledge(&self.repo).view();
@@ -905,7 +922,15 @@ impl Tui {
                         println!("{DIM}no swarm yet in this session{RESET}");
                     }
                     for a in rows {
-                        println!("  {:<10} {:<9} {DIM}{} steps · {} tokens · {} file(s){RESET} {}", a.id, format!("{:?}", a.state).to_lowercase(), a.steps, a.tokens, a.files, one_line(if a.summary.is_empty() { &a.detail } else { &a.summary }, 70));
+                        println!(
+                            "  {:<10} {:<9} {DIM}{} steps · {} tokens · {} file(s){RESET} {}",
+                            a.id,
+                            format!("{:?}", a.state).to_lowercase(),
+                            a.steps,
+                            a.tokens,
+                            a.files,
+                            one_line(if a.summary.is_empty() { &a.detail } else { &a.summary }, 70)
+                        );
                     }
                 }
             }
@@ -968,7 +993,8 @@ impl Tui {
                     self.legacy.swarm(&arg, None).await;
                 }
             }
-            "knowledge" | "learned" | "k" | "improve" | "better" | "make-better" | "rounds" | "aim" | "ambition" | "tools" | "installed" | "dismiss" | "forget" | "pattern" | "provider" | "key" | "url" | "steps" | "verbose" | "app" | "ui" | "mcp" | "agent" | "cls" => {
+            "knowledge" | "learned" | "k" | "improve" | "better" | "make-better" | "rounds" | "aim" | "ambition" | "tools" | "installed" | "dismiss" | "forget" | "pattern" | "provider" | "key"
+            | "url" | "steps" | "verbose" | "app" | "ui" | "mcp" | "agent" | "cls" => {
                 return self.legacy.command(cmd).await;
             }
             other => println!("{RED}unknown command /{other}{RESET} {DIM}(try /help){RESET}"),

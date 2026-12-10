@@ -60,11 +60,7 @@ pub fn on_path(name: &str) -> bool {
     if bin.is_empty() || bin.contains(['/', '\\']) {
         return false;
     }
-    let exts: Vec<String> = if cfg!(windows) {
-        std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into()).split(';').map(|e| e.to_lowercase()).collect()
-    } else {
-        vec![String::new()]
-    };
+    let exts: Vec<String> = if cfg!(windows) { std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into()).split(';').map(|e| e.to_lowercase()).collect() } else { vec![String::new()] };
     let path = std::env::var_os("PATH").unwrap_or_default();
     std::env::split_paths(&path).any(|d| exts.iter().any(|e| d.join(format!("{bin}{e}")).is_file()) || d.join(&bin).is_file())
 }

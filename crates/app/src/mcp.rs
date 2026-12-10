@@ -288,13 +288,19 @@ async fn call(core: &Arc<Core>, name: &str, a: &Value) -> Result<Value> {
                 .iter()
                 .map(|it| match it["kind"].as_str().unwrap_or("") {
                     "text" => format!("[text] {}", clip(it["text"].as_str().unwrap_or("").trim(), 1500)),
-                    "tool" => format!(
-                        "[tool {}] {} -> {}{}",
-                        it["name"].as_str().unwrap_or(""),
-                        clip(it["args"].as_str().unwrap_or(""), 300),
-                        match it["ok"].as_bool() { Some(true) => "ok: ", Some(false) => "error: ", None => "(running)" },
-                        clip(it["result"].as_str().unwrap_or(""), 800)
-                    ) + &it["diff"].as_str().map(|d| format!("\n{}", clip(d, 3000))).unwrap_or_default(),
+                    "tool" => {
+                        format!(
+                            "[tool {}] {} -> {}{}",
+                            it["name"].as_str().unwrap_or(""),
+                            clip(it["args"].as_str().unwrap_or(""), 300),
+                            match it["ok"].as_bool() {
+                                Some(true) => "ok: ",
+                                Some(false) => "error: ",
+                                None => "(running)",
+                            },
+                            clip(it["result"].as_str().unwrap_or(""), 800)
+                        ) + &it["diff"].as_str().map(|d| format!("\n{}", clip(d, 3000))).unwrap_or_default()
+                    }
                     "check" => format!("[check] {}", it["check"]["summary"].as_str().unwrap_or("")),
                     "state" => format!("[state] {} {}", it["state"].as_str().unwrap_or(""), it["detail"].as_str().unwrap_or("")),
                     "guard" => format!("[guard] {}", it["event"]["detail"].as_str().unwrap_or("")),
@@ -304,7 +310,15 @@ async fn call(core: &Arc<Core>, name: &str, a: &Value) -> Result<Value> {
                 })
                 .collect();
             let row = &v["row"];
-            Ok(text(format!("{} ({}) state={} steps={} tokens={}\n\n{}", agent, row["role"].as_str().unwrap_or("?"), row["state"].as_str().unwrap_or("?"), row["steps"], row["tokens"], lines.join("\n\n"))))
+            Ok(text(format!(
+                "{} ({}) state={} steps={} tokens={}\n\n{}",
+                agent,
+                row["role"].as_str().unwrap_or("?"),
+                row["state"].as_str().unwrap_or("?"),
+                row["steps"],
+                row["tokens"],
+                lines.join("\n\n")
+            )))
         }
         "throng_apply" => {
             let files = core.apply(s("id").as_deref())?;

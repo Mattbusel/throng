@@ -29,10 +29,7 @@ async fn run(kind: &str, tweak: impl FnOnce(&mut SwarmSpec)) -> (Arc<Scripted>, 
     let engine = Engine::new(EngineConfig::default_in(data.path().to_path_buf()));
     let m = Scripted::register(kind);
     m.script("planner-0", vec![call("finish", json!({"summary": "[\"change value() to 2 in src/lib.rs\"]"}))]);
-    m.script(
-        "agent w-",
-        vec![call("edit_file", json!({"path": "src/lib.rs", "old": "    1\n", "new": "    2\n"})), call("check", json!({})), call("finish", json!({"summary": "done"}))],
-    );
+    m.script("agent w-", vec![call("edit_file", json!({"path": "src/lib.rs", "old": "    1\n", "new": "    2\n"})), call("check", json!({})), call("finish", json!({"summary": "done"}))]);
     m.script("agent r-", vec![call("check", json!({})), call("finish", json!({"summary": "ok"}))]);
     m.script("", vec![reply("done")]);
     let mut spec = SwarmSpec::new(repo.path().to_path_buf(), "make value 2", Pattern::Pipeline, 1, pc(kind, "main-model"));

@@ -115,12 +115,8 @@ impl Plan {
             .map(|n| format!("src/{n}"))
             .collect();
         src_files.sort();
-        let mut test_files: Vec<String> = std::fs::read_dir(src.join("tests"))?
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().to_string())
-            .filter(|n| n.ends_with(".rs"))
-            .map(|n| format!("tests/{n}"))
-            .collect();
+        let mut test_files: Vec<String> =
+            std::fs::read_dir(src.join("tests"))?.flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n.ends_with(".rs")).map(|n| format!("tests/{n}")).collect();
         test_files.sort();
         Ok(Plan { src_files, test_files })
     }
@@ -181,16 +177,7 @@ fn finish_round(name: &str, wall: Duration, cpu_ms: u64, samples: Vec<CheckSampl
     let max = ms.iter().copied().max().unwrap_or(0);
     let r = RoundResult { name: name.into(), wall_ms: wall.as_millis() as u64, cpu_ms, samples, p50_ms: p50, p95_ms: p95, max_ms: max };
     let passed: Vec<String> = r.samples.iter().map(|s| format!("{}{}", s.passed, if s.ok { "" } else { "!" })).collect();
-    eprintln!(
-        "  {:<9} wall {:>7} ms  cpu {:>8} ms  p50 {:>6}  p95 {:>6}  max {:>6}  passed/agent [{}]",
-        r.name,
-        r.wall_ms,
-        r.cpu_ms,
-        r.p50_ms,
-        r.p95_ms,
-        r.max_ms,
-        passed.join(" ")
-    );
+    eprintln!("  {:<9} wall {:>7} ms  cpu {:>8} ms  p50 {:>6}  p95 {:>6}  max {:>6}  passed/agent [{}]", r.name, r.wall_ms, r.cpu_ms, r.p50_ms, r.p95_ms, r.max_ms, passed.join(" "));
     r
 }
 
@@ -310,10 +297,7 @@ async fn naive_check(dir: &Path, agent: usize, offline_env: &[(String, String)])
     if ABORTED.load(Ordering::SeqCst) {
         job.terminate();
     }
-    let mut env: Vec<(String, String)> = vec![
-        ("CARGO_TARGET_DIR".into(), dir.join("target").to_string_lossy().to_string()),
-        ("CARGO_TERM_COLOR".into(), "never".into()),
-    ];
+    let mut env: Vec<(String, String)> = vec![("CARGO_TARGET_DIR".into(), dir.join("target").to_string_lossy().to_string()), ("CARGO_TERM_COLOR".into(), "never".into())];
     env.extend_from_slice(offline_env);
     let args: Vec<String> = vec!["test".into(), "--no-fail-fast".into()];
     let r = run_in_job(&job, Spawn { program: "cargo", args: &args, cwd: dir, env: &env, timeout: Duration::from_secs(3600) }, &Token::default()).await;
@@ -350,11 +334,15 @@ async fn run_naive(a: &Args, plan: &Plan) -> Result<ModeResult> {
             }
         }
         let t = Instant::now();
-        let futs: Vec<_> = wts.iter().enumerate().map(|(i, wt)| {
-            let wt = wt.clone();
-            let off = offline.clone();
-            tokio::spawn(async move { naive_check(&wt, i, &off).await })
-        }).collect();
+        let futs: Vec<_> = wts
+            .iter()
+            .enumerate()
+            .map(|(i, wt)| {
+                let wt = wt.clone();
+                let off = offline.clone();
+                tokio::spawn(async move { naive_check(&wt, i, &off).await })
+            })
+            .collect();
         let mut samples = Vec::new();
         let mut cpu = 0;
         for f in futs {

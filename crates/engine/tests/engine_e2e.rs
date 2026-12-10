@@ -32,10 +32,7 @@ async fn test_impact_cache_coalescing_and_failures() {
     let s0 = WorkspaceState::new(base.clone());
 
     // Two agents ask for the same state at once: one run, one coalesced (or hit).
-    let (a, b) = tokio::join!(
-        engine.check(&project, &s0, "test", "a1", Priority::Blocking, false),
-        engine.check(&project, &s0, "test", "a2", Priority::Blocking, false)
-    );
+    let (a, b) = tokio::join!(engine.check(&project, &s0, "test", "a1", Priority::Blocking, false), engine.check(&project, &s0, "test", "a2", Priority::Blocking, false));
     let (a, b) = (a.unwrap(), b.unwrap());
     assert!(
         a.ok && b.ok,
@@ -83,10 +80,8 @@ async fn test_impact_cache_coalescing_and_failures() {
     assert_eq!(r.outcome, Outcome::Hit);
 
     // Commands run in a slot and report files they changed.
-    let out = engine
-        .run_command(&project, &s0, "a1", vec![if cfg!(windows) { "echo hi> made.txt".into() } else { "echo hi > made.txt".into() }], std::time::Duration::from_secs(60), false)
-        .await
-        .unwrap();
+    let out =
+        engine.run_command(&project, &s0, "a1", vec![if cfg!(windows) { "echo hi> made.txt".into() } else { "echo hi > made.txt".into() }], std::time::Duration::from_secs(60), false).await.unwrap();
     assert_eq!(out.exit_code, 0, "{}", out.output);
     assert_eq!(out.changed_paths, vec!["made.txt".to_string()]);
 

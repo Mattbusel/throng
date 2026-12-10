@@ -29,12 +29,7 @@ pub fn detect_profiles(root: &Path) -> Vec<Profile> {
         vec![prof("test", "mvn -q test", &["pom.xml", "**/*.java", "**/*.kt", "**/*.xml", "**/*.properties"], &[])]
     } else if has("build.gradle") || has("build.gradle.kts") {
         let cmd = if has("gradlew") || has("gradlew.bat") { "./gradlew test -q" } else { "gradle test -q" };
-        vec![prof(
-            "test",
-            cmd,
-            &["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "gradle.properties", "**/*.java", "**/*.kt"],
-            &[],
-        )]
+        vec![prof("test", cmd, &["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "gradle.properties", "**/*.java", "**/*.kt"], &[])]
     } else if has_ext(root, &["sln", "csproj"]) {
         vec![prof("test", "dotnet test", &["**/*.sln", "**/*.csproj", "**/*.cs", "**/*.fs", "**/*.props", "**/*.targets"], &[])]
     } else if has("Gemfile") && (root.join("spec").is_dir() || root.join("test").is_dir()) {
@@ -52,21 +47,13 @@ pub fn detect_profiles(root: &Path) -> Vec<Profile> {
 }
 
 fn has_ext(root: &Path, exts: &[&str]) -> bool {
-    std::fs::read_dir(root)
-        .map(|rd| {
-            rd.flatten().any(|e| {
-                e.path().extension().and_then(|x| x.to_str()).map(|x| exts.iter().any(|w| x.eq_ignore_ascii_case(w))).unwrap_or(false)
-            })
-        })
-        .unwrap_or(false)
+    std::fs::read_dir(root).map(|rd| rd.flatten().any(|e| e.path().extension().and_then(|x| x.to_str()).map(|x| exts.iter().any(|w| x.eq_ignore_ascii_case(w))).unwrap_or(false))).unwrap_or(false)
 }
 
 fn makefile_has_test(root: &Path) -> bool {
-    ["Makefile", "makefile", "GNUmakefile"].iter().any(|f| {
-        std::fs::read_to_string(root.join(f))
-            .map(|t| t.lines().any(|l| l.trim_end() == "test:" || l.starts_with("test:") && !l.starts_with("test:=")))
-            .unwrap_or(false)
-    })
+    ["Makefile", "makefile", "GNUmakefile"]
+        .iter()
+        .any(|f| std::fs::read_to_string(root.join(f)).map(|t| t.lines().any(|l| l.trim_end() == "test:" || l.starts_with("test:") && !l.starts_with("test:="))).unwrap_or(false))
 }
 
 fn node(root: &Path) -> Vec<Profile> {

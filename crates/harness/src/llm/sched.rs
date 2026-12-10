@@ -33,7 +33,15 @@ pub struct BudgetState {
 
 impl BudgetState {
     pub fn new(cfg: Budget) -> BudgetState {
-        BudgetState { cfg, tokens: AtomicU64::new(0), cost_micro: AtomicU64::new(0), per_agent: Mutex::new(HashMap::new()), per_model: Mutex::new(HashMap::new()), stopped: AtomicBool::new(false), reason: Mutex::new(None) }
+        BudgetState {
+            cfg,
+            tokens: AtomicU64::new(0),
+            cost_micro: AtomicU64::new(0),
+            per_agent: Mutex::new(HashMap::new()),
+            per_model: Mutex::new(HashMap::new()),
+            stopped: AtomicBool::new(false),
+            reason: Mutex::new(None),
+        }
     }
     pub fn tokens(&self) -> u64 {
         self.tokens.load(Ordering::Relaxed)

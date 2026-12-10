@@ -51,8 +51,12 @@ fn fake_stdio_server_entry() {
         let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
         if let Some(r) = rpc_reply(&msg) {
             let mut out = std::io::stdout().lock();
-            writeln!(out, "
-{r}").unwrap();
+            writeln!(
+                out,
+                "
+{r}"
+            )
+            .unwrap();
             out.flush().unwrap();
         }
     }
@@ -240,15 +244,7 @@ async fn ask_mode_prompts_once_per_mcp_tool_and_denial_blocks() {
     write(repo.path(), ".mcp.json", &mcp.to_string());
 
     let m = Scripted::register("mock-mcp");
-    m.script(
-        "You are throng",
-        vec![
-            call("mcp__fake__echo", json!({"text": "one"})),
-            call("mcp__fake__echo", json!({"text": "two"})),
-            call("mcp__fake__boom", json!({})),
-            reply("done"),
-        ],
-    );
+    m.script("You are throng", vec![call("mcp__fake__echo", json!({"text": "one"})), call("mcp__fake__echo", json!({"text": "two"})), call("mcp__fake__boom", json!({})), reply("done")]);
     let mut cfg = EngineConfig::default_in(data.path().to_path_buf());
     cfg.slots_per_project = 2;
     let engine = Engine::new(cfg);

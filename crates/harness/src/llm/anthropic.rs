@@ -48,8 +48,7 @@ pub const CACHE_WRITE_MULT: f64 = 1.25;
 /// Full price row for an Anthropic model, cache rates included. Rows that
 /// lack cache rates get Anthropic's standard multipliers.
 pub fn anthropic_model_price(model: &str) -> Option<pricing::ModelPrice> {
-    let p = pricing::price_for("anthropic", model)
-        .or_else(|| anthropic_price(model).map(|(input, output)| pricing::ModelPrice { input, output, cache_read: None, cache_write: None }))?;
+    let p = pricing::price_for("anthropic", model).or_else(|| anthropic_price(model).map(|(input, output)| pricing::ModelPrice { input, output, cache_read: None, cache_write: None }))?;
     Some(pricing::ModelPrice { cache_read: p.cache_read.or(Some(p.input * CACHE_READ_MULT)), cache_write: p.cache_write.or(Some(p.input * CACHE_WRITE_MULT)), ..p })
 }
 
@@ -152,8 +151,7 @@ pub(crate) fn build_body(req: &ChatRequest) -> serde_json::Value {
         "stream": true,
     });
     if !req.tools.is_empty() {
-        let mut tools: Vec<serde_json::Value> =
-            req.tools.iter().map(|t| json!({"name": t.name, "description": t.description, "input_schema": t.parameters, "eager_input_streaming": true})).collect();
+        let mut tools: Vec<serde_json::Value> = req.tools.iter().map(|t| json!({"name": t.name, "description": t.description, "input_schema": t.parameters, "eager_input_streaming": true})).collect();
         if let Some(last) = tools.last_mut() {
             last["cache_control"] = ephemeral();
             left -= 1;
@@ -307,15 +305,7 @@ impl Provider for Anthropic {
         };
         let t0 = Instant::now();
         let body = build_body(req);
-        let resp = self
-            .http
-            .post(format!("{}/v1/messages", self.base))
-            .header("x-api-key", key)
-            .header("anthropic-version", "2023-06-01")
-            .json(&body)
-            .send()
-            .await
-            .map_err(ProviderError::network)?;
+        let resp = self.http.post(format!("{}/v1/messages", self.base)).header("x-api-key", key).header("anthropic-version", "2023-06-01").json(&body).send().await.map_err(ProviderError::network)?;
         let status = resp.status().as_u16();
         if status != 200 {
             let ra = retry_after(resp.headers());

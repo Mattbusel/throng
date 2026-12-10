@@ -33,12 +33,16 @@ pub async fn run(data_dir: Option<PathBuf>) -> anyhow::Result<i32> {
     // Job objects: spawn, pin, account.
     let job = std::sync::Arc::new(throng_engine::proc::JobObject::new(throng_engine::proc::mask_of(&[0]), true)?);
     let (p, a): (&str, Vec<String>) = if cfg!(windows) { ("cmd", vec!["/C".into(), "echo pinned".into()]) } else { ("sh", vec!["-c".into(), "echo pinned".into()]) };
-    let c = throng_engine::proc::run_in_job(&job, throng_engine::proc::Spawn { program: p, args: &a, cwd: &std::env::temp_dir(), env: &[], timeout: Duration::from_secs(20) }, &Default::default()).await;
-    report("job object spawn + pin", match c {
-        Ok(c) if c.exit_code == 0 && c.output.contains("pinned") => Ok("child ran pinned to lane 0 at below-normal priority".into()),
-        Ok(c) => Err(format!("exit {} output {:?}", c.exit_code, c.output)),
-        Err(e) => Err(format!("{e:#}")),
-    });
+    let c =
+        throng_engine::proc::run_in_job(&job, throng_engine::proc::Spawn { program: p, args: &a, cwd: &std::env::temp_dir(), env: &[], timeout: Duration::from_secs(20) }, &Default::default()).await;
+    report(
+        "job object spawn + pin",
+        match c {
+            Ok(c) if c.exit_code == 0 && c.output.contains("pinned") => Ok("child ran pinned to lane 0 at below-normal priority".into()),
+            Ok(c) => Err(format!("exit {} output {:?}", c.exit_code, c.output)),
+            Err(e) => Err(format!("{e:#}")),
+        },
+    );
 
     let g = Guard::new(GuardPolicy::default());
     let blocks = ["git push origin main", "gh pr create", "curl https://example.com", "type .env", "cmdkey /list"].iter().all(|c| matches!(g.classify_command(c), Verdict::Block { .. }));

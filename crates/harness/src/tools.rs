@@ -218,13 +218,7 @@ impl ToolCtx {
                 };
                 let m = glob_matcher(arg(a, "glob"));
                 let st = self.state();
-                let files: Vec<String> = st
-                    .files()
-                    .into_iter()
-                    .map(|f| f.0)
-                    .filter(|p| m.as_ref().map(|m| m.is_match(p)).unwrap_or(true))
-                    .filter(|p| !crate::guard::is_secret_path(p))
-                    .collect();
+                let files: Vec<String> = st.files().into_iter().map(|f| f.0).filter(|p| m.as_ref().map(|m| m.is_match(p)).unwrap_or(true)).filter(|p| !crate::guard::is_secret_path(p)).collect();
                 let mut hits: Vec<(String, usize, String)> = files
                     .par_iter()
                     .flat_map_iter(|p| {
@@ -262,11 +256,8 @@ impl ToolCtx {
                     .unwrap_or(crate::repomap::DEFAULT_TOOL_TOKENS)
                     .clamp(100, 32_000);
                 let map = crate::repomap::RepoMap::from_state(&self.state());
-                let header = format!(
-                    "Repository map ({} files, {} symbols; most important first; `line: signature`, members indented under their impl/class):\n",
-                    map.files().len(),
-                    map.symbol_count()
-                );
+                let header =
+                    format!("Repository map ({} files, {} symbols; most important first; `line: signature`, members indented under their impl/class):\n", map.files().len(), map.symbol_count());
                 let body = map.render(focus, max_tokens.saturating_sub(header.len().div_ceil(crate::repomap::CHARS_PER_TOKEN)));
                 if body.is_empty() {
                     ToolOut::ok("no symbols found: the workspace has no source files the map understands (use list_files and search instead)")
@@ -424,14 +415,18 @@ impl ToolCtx {
                     ToolOut::ok(msgs.iter().map(|m| format!("[{} -> {}] {}", m.from, m.to, m.text)).collect::<Vec<_>>().join("\n"))
                 }
             }
-            "finish" => ToolOut { ok: true, content: "finished".into(), finish: Some(match a.get("summary") {
-                Some(Value::String(s)) => s.clone(),
-                Some(v @ (Value::Array(_) | Value::Object(_))) => v.to_string(),
-                Some(Value::Null) | None => "done".to_string(),
-                Some(other) => other.to_string(),
-            }), diff: None },
+            "finish" => ToolOut {
+                ok: true,
+                content: "finished".into(),
+                finish: Some(match a.get("summary") {
+                    Some(Value::String(s)) => s.clone(),
+                    Some(v @ (Value::Array(_) | Value::Object(_))) => v.to_string(),
+                    Some(Value::Null) | None => "done".to_string(),
+                    Some(other) => other.to_string(),
+                }),
+                diff: None,
+            },
             other => ToolOut::err(format!("unknown tool '{other}'. Available: list_files, read_file, search, repo_map, edit_file, write_file, check, run, note, post, read_messages, finish")),
         }
     }
 }
-

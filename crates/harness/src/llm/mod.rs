@@ -268,12 +268,7 @@ fn registered(kind: &str) -> Option<Arc<dyn Provider>> {
 }
 
 pub(crate) fn http_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(10))
-        .timeout(std::time::Duration::from_secs(900))
-        .pool_max_idle_per_host(256)
-        .build()
-        .expect("http client")
+    reqwest::Client::builder().connect_timeout(std::time::Duration::from_secs(10)).timeout(std::time::Duration::from_secs(900)).pool_max_idle_per_host(256).build().expect("http client")
 }
 
 pub(crate) fn retry_after(h: &reqwest::header::HeaderMap) -> Option<u64> {

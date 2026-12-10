@@ -12,9 +12,7 @@ pub struct Ollama {
 
 impl Ollama {
     pub fn new(base: Option<String>) -> Ollama {
-        let base = base
-            .or_else(|| std::env::var("OLLAMA_HOST").ok().map(|h| if h.starts_with("http") { h } else { format!("http://{h}") }))
-            .unwrap_or_else(|| "http://127.0.0.1:11434".into());
+        let base = base.or_else(|| std::env::var("OLLAMA_HOST").ok().map(|h| if h.starts_with("http") { h } else { format!("http://{h}") })).unwrap_or_else(|| "http://127.0.0.1:11434".into());
         Ollama { base: base.trim_end_matches('/').to_string(), http: http_client() }
     }
     pub fn base(&self) -> &str {
@@ -94,11 +92,7 @@ impl Provider for Ollama {
             body["think"] = json!(false);
         }
         if req.native_tools && !req.tools.is_empty() {
-            body["tools"] = json!(req
-                .tools
-                .iter()
-                .map(|t| json!({"type": "function", "function": {"name": t.name, "description": t.description, "parameters": t.parameters}}))
-                .collect::<Vec<_>>());
+            body["tools"] = json!(req.tools.iter().map(|t| json!({"type": "function", "function": {"name": t.name, "description": t.description, "parameters": t.parameters}})).collect::<Vec<_>>());
         }
         let resp = self.http.post(format!("{}/api/chat", self.base)).json(&body).send().await.map_err(ProviderError::network)?;
         let status = resp.status().as_u16();

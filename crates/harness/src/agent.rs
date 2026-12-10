@@ -6,13 +6,13 @@ use crate::compact;
 use crate::events::{AgentState, CheckBrief, SwarmEvent};
 use crate::llm::sched::{BudgetState, LlmError, LlmScheduler};
 use crate::llm::{ChatRequest, Message, ToolCall};
+use crate::swarm::{changed_between, measurable_gain};
 use crate::tools::{self, Emit, ToolCtx};
 use regex::Regex;
 use serde_json::Value;
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 use throng_engine::proc::tokio_util_cancel::Token;
-use crate::swarm::{changed_between, measurable_gain};
 use throng_engine::tree::WorkspaceState;
 use throng_engine::{CheckResult, Engine, Priority, Project};
 
@@ -174,7 +174,12 @@ fn system_prompt(spec: &AgentSpec, rt: &Runtime) -> String {
             s.push_str(&format!("- {}({}): {}\n", t.name, props, t.description));
         }
     }
-    s.push_str(&format!("\nRepository: {} ({:?} project). Check profiles: {}.\n", rt.project.name, rt.project.kind, rt.project.profiles.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ")));
+    s.push_str(&format!(
+        "\nRepository: {} ({:?} project). Check profiles: {}.\n",
+        rt.project.name,
+        rt.project.kind,
+        rt.project.profiles.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ")
+    ));
     if spec.role == Role::Worker {
         s.push_str(&repo_map_section(&spec.start, &format!("{}\n{}", spec.task, spec.goal), crate::repomap::DEFAULT_PROMPT_TOKENS));
     }
@@ -254,10 +259,13 @@ const ARG_KEYS: &[&str] = &["path", "old", "new", "content", "pattern", "glob", 
 fn salvage_args(s: &str) -> Option<Value> {
     static KEY: OnceLock<Regex> = OnceLock::new();
     let re = KEY.get_or_init(|| Regex::new(&format!(r#""({})"\s*:\s*"#, ARG_KEYS.join("|"))).unwrap());
-    let hits: Vec<(usize, usize, String)> = re.captures_iter(s).map(|c| {
-        let m = c.get(0).unwrap();
-        (m.start(), m.end(), c[1].to_string())
-    }).collect();
+    let hits: Vec<(usize, usize, String)> = re
+        .captures_iter(s)
+        .map(|c| {
+            let m = c.get(0).unwrap();
+            (m.start(), m.end(), c[1].to_string())
+        })
+        .collect();
     if hits.is_empty() {
         return None;
     }
@@ -423,9 +431,14 @@ fn parse_loose_calls(text: &str, start_id: usize) -> Vec<ToolCall> {
         static NAMED: OnceLock<Regex> = OnceLock::new();
         static CHILD: OnceLock<Regex> = OnceLock::new();
         let named = NAMED.get_or_init(|| Regex::new(r#"<([a-z_]+)((?:\s+[A-Za-z_]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(/?)>"#).unwrap());
-        let child = CHILD.get_or_init(|| Regex::new(r#"(?s)<([a-z_]+)>
+        let child = CHILD.get_or_init(|| {
+            Regex::new(
+                r#"(?s)<([a-z_]+)>
 ?(.*?)
-?</([a-z_]+)>"#).unwrap());
+?</([a-z_]+)>"#,
+            )
+            .unwrap()
+        });
         let mut pos = 0;
         while let Some(c) = named.captures_at(text, pos) {
             let m = c.get(0).unwrap();
@@ -680,14 +693,7 @@ pub async fn run_agent(spec: AgentSpec, rt: Runtime) -> AgentResult {
                 set_state(AgentState::Blocked, &out.content);
                 last_state = AgentState::Blocked;
             }
-            emit(SwarmEvent::ToolResult {
-                agent: id.clone(),
-                call_id: c.id.clone(),
-                name: c.name.clone(),
-                ok: out.ok,
-                preview: out.content.chars().take(400).collect(),
-                diff: out.diff.clone(),
-            });
+            emit(SwarmEvent::ToolResult { agent: id.clone(), call_id: c.id.clone(), name: c.name.clone(), ok: out.ok, preview: out.content.chars().take(400).collect(), diff: out.diff.clone() });
             if let Some(s) = out.finish {
                 summary = s;
                 finished = true;
@@ -769,23 +775,7 @@ pub async fn run_agent(spec: AgentSpec, rt: Runtime) -> AgentResult {
     let tokens = rt.budget.agent_tokens(&id);
     set_state(state, &summary);
     emit(SwarmEvent::AgentDone { agent: id.clone(), state, summary: summary.chars().take(600).collect(), files_changed, added, removed, steps, tokens });
-    AgentResult {
-        id,
-        role: spec.role,
-        state,
-        summary,
-        final_state,
-        check,
-        steps,
-        tokens,
-        files_changed,
-        added,
-        removed,
-        error,
-        wall_ms: t0.elapsed().as_millis() as u64,
-        transcript: msgs,
-        lessons,
-    }
+    AgentResult { id, role: spec.role, state, summary, final_state, check, steps, tokens, files_changed, added, removed, error, wall_ms: t0.elapsed().as_millis() as u64, transcript: msgs, lessons }
 }
 
 #[cfg(test)]
@@ -823,16 +813,22 @@ mod tests {
         assert_eq!((q[0].name.as_str(), q[0].args["path"].as_str(), q[0].args["old"].as_str()), ("edit_file", Some("src/a.rs"), Some("fn a() {}")));
         assert!(parse_text_calls("the <tool sandwich> is not a tool", 0).is_empty());
         // The tool name as the tag (a qwen3.5 worker wrote the first one).
-        let n = parse_text_calls("Now I verify.
-<check profile=\"test\"></check>", 0);
+        let n = parse_text_calls(
+            "Now I verify.
+<check profile=\"test\"></check>",
+            0,
+        );
         assert_eq!((n[0].name.as_str(), n[0].args["profile"].as_str()), ("check", Some("test")));
         let n = parse_text_calls("<read_file path=\"src/a.rs\" start=\"5\"/>", 0);
         assert_eq!((n[0].args["path"].as_str(), n[0].args["start"].as_u64()), (Some("src/a.rs"), Some(5)));
-        let n = parse_text_calls("<edit_file>
+        let n = parse_text_calls(
+            "<edit_file>
 <path>src/a.rs</path>
 <old>fn a() {}</old>
 <new>fn a() { b() }</new>
-</edit_file>", 0);
+</edit_file>",
+            0,
+        );
         assert_eq!((n[0].args["path"].as_str(), n[0].args["new"].as_str()), (Some("src/a.rs"), Some("fn a() { b() }")));
         let n = parse_text_calls("<todo>{\"items\": [{\"text\": \"x\", \"status\": \"pending\"}]}</todo>", 0);
         assert_eq!(n[0].name, "todo");

@@ -122,12 +122,11 @@ fn now_ms() -> u64 {
 }
 
 fn words(s: &str) -> BTreeSet<String> {
-    const STOP: &[&str] = &["the", "and", "for", "that", "this", "with", "from", "are", "was", "not", "but", "you", "all", "any", "can", "has", "have", "into", "its", "use", "when", "then", "than", "them", "they", "will", "should", "must", "make", "sure", "file", "files", "code"];
-    s.to_lowercase()
-        .split(|c: char| !c.is_alphanumeric() && c != '_')
-        .filter(|w| w.len() > 2 && !STOP.contains(w))
-        .map(String::from)
-        .collect()
+    const STOP: &[&str] = &[
+        "the", "and", "for", "that", "this", "with", "from", "are", "was", "not", "but", "you", "all", "any", "can", "has", "have", "into", "its", "use", "when", "then", "than", "them", "they",
+        "will", "should", "must", "make", "sure", "file", "files", "code",
+    ];
+    s.to_lowercase().split(|c: char| !c.is_alphanumeric() && c != '_').filter(|w| w.len() > 2 && !STOP.contains(w)).map(String::from).collect()
 }
 
 fn similarity(a: &BTreeSet<String>, b: &BTreeSet<String>) -> f64 {
@@ -222,7 +221,8 @@ impl Knowledge {
                 l.echoes += 1;
                 continue;
             }
-            let mentioned: Vec<String> = files.iter().filter(|f| text.contains(f.as_str()) || text.contains(Path::new(f.as_str()).file_name().and_then(|n| n.to_str()).unwrap_or("\u{0}"))).cloned().collect();
+            let mentioned: Vec<String> =
+                files.iter().filter(|f| text.contains(f.as_str()) || text.contains(Path::new(f.as_str()).file_name().and_then(|n| n.to_str()).unwrap_or("\u{0}"))).cloned().collect();
             let id = format!("L{}", st.lessons.len() + 1);
             st.lessons.push(Lesson { id, text, files: mentioned, source: source.to_string(), created_ms: now_ms(), ..Default::default() });
             added += 1;
@@ -513,7 +513,19 @@ mod tests {
     use super::*;
 
     fn attempt(ok: bool) -> Attempt {
-        Attempt { ts_ms: 0, swarm: "s".into(), cycle: 0, agent: "w-0".into(), task: "fix the parser in src/parse.rs".into(), outcome: if ok { "verified" } else { "failed" }.into(), files: vec!["src/parse.rs".into()], failing: if ok { vec![] } else { vec!["parses_empty".into()] }, reason: "parses_empty failed".into(), steps: 3, tokens: 10 }
+        Attempt {
+            ts_ms: 0,
+            swarm: "s".into(),
+            cycle: 0,
+            agent: "w-0".into(),
+            task: "fix the parser in src/parse.rs".into(),
+            outcome: if ok { "verified" } else { "failed" }.into(),
+            files: vec!["src/parse.rs".into()],
+            failing: if ok { vec![] } else { vec!["parses_empty".into()] },
+            reason: "parses_empty failed".into(),
+            steps: 3,
+            tokens: 10,
+        }
     }
 
     #[test]

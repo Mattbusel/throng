@@ -45,7 +45,14 @@ pub fn visible_len(s: &str) -> usize {
 
 fn unicode_w(c: char) -> usize {
     let u = c as u32;
-    if (0x1100..=0x115F).contains(&u) || (0x2E80..=0xA4CF).contains(&u) || (0xAC00..=0xD7A3).contains(&u) || (0xF900..=0xFAFF).contains(&u) || (0xFE30..=0xFE4F).contains(&u) || (0xFF00..=0xFF60).contains(&u) || (0x1F300..=0x1FAFF).contains(&u) {
+    if (0x1100..=0x115F).contains(&u)
+        || (0x2E80..=0xA4CF).contains(&u)
+        || (0xAC00..=0xD7A3).contains(&u)
+        || (0xF900..=0xFAFF).contains(&u)
+        || (0xFE30..=0xFE4F).contains(&u)
+        || (0xFF00..=0xFF60).contains(&u)
+        || (0x1F300..=0x1FAFF).contains(&u)
+    {
         2
     } else if c.is_control() {
         0
@@ -399,12 +406,77 @@ impl Md {
 
 fn keywords(lang: &str) -> &'static [&'static str] {
     match lang {
-        "rust" | "rs" => &["fn", "let", "mut", "pub", "struct", "enum", "impl", "trait", "use", "mod", "match", "if", "else", "for", "while", "loop", "return", "async", "await", "move", "ref", "self", "Self", "crate", "super", "where", "const", "static", "type", "dyn", "as", "in", "break", "continue", "unsafe", "true", "false", "Some", "None", "Ok", "Err"],
-        "python" | "py" => &["def", "class", "import", "from", "return", "if", "elif", "else", "for", "while", "in", "not", "and", "or", "is", "with", "as", "try", "except", "finally", "raise", "lambda", "yield", "async", "await", "pass", "None", "True", "False", "self"],
-        "go" => &["func", "package", "import", "return", "if", "else", "for", "range", "var", "const", "type", "struct", "interface", "map", "chan", "go", "defer", "select", "switch", "case", "nil", "true", "false", "err"],
-        "sh" | "bash" | "shell" | "console" | "powershell" | "ps1" | "cmd" => &["if", "then", "else", "fi", "for", "do", "done", "while", "case", "esac", "function", "export", "echo", "cd", "cargo", "git", "npm", "throng"],
+        "rust" | "rs" => &[
+            "fn", "let", "mut", "pub", "struct", "enum", "impl", "trait", "use", "mod", "match", "if", "else", "for", "while", "loop", "return", "async", "await", "move", "ref", "self", "Self",
+            "crate", "super", "where", "const", "static", "type", "dyn", "as", "in", "break", "continue", "unsafe", "true", "false", "Some", "None", "Ok", "Err",
+        ],
+        "python" | "py" => &[
+            "def", "class", "import", "from", "return", "if", "elif", "else", "for", "while", "in", "not", "and", "or", "is", "with", "as", "try", "except", "finally", "raise", "lambda", "yield",
+            "async", "await", "pass", "None", "True", "False", "self",
+        ],
+        "go" => &[
+            "func",
+            "package",
+            "import",
+            "return",
+            "if",
+            "else",
+            "for",
+            "range",
+            "var",
+            "const",
+            "type",
+            "struct",
+            "interface",
+            "map",
+            "chan",
+            "go",
+            "defer",
+            "select",
+            "switch",
+            "case",
+            "nil",
+            "true",
+            "false",
+            "err",
+        ],
+        "sh" | "bash" | "shell" | "console" | "powershell" | "ps1" | "cmd" => {
+            &["if", "then", "else", "fi", "for", "do", "done", "while", "case", "esac", "function", "export", "echo", "cd", "cargo", "git", "npm", "throng"]
+        }
         "json" | "toml" | "yaml" | "yml" => &["true", "false", "null"],
-        _ => &["function", "const", "let", "var", "return", "if", "else", "for", "while", "class", "import", "export", "from", "async", "await", "new", "this", "interface", "type", "extends", "implements", "public", "private", "static", "void", "int", "string", "true", "false", "null", "undefined"],
+        _ => &[
+            "function",
+            "const",
+            "let",
+            "var",
+            "return",
+            "if",
+            "else",
+            "for",
+            "while",
+            "class",
+            "import",
+            "export",
+            "from",
+            "async",
+            "await",
+            "new",
+            "this",
+            "interface",
+            "type",
+            "extends",
+            "implements",
+            "public",
+            "private",
+            "static",
+            "void",
+            "int",
+            "string",
+            "true",
+            "false",
+            "null",
+            "undefined",
+        ],
     }
 }
 

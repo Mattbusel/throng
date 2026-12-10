@@ -83,11 +83,8 @@ pub fn parse_config_with(text: &str, get: &dyn Fn(&str) -> Option<String>) -> Re
     let mut out = BTreeMap::new();
     let Some(servers) = v.get("mcpServers").and_then(|s| s.as_object()) else { return Ok(out) };
     let ex = |s: &str| expand_env_with(s, get);
-    let strmap = |v: Option<&Value>| -> BTreeMap<String, String> {
-        v.and_then(|x| x.as_object())
-            .map(|o| o.iter().filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), ex(s)))).collect())
-            .unwrap_or_default()
-    };
+    let strmap =
+        |v: Option<&Value>| -> BTreeMap<String, String> { v.and_then(|x| x.as_object()).map(|o| o.iter().filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), ex(s)))).collect()).unwrap_or_default() };
     for (name, s) in servers {
         if s.get("disabled").and_then(|d| d.as_bool()) == Some(true) {
             continue;
@@ -249,12 +246,9 @@ impl McpClient {
     pub async fn connect(cfg: &McpServerConfig) -> Result<McpClient> {
         let conn = match cfg {
             McpServerConfig::Stdio { command, args, env } => Conn::Stdio(spawn_stdio(command, args, env)?),
-            McpServerConfig::Http { url, headers } => Conn::Http(HttpConn {
-                http: reqwest::Client::builder().no_proxy().timeout(REQUEST_TIMEOUT).build()?,
-                url: url.clone(),
-                headers: headers.clone(),
-                session: Mutex::new(None),
-            }),
+            McpServerConfig::Http { url, headers } => {
+                Conn::Http(HttpConn { http: reqwest::Client::builder().no_proxy().timeout(REQUEST_TIMEOUT).build()?, url: url.clone(), headers: headers.clone(), session: Mutex::new(None) })
+            }
         };
         let c = McpClient { conn, next: AtomicU64::new(1) };
         c.request("initialize", json!({"protocolVersion": PROTOCOL_VERSION, "capabilities": {}, "clientInfo": {"name": "throng", "version": env!("CARGO_PKG_VERSION")}})).await?;
@@ -454,7 +448,11 @@ pub struct McpHub {
 
 pub fn sanitize(s: &str) -> String {
     let t: String = s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
-    if t.is_empty() { "_".into() } else { t }
+    if t.is_empty() {
+        "_".into()
+    } else {
+        t
+    }
 }
 
 /// The model-facing name of a server's tool.

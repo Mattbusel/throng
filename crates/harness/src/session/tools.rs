@@ -101,7 +101,7 @@ pub fn label(name: &str, a: &Value) -> String {
             };
             format!("read {}{range}", s("path"))
         }
-        "list_files" => format!("list {}", if s("glob").is_empty() { "." .to_string() } else { s("glob") }),
+        "list_files" => format!("list {}", if s("glob").is_empty() { ".".to_string() } else { s("glob") }),
         "search" => format!("search /{}/{}", s("pattern"), if s("glob").is_empty() { String::new() } else { format!(" {}", s("glob")) }),
         "find_code" => format!("find {}", s("query")),
         "repo_map" => format!("map {}", s("focus")).trim_end().to_string(),

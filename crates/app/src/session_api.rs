@@ -55,7 +55,9 @@ fn attach(core: &Arc<Core>, session: &Session) {
         loop {
             match rx.recv().await {
                 Ok(e) => c.broadcast(json!({"t": "session", "session": id, "event": e}).to_string()),
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => c.broadcast(json!({"t": "session", "session": id, "event": {"type": "session.notice", "level": "warn", "text": format!("UI skipped {n} events")}}).to_string()),
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                    c.broadcast(json!({"t": "session", "session": id, "event": {"type": "session.notice", "level": "warn", "text": format!("UI skipped {n} events")}}).to_string())
+                }
                 Err(_) => break,
             }
         }

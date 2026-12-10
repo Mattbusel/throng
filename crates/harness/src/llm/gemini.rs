@@ -16,10 +16,7 @@ pub struct Gemini {
 
 impl Gemini {
     pub fn new(base: Option<String>, key: Option<String>) -> Result<Gemini> {
-        let key = key
-            .filter(|k| !k.is_empty())
-            .or_else(|| std::env::var("GEMINI_API_KEY").ok().filter(|k| !k.is_empty()))
-            .or_else(|| std::env::var("GOOGLE_API_KEY").ok().filter(|k| !k.is_empty()));
+        let key = key.filter(|k| !k.is_empty()).or_else(|| std::env::var("GEMINI_API_KEY").ok().filter(|k| !k.is_empty())).or_else(|| std::env::var("GOOGLE_API_KEY").ok().filter(|k| !k.is_empty()));
         Ok(Gemini { base: base.unwrap_or_else(|| DEFAULT_BASE.into()).trim_end_matches('/').to_string(), key, http: http_client() })
     }
 }
@@ -27,12 +24,7 @@ impl Gemini {
 /// List prices, $ per million tokens (input, output).
 pub fn gemini_price(model: &str) -> Option<(f64, f64)> {
     let m = model.trim().trim_start_matches("models/");
-    let table: &[(&str, f64, f64)] = &[
-        ("gemini-2.5-pro", 1.25, 10.0),
-        ("gemini-2.5-flash-lite", 0.10, 0.40),
-        ("gemini-2.5-flash", 0.30, 2.50),
-        ("gemini-3-pro-preview", 2.0, 12.0),
-    ];
+    let table: &[(&str, f64, f64)] = &[("gemini-2.5-pro", 1.25, 10.0), ("gemini-2.5-flash-lite", 0.10, 0.40), ("gemini-2.5-flash", 0.30, 2.50), ("gemini-3-pro-preview", 2.0, 12.0)];
     table.iter().find(|(id, _, _)| *id == m).map(|(_, i, o)| (*i, *o))
 }
 
@@ -191,19 +183,18 @@ impl Provider for Gemini {
 
     async fn chat(&self, req: &ChatRequest, on_delta: Delta<'_>) -> std::result::Result<ChatResponse, ProviderError> {
         let Some(key) = &self.key else {
-            return Err(ProviderError { status: None, retryable: false, retry_after_ms: None, auth: true, message: "no Gemini API key: enter one in the app or set GEMINI_API_KEY / GOOGLE_API_KEY".into() });
+            return Err(ProviderError {
+                status: None,
+                retryable: false,
+                retry_after_ms: None,
+                auth: true,
+                message: "no Gemini API key: enter one in the app or set GEMINI_API_KEY / GOOGLE_API_KEY".into(),
+            });
         };
         let t0 = Instant::now();
         let body = build_body(req);
         let model = req.model.trim().trim_start_matches("models/");
-        let resp = self
-            .http
-            .post(format!("{}/models/{}:streamGenerateContent?alt=sse", self.base, model))
-            .header("x-goog-api-key", key)
-            .json(&body)
-            .send()
-            .await
-            .map_err(ProviderError::network)?;
+        let resp = self.http.post(format!("{}/models/{}:streamGenerateContent?alt=sse", self.base, model)).header("x-goog-api-key", key).json(&body).send().await.map_err(ProviderError::network)?;
         let status = resp.status().as_u16();
         if status != 200 {
             let ra = retry_after(resp.headers());

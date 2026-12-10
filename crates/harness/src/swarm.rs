@@ -10,8 +10,8 @@ use crate::llm::{build_provider, ProviderConfig};
 use crate::repo;
 use anyhow::{anyhow, Result};
 use parking_lot::Mutex;
-use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::collections::{BTreeMap, HashSet};
 
 #[path = "target.rs"]
@@ -405,14 +405,8 @@ impl Swarm {
         std::fs::create_dir_all(&run_dir)?;
         let (tx, _) = broadcast::channel(1 << 16);
         let guard = Arc::new(Guard::new(spec.guard.clone()));
-        let snapshot = Arc::new(Mutex::new(SwarmSnapshot {
-            id: id.clone(),
-            goal: spec.goal.clone(),
-            pattern: format!("{:?}", spec.pattern),
-            status: "starting".into(),
-            agents: vec![],
-            started_ms: now_ms(),
-        }));
+        let snapshot =
+            Arc::new(Mutex::new(SwarmSnapshot { id: id.clone(), goal: spec.goal.clone(), pattern: format!("{:?}", spec.pattern), status: "starting".into(), agents: vec![], started_ms: now_ms() }));
         let s = Arc::new(Swarm {
             id,
             budget: Arc::new(BudgetState::new(spec.budget.clone())),
@@ -473,7 +467,15 @@ impl Swarm {
             native_tools: native,
             num_ctx: self.spec.num_ctx.or(if pc.kind == "ollama" { Some(16384) } else { None }),
             // Target work writes whole modules; give local models room to.
-            max_tokens: if pc.kind == "ollama" { if self.spec.pattern == Pattern::Target { 4096 } else { 2048 } } else { 16000 },
+            max_tokens: if pc.kind == "ollama" {
+                if self.spec.pattern == Pattern::Target {
+                    4096
+                } else {
+                    2048
+                }
+            } else {
+                16000
+            },
             budget: self.budget.clone(),
             engine: self.engine.clone(),
             project,
@@ -521,11 +523,7 @@ impl Swarm {
         self.emit(SwarmEvent::AgentSpawned { agent: spec.id.clone(), idx: spec.idx, role: spec.role.as_str().into(), task: spec.task.clone() });
         let rt = self.runtime(project, cancel, &spec.role);
         let (start, task, role) = (spec.start.clone(), spec.task.clone(), spec.role.clone());
-        let r = if self.spec.provider_for(&role).kind == "claude-code" {
-            crate::claude_code::run(spec, rt, &self.run_dir.join("work")).await
-        } else {
-            run_agent(spec, rt).await
-        };
+        let r = if self.spec.provider_for(&role).kind == "claude-code" { crate::claude_code::run(spec, rt, &self.run_dir.join("work")).await } else { run_agent(spec, rt).await };
         if self.spec.learn && role != Role::Planner && role != Role::Reflector {
             self.learn_from(&r, &start, &task);
         }
@@ -678,8 +676,10 @@ impl Swarm {
         let mut summary = summary;
         if let Some(w) = crate::redact::patch_warning(&repo::patch_text(&final_state)) {
             self.log(w.clone());
-            summary = format!("{summary}
-{w}");
+            summary = format!(
+                "{summary}
+{w}"
+            );
         }
         if external.is_some() {
             if !unchanged {
@@ -708,7 +708,11 @@ impl Swarm {
             "stopped".to_string()
         } else if self.spec.pattern == Pattern::Target {
             // A target run rarely ends with every test passing; progress is the result.
-            if verified_agents > 0 { "progress".to_string() } else { "no progress".to_string() }
+            if verified_agents > 0 {
+                "progress".to_string()
+            } else {
+                "no progress".to_string()
+            }
         } else if let Some(v) = &verified {
             if v.ok {
                 "verified".to_string()
@@ -792,25 +796,13 @@ impl Swarm {
 
     fn explicit_items(&self, base: &WorkspaceState) -> Vec<(String, Vec<String>)> {
         let files: Vec<String> = base.files().into_iter().map(|f| f.0).collect();
-        self.spec
-            .item_list
-            .iter()
-            .filter(|i| !i.trim().is_empty())
-            .map(|it| (it.clone(), files.iter().filter(|f| it.contains(f.as_str())).cloned().collect()))
-            .collect()
+        self.spec.item_list.iter().filter(|i| !i.trim().is_empty()).map(|it| (it.clone(), files.iter().filter(|f| it.contains(f.as_str())).cloned().collect())).collect()
     }
 
     fn items_from_glob(&self, base: &WorkspaceState) -> Option<Vec<(String, Vec<String>)>> {
         let g = self.spec.items.as_ref()?;
         let m = globset::Glob::new(g).ok()?.compile_matcher();
-        Some(
-            base.files()
-                .into_iter()
-                .map(|f| f.0)
-                .filter(|p| m.is_match(p))
-                .map(|p| (format!("Apply the goal to {p}. Only edit {p}."), vec![p]))
-                .collect(),
-        )
+        Some(base.files().into_iter().map(|f| f.0).filter(|p| m.is_match(p)).map(|p| (format!("Apply the goal to {p}. Only edit {p}."), vec![p])).collect())
     }
 
     async fn plan(self: &Arc<Self>, project: &Arc<throng_engine::Project>, state: &WorkspaceState, tree: &str, history: &[String]) -> Result<Vec<(String, Vec<String>)>> {
@@ -1179,7 +1171,14 @@ pub fn failure_gist(out: &str) -> String {
     let mut picked: Vec<String> = Vec::new();
     for (i, l) in lines.iter().enumerate() {
         let t = l.trim();
-        let is_err = (t.starts_with("error[") || (t.starts_with("error:") && !t.starts_with("error: could not compile") && !t.starts_with("error: test failed"))) || t.contains("panicked at") || t.starts_with("assertion") || t.starts_with("left:") || t.starts_with("right:") || t.starts_with("E   ") || t.starts_with("FAILED ") || t.starts_with("AssertionError");
+        let is_err = (t.starts_with("error[") || (t.starts_with("error:") && !t.starts_with("error: could not compile") && !t.starts_with("error: test failed")))
+            || t.contains("panicked at")
+            || t.starts_with("assertion")
+            || t.starts_with("left:")
+            || t.starts_with("right:")
+            || t.starts_with("E   ")
+            || t.starts_with("FAILED ")
+            || t.starts_with("AssertionError");
         if is_err {
             let mut s = t.to_string();
             if let Some(loc) = lines.get(i + 1).map(|n| n.trim()).filter(|n| n.starts_with("-->")) {
@@ -1216,7 +1215,9 @@ pub fn improvement_signals(state: &WorkspaceState) -> Vec<Signal> {
     let code_ext = ["rs", "py", "js", "ts", "tsx", "go", "java", "kt", "cs", "rb", "cpp", "c", "h"];
     let src: Vec<&String> = files
         .iter()
-        .filter(|p| code_ext.iter().any(|e| p.ends_with(&format!(".{e}"))) && !is_test(p) && !p.contains("target/") && !p.contains("node_modules/") && !p.starts_with("examples/") && !p.starts_with("benches/"))
+        .filter(|p| {
+            code_ext.iter().any(|e| p.ends_with(&format!(".{e}"))) && !is_test(p) && !p.contains("target/") && !p.contains("node_modules/") && !p.starts_with("examples/") && !p.starts_with("benches/")
+        })
         .collect();
     let mut test_corpus = String::new();
     for p in files.iter().filter(|p| is_test(p)) {

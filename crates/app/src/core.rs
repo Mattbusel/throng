@@ -20,8 +20,10 @@ use tokio::sync::broadcast;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-pub const DEFAULT_IMPROVE_GOAL: &str = "Make this project better: fix real bugs, add tests for untested behaviour, improve error handling and performance, and make confusing code clearer. Keep every existing test passing.";
-pub const DEFAULT_GROW_GOAL: &str = "Grow this project: build the new features, commands, tools and integrations its users would want next, each with tests that exercise it. Keep every existing test passing.";
+pub const DEFAULT_IMPROVE_GOAL: &str =
+    "Make this project better: fix real bugs, add tests for untested behaviour, improve error handling and performance, and make confusing code clearer. Keep every existing test passing.";
+pub const DEFAULT_GROW_GOAL: &str =
+    "Grow this project: build the new features, commands, tools and integrations its users would want next, each with tests that exercise it. Keep every existing test passing.";
 pub const DEFAULT_BOTH_GOAL: &str = "Make this project better and bigger: build the new features, commands, tools and integrations its users would want next, and fix real bugs, missing tests and error handling in what exists. Every change comes with tests. Keep every existing test passing.";
 
 #[derive(Default)]
@@ -288,10 +290,14 @@ impl Core {
         }
         let act = self.activity.lock().remove(&s.id).unwrap_or_default();
         let states: String = snap.agents.iter().map(|a| char::from(b'0' + a.state.code())).collect();
-        let activity: String = snap.agents.iter().map(|a| {
-            let n = act.get(&a.id).copied().unwrap_or(0);
-            char::from(b'0' + (n.min(9) as u8))
-        }).collect();
+        let activity: String = snap
+            .agents
+            .iter()
+            .map(|a| {
+                let n = act.get(&a.id).copied().unwrap_or(0);
+                char::from(b'0' + (n.min(9) as u8))
+            })
+            .collect();
         let ids: Vec<&str> = snap.agents.iter().map(|a| a.id.as_str()).collect();
         let msg = json!({"t": "field", "swarm": s.id, "ids": ids, "states": states, "activity": activity});
         let _ = self.hub.send(Arc::new(msg.to_string()));
@@ -389,12 +395,20 @@ impl Core {
             SwarmEvent::AgentDone { agent, state, summary, files_changed, added, removed, steps, .. } => {
                 self.note(sid, format!("{ts} {agent} {state:?} after {steps} steps, {files_changed} file(s) +{added} -{removed}: {}", summary.chars().take(200).collect::<String>()))
             }
-            SwarmEvent::Merge { agents, ok, detail } => self.note(sid, format!("{ts} merge of {} agent(s) {}: {}", agents.len(), if *ok { "ok" } else { "failed" }, detail.chars().take(200).collect::<String>())),
+            SwarmEvent::Merge { agents, ok, detail } => {
+                self.note(sid, format!("{ts} merge of {} agent(s) {}: {}", agents.len(), if *ok { "ok" } else { "failed" }, detail.chars().take(200).collect::<String>()))
+            }
             SwarmEvent::Log { level, text } => self.note(sid, format!("{ts} [{level}] {}", text.chars().take(240).collect::<String>())),
-            SwarmEvent::ToolRequested { agent, name, why, votes, .. } => self.note(sid, format!("{ts} {agent} asks the user to install {name} ({votes} vote(s)): {}", why.chars().take(160).collect::<String>())),
-            SwarmEvent::Learned { agent, lessons, added } => self.note(sid, format!("{ts} {agent} learned {} ({} new): {}", lessons.len(), added, lessons.iter().map(|l| l.chars().take(120).collect::<String>()).collect::<Vec<_>>().join(" | "))),
+            SwarmEvent::ToolRequested { agent, name, why, votes, .. } => {
+                self.note(sid, format!("{ts} {agent} asks the user to install {name} ({votes} vote(s)): {}", why.chars().take(160).collect::<String>()))
+            }
+            SwarmEvent::Learned { agent, lessons, added } => {
+                self.note(sid, format!("{ts} {agent} learned {} ({} new): {}", lessons.len(), added, lessons.iter().map(|l| l.chars().take(120).collect::<String>()).collect::<Vec<_>>().join(" | ")))
+            }
             SwarmEvent::Bus { message } => self.note(sid, format!("{ts} {} -> {}: {}", message.from, message.to, message.text.chars().take(200).collect::<String>())),
-            SwarmEvent::SwarmDone { status, summary, wall_ms, .. } => self.note(sid, format!("{ts} swarm {status} in {:.1}s: {}", *wall_ms as f64 / 1000.0, summary.chars().take(240).collect::<String>())),
+            SwarmEvent::SwarmDone { status, summary, wall_ms, .. } => {
+                self.note(sid, format!("{ts} swarm {status} in {:.1}s: {}", *wall_ms as f64 / 1000.0, summary.chars().take(240).collect::<String>()))
+            }
             _ => {}
         }
         let key = |a: &str| format!("{sid}/{a}");
@@ -569,7 +583,16 @@ impl Core {
             "models" => {
                 let kind = s("kind").unwrap_or_else(|| "ollama".into());
                 let key = s("api_key").filter(|k| !k.is_empty()).or_else(|| self.keys.lock().get(&kind).cloned());
-                let cfg = ProviderConfig { kind: kind.clone(), base_url: s("base_url").filter(|b| !b.is_empty()), api_key: key, model: String::new(), concurrency: None, rpm: None, price_in: None, price_out: None };
+                let cfg = ProviderConfig {
+                    kind: kind.clone(),
+                    base_url: s("base_url").filter(|b| !b.is_empty()),
+                    api_key: key,
+                    model: String::new(),
+                    concurrency: None,
+                    rpm: None,
+                    price_in: None,
+                    price_out: None,
+                };
                 if kind == "anthropic" {
                     return Ok(json!(["claude-opus-5", "claude-sonnet-5", "claude-haiku-4-5", "claude-opus-5-5", "claude-fable-5-1"]));
                 }
@@ -596,7 +619,9 @@ impl Core {
                         let result = self.result(&sw.id);
                         // `patch` is a file in the run folder; send its text for the UI.
                         let patch_text = result.as_ref().and_then(|r| r.patch.as_ref()).and_then(|p| std::fs::read_to_string(p).ok()).map(|t| t.chars().take(200_000).collect::<String>());
-                        Ok(json!({"swarm": snap, "result": result, "patch_text": patch_text, "spec": {"repo": sw.spec.repo, "provider": sw.spec.provider.kind, "model": sw.spec.provider.model, "agents": sw.spec.agents, "pattern": sw.spec.pattern, "budget": sw.spec.budget}}))
+                        Ok(
+                            json!({"swarm": snap, "result": result, "patch_text": patch_text, "spec": {"repo": sw.spec.repo, "provider": sw.spec.provider.kind, "model": sw.spec.provider.model, "agents": sw.spec.agents, "pattern": sw.spec.pattern, "budget": sw.spec.budget}}),
+                        )
                     }
                     None => Ok(Value::Null),
                 }
@@ -695,17 +720,15 @@ impl Core {
     pub fn history_list(&self, limit: usize) -> Vec<Value> {
         let dir = self.engine.config().data_dir.join("runs");
         let Ok(rd) = std::fs::read_dir(&dir) else { return vec![] };
-        let mut runs: Vec<(std::time::SystemTime, PathBuf)> = rd.flatten().filter(|e| e.path().is_dir()).map(|e| (e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), e.path())).collect();
+        let mut runs: Vec<(std::time::SystemTime, PathBuf)> =
+            rd.flatten().filter(|e| e.path().is_dir()).map(|e| (e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), e.path())).collect();
         runs.sort_by(|a, b| b.0.cmp(&a.0));
         runs.into_iter()
             .take(limit)
             .map(|(when, path)| {
                 let id = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                 // The first event names the goal, repo and model.
-                let started: Value = std::fs::read_to_string(path.join("events.jsonl"))
-                    .ok()
-                    .and_then(|t| t.lines().next().and_then(|l| serde_json::from_str(l).ok()))
-                    .unwrap_or(Value::Null);
+                let started: Value = std::fs::read_to_string(path.join("events.jsonl")).ok().and_then(|t| t.lines().next().and_then(|l| serde_json::from_str(l).ok())).unwrap_or(Value::Null);
                 let result: Value = std::fs::read_to_string(path.join("result.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
                 let modified_ms = when.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
                 json!({

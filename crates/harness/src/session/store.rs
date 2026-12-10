@@ -13,21 +13,49 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Entry {
-    Meta { id: String, repo: String, created_ms: u64, model: String, mode: String },
-    Msg { m: Message },
+    Meta {
+        id: String,
+        repo: String,
+        created_ms: u64,
+        model: String,
+        mode: String,
+    },
+    Msg {
+        m: Message,
+    },
     /// Older messages were replaced by a digest; the last `kept` stay.
-    Compact { kept: usize, digest: String },
-    Todo { items: Vec<Todo> },
-    Cost { ledger: Ledger },
-    Mode { mode: String },
-    Model { role: String, spec: String },
-    Budget { usd: Option<f64> },
+    Compact {
+        kept: usize,
+        digest: String,
+    },
+    Todo {
+        items: Vec<Todo>,
+    },
+    Cost {
+        ledger: Ledger,
+    },
+    Mode {
+        mode: String,
+    },
+    Model {
+        role: String,
+        spec: String,
+    },
+    Budget {
+        usd: Option<f64>,
+    },
     /// The unapplied edits at the end of a turn (path -> text, or null if deleted).
-    Pending { files: BTreeMap<String, Option<String>> },
+    Pending {
+        files: BTreeMap<String, Option<String>>,
+    },
     /// The conversation was cut back to its first `to` messages.
-    Rewind { to: usize },
+    Rewind {
+        to: usize,
+    },
     Clear,
-    Title { title: String },
+    Title {
+        title: String,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

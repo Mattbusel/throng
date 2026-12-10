@@ -256,9 +256,6 @@ struct Inner {
     interactive: bool,
     auto_approve: bool,
     seq: std::sync::atomic::AtomicU64,
-    /// Grade of the untouched workspace at session start (None: it did not run).
-    baseline: tokio::sync::OnceCell<Option<crate::agent::Grade>>,
-    baseline_ws: (Arc<Project>, WorkspaceState),
 }
 
 /// A conversation with the lead agent. Cheap to clone; all clones share it.
@@ -407,7 +404,6 @@ impl Session {
             let _ = e2.ensure_ready(&p2).await;
         });
         let mut ws = WorkspaceState::new(project.base.clone());
-        let baseline_ws = (project.clone(), WorkspaceState::new(project.base.clone()));
 
         let default_lead = config::detect_default(&|k| std::env::var(k).ok());
         let mut router = Router::new(&cfg, default_lead);
@@ -489,8 +485,6 @@ impl Session {
             interactive: opts.interactive,
             auto_approve: opts.auto_approve,
             seq: std::sync::atomic::AtomicU64::new(0),
-            baseline: tokio::sync::OnceCell::new(),
-            baseline_ws,
             cfg,
         };
         let s = Session { inner: Arc::new(inner) };
@@ -498,7 +492,7 @@ impl Session {
             // Grade the untouched workspace in the background; the engine caches it.
             let me = s.clone();
             tokio::spawn(async move {
-                let _ = me.baseline().await;
+                let _ = me.baseline(Priority::Speculative).await;
             });
         }
         if !resumed {
@@ -816,7 +810,8 @@ impl Session {
             (st.project.clone(), st.ws.clone())
         };
         // Capture what the edits were made against before the snapshot dir changes.
-        let carried: Vec<(String, Option<Vec<u8>>, Option<Vec<u8>>)> = old_ws.changed().into_iter().map(|p| (p.clone(), old_ws.base.files.get(&p).and_then(|_| old_ws.base.read(&p).ok()), old_ws.read(&p).ok())).collect();
+        let carried: Vec<(String, Option<Vec<u8>>, Option<Vec<u8>>)> =
+            old_ws.changed().into_iter().map(|p| (p.clone(), old_ws.base.files.get(&p).and_then(|_| old_ws.base.read(&p).ok()), old_ws.read(&p).ok())).collect();
         let name = self.inner.repo.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "repo".into());
         let base_dir = crate::repo::snapshot(&self.inner.repo, &self.inner.engine.instance_dir())?;
         let project = self.inner.engine.open_project(&base_dir, &name)?;
@@ -1188,7 +1183,11 @@ impl Session {
             if calls.is_empty() {
                 if nudges < 2 && looks_unfinished(&resp.text) && mode != Mode::Plan || (nudges < 2 && shown.is_empty()) {
                     nudges += 1;
-                    let hint = if native { "Continue: call the tool you need now, or give your final answer." } else { "Continue: write the <tool name=\"...\">{...}</tool> block for the tool you need now, or give your final answer." };
+                    let hint = if native {
+                        "Continue: call the tool you need now, or give your final answer."
+                    } else {
+                        "Continue: write the <tool name=\"...\">{...}</tool> block for the tool you need now, or give your final answer."
+                    };
                     self.push_msg(Message::user(format!("[throng] {hint}")));
                     continue;
                 }
@@ -1253,7 +1252,15 @@ impl Session {
                 if c.name == "check" {
                     self.note_lead_check(ok);
                 }
-                self.emit(SessionEvent::Tool { phase: "end".into(), call_id: c.id.clone(), name: c.name.clone(), label, ok: Some(ok), output: clip(&content, 2000), ms: t0.elapsed().as_millis() as u64 });
+                self.emit(SessionEvent::Tool {
+                    phase: "end".into(),
+                    call_id: c.id.clone(),
+                    name: c.name.clone(),
+                    label,
+                    ok: Some(ok),
+                    output: clip(&content, 2000),
+                    ms: t0.elapsed().as_millis() as u64,
+                });
                 results.push((c.id.clone(), c.name.clone(), content));
             }
             for (cid, name, content) in results {
@@ -1295,19 +1302,18 @@ impl Session {
         self.inner.cfg.session.strict_verify.unwrap_or(false)
     }
 
-    async fn baseline(&self) -> Option<&crate::agent::Grade> {
-        let inner = &self.inner;
-        inner
-            .baseline
-            .get_or_init(|| async {
-                let (project, ws) = &inner.baseline_ws;
-                match inner.engine.check(project, ws, project.default_profile(), "baseline", Priority::Speculative, false).await {
-                    Ok(r) => Some(crate::agent::Grade::of(&r)),
-                    Err(_) => None,
-                }
-            })
-            .await
-            .as_ref()
+    /// Grade of the untouched workspace the session's edits apply to: the
+    /// current base, which moves when the repo changes on disk (refresh_base).
+    /// A baseline pinned to the base at session start would judge edits
+    /// against code that is no longer there. Results are content addressed,
+    /// so asking again is a cache hit. None: the check could not run.
+    async fn baseline(&self, priority: Priority) -> Option<crate::agent::Grade> {
+        let project = self.inner.st.lock().project.clone();
+        let ws = WorkspaceState::new(project.base.clone());
+        match self.inner.engine.check(&project, &ws, project.default_profile(), "baseline", priority, false).await {
+            Ok(r) => Some(crate::agent::Grade::of(&r)),
+            Err(_) => None,
+        }
     }
 
     /// Is this check result good enough to hand back? Judged against the
@@ -1324,7 +1330,7 @@ impl Session {
             return (false, None, String::new());
         }
         let after = crate::agent::Grade::of(r);
-        let Some(base) = self.baseline().await else { return (false, None, String::new()) };
+        let Some(base) = self.baseline(Priority::Blocking).await else { return (false, None, String::new()) };
         if !base.ran {
             return (false, None, String::new());
         }
@@ -1552,7 +1558,10 @@ impl Session {
                     return (false, "message is required".into());
                 }
                 if !pending.is_empty() {
-                    return (false, format!("The session has unapplied edits ({}). They must be applied before a commit: the user applies them (ask mode) or they apply when verified.", pending.join(", ")));
+                    return (
+                        false,
+                        format!("The session has unapplied edits ({}). They must be applied before a commit: the user applies them (ask mode) or they apply when verified.", pending.join(", ")),
+                    );
                 }
                 if mode == Mode::Ask && !self.permit("git commit", &msg, "git commit", cancel).await {
                     return (false, "The user declined the commit.".into());
