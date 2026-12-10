@@ -149,6 +149,10 @@ impl ToolCtx {
     /// Run a tool call. Output is redacted before it can enter a transcript or event.
     pub async fn execute(&self, call: &ToolCall) -> ToolOut {
         let mut out = self.execute_raw(call).await;
+        #[cfg(feature = "arena")]
+        if let Some(h) = self.engine.faults() {
+            h.tool_output(&self.agent, &call.name, &mut out.content);
+        }
         if let std::borrow::Cow::Owned(c) = crate::redact::redact(&out.content) {
             out.content = c;
         }

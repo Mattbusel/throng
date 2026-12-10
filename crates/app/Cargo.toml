@@ -24,6 +24,8 @@ tauri-build = { version = "2", features = [], optional = true }
 [dependencies]
 throng-engine = { path = "../engine", version = "0.3.0" }
 throng-harness = { path = "../harness", version = "0.3.0" }
+# `throng arena` (adversarial co-evolution). Only with the `arena` feature.
+throng-arena = { path = "../arena", version = "0.3.0", optional = true }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -56,3 +58,6 @@ default = ["desktop"]
 # mcp and the terminal session all work.
 desktop = ["dep:tauri", "dep:tauri-plugin-dialog", "dep:tauri-build", "custom-protocol"]
 custom-protocol = ["tauri?/custom-protocol"]
+# `throng arena` and the fault-injection hooks it drives. Off by default and
+# never enabled in release builds.
+arena = ["dep:throng-arena", "throng-engine/arena", "throng-harness/arena"]

@@ -737,6 +737,10 @@ impl Core {
                 let repo = PathBuf::from(s("repo").ok_or_else(|| anyhow!("repo required"))?);
                 Ok(self.knowledge(&repo).cost_curve_view())
             }
+            "arena" => {
+                let repo = PathBuf::from(s("repo").ok_or_else(|| anyhow!("repo required"))?);
+                Ok(crate::arena_view::view(&self.engine.config().data_dir, &repo))
+            }
             "forget" => {
                 let repo = PathBuf::from(s("repo").ok_or_else(|| anyhow!("repo required"))?);
                 self.knowledge(&repo).forget();

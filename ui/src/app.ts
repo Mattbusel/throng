@@ -19,6 +19,7 @@ import { FieldView } from "./views/fieldview";
 import { GraphView } from "./views/graph";
 import { AgentsView, CostView, ResourcesView } from "./views/instruments";
 import { KnowledgeView } from "./views/knowledge";
+import { ArenaView } from "./views/arena";
 import { StreamView } from "./views/stream";
 import { TimelineView } from "./views/timeline";
 
@@ -56,7 +57,7 @@ export function mountApp(root: HTMLElement) {
   const fieldView = new FieldView();
   const changes = new ChangesView();
   const chatView = new ChatView((v) => setView(v), (m, bad) => toast(m, bad));
-  const views: View[] = [chatView, fieldView, new StreamView(), new GraphView(), changes, new TimelineView(), new ResourcesView(lanes, lanesWrap), new CostView(), new AgentsView(), new KnowledgeView()];
+  const views: View[] = [chatView, fieldView, new StreamView(), new GraphView(), changes, new TimelineView(), new ResourcesView(lanes, lanesWrap), new CostView(), new AgentsView(), new KnowledgeView(), new ArenaView()];
   const viewsEl = document.getElementById("views")!;
   for (const v of views) viewsEl.appendChild(v.el);
 

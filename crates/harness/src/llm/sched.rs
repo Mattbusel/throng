@@ -233,6 +233,9 @@ pub struct LlmScheduler {
     dedup: Mutex<HashMap<[u8; 32], Shared>>,
     c: Counters,
     window: Mutex<VecDeque<(Instant, u64)>>,
+    /// The arena's fault hook for model calls (see throng_engine::faults).
+    #[cfg(feature = "arena")]
+    faults: parking_lot::RwLock<Option<Arc<dyn throng_engine::faults::FaultHook>>>,
 }
 
 impl Default for LlmScheduler {
@@ -243,7 +246,53 @@ impl Default for LlmScheduler {
 
 impl LlmScheduler {
     pub fn new() -> LlmScheduler {
-        LlmScheduler { lanes: Mutex::new(HashMap::new()), dedup: Mutex::new(HashMap::new()), c: Counters::default(), window: Mutex::new(VecDeque::new()) }
+        LlmScheduler {
+            lanes: Mutex::new(HashMap::new()),
+            dedup: Mutex::new(HashMap::new()),
+            c: Counters::default(),
+            window: Mutex::new(VecDeque::new()),
+            #[cfg(feature = "arena")]
+            faults: parking_lot::RwLock::new(None),
+        }
+    }
+
+    /// Arena: route every model call through `hook`.
+    #[cfg(feature = "arena")]
+    pub fn set_faults(&self, hook: Option<Arc<dyn throng_engine::faults::FaultHook>>) {
+        *self.faults.write() = hook;
+    }
+
+    /// One provider call, through the arena's fault hook when one is set.
+    async fn provider_call(&self, lane: &Lane, req: &ChatRequest, _agent: &str, on_delta: Delta<'_>) -> std::result::Result<ChatResponse, ProviderError> {
+        #[cfg(feature = "arena")]
+        {
+            use throng_engine::faults::ModelFault;
+            let fault = self.faults.read().clone().and_then(|h| h.model_call(_agent));
+            match fault {
+                Some(ModelFault::Status { code, message }) => return Err(ProviderError::from_status(code, message, None)),
+                Some(ModelFault::Delay { ms }) => tokio::time::sleep(Duration::from_millis(ms)).await,
+                Some(ModelFault::Truncate { keep_chars }) => {
+                    let mut r = lane.provider.chat(req, on_delta).await?;
+                    r.text = r.text.chars().take(keep_chars).collect();
+                    r.tool_calls.clear();
+                    r.stop = "max_tokens".into();
+                    return Ok(r);
+                }
+                Some(ModelFault::MalformedToolCall) => {
+                    let mut r = lane.provider.chat(req, on_delta).await?;
+                    match r.tool_calls.first_mut() {
+                        Some(c) => {
+                            let raw: String = c.args.to_string().chars().take(40).collect();
+                            c.args = serde_json::json!({ "_malformed": format!("{raw}\u{0}{{\"") });
+                        }
+                        None => r.text = r.text.replace("}</tool>", "</tool>"),
+                    }
+                    return Ok(r);
+                }
+                None => {}
+            }
+        }
+        lane.provider.chat(req, on_delta).await
     }
 
     /// Register (or replace) a provider lane.
@@ -406,7 +455,7 @@ impl LlmScheduler {
                 self.note_chunk();
                 on_delta(s);
             };
-            let r = lane.provider.chat(req, &wrapped).await;
+            let r = self.provider_call(lane, req, agent, &wrapped).await;
             drop(inflight);
             match r {
                 Ok(resp) => {
