@@ -1341,8 +1341,10 @@ impl Engine {
                 self.inner.counters.units_run.fetch_add(units.len() as u64, Ordering::Relaxed);
                 return (false, units.len());
             }
-            for a in rust::parse_artifacts(&lines) {
-                if let (Some((uid, _, _)), Some(exe)) = (rust::unit_id_for(&a), a.executable.clone()) {
+            let all_arts = rust::parse_artifacts(&lines);
+            let multi = rust::is_multi_package(&all_arts);
+            for a in all_arts {
+                if let (Some((uid, _, _)), Some(exe)) = (rust::unit_id_for(&a, multi), a.executable.clone()) {
                     exes.insert(uid, exe);
                 }
             }
