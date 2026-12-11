@@ -128,7 +128,7 @@ Arguments: problem, n, models, sample cap, seed (passed to `--rng-seed`). Each r
 
 How the comparison is scored:
 
-- Same validity rule for everyone: n circles, all inside the square and no overlap, tolerance 1e-9. The evaluator's difference to the published OpenEvolve and ShinkaEvolve evaluators, if any, is noted in `bench/evolve/circle_packing/BASELINES.md`; read it before comparing.
+- Same validity rule for everyone: n circles, all inside the square and no overlap, exact (tolerance 0, ShinkaEvolve's rule; OpenEvolve allows 1e-6, reproducible with `--tol 1e-6`). A layout valid at 0 is valid under every published evaluator. The evaluator's difference to the published OpenEvolve and ShinkaEvolve evaluators, if any, is noted in `bench/evolve/circle_packing/BASELINES.md`; read it before comparing.
 - Report samples and cost next to the score. A score without its sample count and dollar cost is not comparable.
 - Report every run. Never publish only the best of several runs: put all result files (different seeds included) in the table, with the mean and the spread.
 - Published baselines are marked unverified in `BASELINES.md` until checked against their source.

@@ -1,22 +1,17 @@
 # Published baselines: circle packing (sum of radii, unit square)
 
-**Provenance note.** These rows were written without network access, from
-memory of the cited sources. Nothing here has been re-checked against the
-source text, so every number is marked **unverified** until someone opens the
-URL and confirms it. Do not quote them as confirmed. Sample counts in particular
-are rough and system-defined (what counts as a "sample" differs per system).
+Checked against the sources on Dec 11 2026 (evaluator code read from both repos). "Samples" means
+what each system calls one evaluated candidate; the definitions differ, so compare sample counts loosely.
 
 | System | n=26 best | n=32 best | Samples | Source | Status |
 |---|---|---|---|---|---|
-| Previous SOTA (before AlphaEvolve) | 2.634 | 2.936 | n/a | AlphaEvolve paper, Appendix B.12 | unverified |
-| AlphaEvolve | 2.635 | 2.937 | not reported per problem | https://storage.googleapis.com/deepmind-media/DeepMind.com/Blog/alphaevolve-a-gemini-powered-coding-agent-for-designing-advanced-algorithms/AlphaEvolve.pdf ; results notebook https://github.com/google-deepmind/alphaevolve_results | unverified |
-| OpenEvolve | ~2.634 (about 99.97% of AlphaEvolve) | not reported | ~800 iterations | https://github.com/codelion/openevolve (examples/circle_packing) | unverified |
-| ShinkaEvolve | ~2.6360 | not reported | ~150 samples | https://arxiv.org/abs/2509.19349 ; https://github.com/SakanaAI/ShinkaEvolve | unverified |
-| throng evolve | see `results/*.json` | see `results/*.json` | per run | this repo | measured by you |
+| AlphaEvolve (DeepMind) | 2.635 (precise 2.6358627564136983 as quoted by later work) | 2.937 | not reported per problem | AlphaEvolve paper https://storage.googleapis.com/deepmind-media/DeepMind.com/Blog/alphaevolve-a-gemini-powered-coding-agent-for-designing-advanced-algorithms/AlphaEvolve.pdf ; precise value quoted in https://arxiv.org/pdf/2604.24372 | n=26 confirmed; n=32 value from the paper's table, not re-read |
+| OpenEvolve | 2.635977394746595 (best_program in the repo) | not reported | 450 iterations (phase_1 x100, phase_2 x100, phase_2 x250, from repo provenance) | https://github.com/algorithmicsuperintelligence/openevolve/blob/main/examples/circle_packing/best_program_info.json | confirmed from the repo file |
+| ShinkaEvolve (Sakana) | claims a new state of the art (above AlphaEvolve) | not reported | about 150 samples (Sakana's own claim) | https://sakana.ai/shinka-evolve/ ; https://arxiv.org/abs/2509.19349 | sample count is the vendor's claim; exact score not re-read |
+| throng evolve | see `results/*.json` | see `results/*.json` | per run | this repo | measured |
 
-Evaluator difference to note: this repo's evaluator uses the rule in the task
-statement (tolerance 1e-9 on containment and on pairwise overlap, exactly n
-circles, r > 0). The OpenEvolve and ShinkaEvolve evaluator source could not be
-read offline, so it is unverified that their checks are identical (for example
-whether they also apply a tolerance of 1e-9 to wall containment, or accept
-r = 0). Compare against a published number only after reading their evaluator.
+## Validity rules (read from the evaluator code)
+- ShinkaEvolve `examples/circle_packing/evaluate.py`: `atol=0.0` on wall containment and on pairwise overlap (exact), radii >= 0, finite values, reported sum must match.
+- OpenEvolve `examples/circle_packing/evaluator.py`: tolerance 1e-6 on containment and overlap, radii >= 0.
+- This repo: tolerance 0 by default (exact, same as ShinkaEvolve), r > 0. `--tol 1e-6` reproduces OpenEvolve. A layout valid at 0 is valid under both, so throng's numbers are reported at 0.
+- OpenEvolve's 2.635977 was checked under its own 1e-6 rule; under the exact rule it may need a tiny shrink. Re-check any external program with this evaluator at `--tol 0` before comparing.

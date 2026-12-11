@@ -10,9 +10,9 @@ The evaluated sizes are n = 26 and n = 32 (one problem per run).
 A packing is valid when:
 
 - it has exactly `n` circles, each three finite numbers with `r > 0`;
-- every circle lies inside the square: `x - r >= -1e-9`, `x + r <= 1 + 1e-9`,
+- every circle lies inside the square: `x - r >= 0`, `x + r <= 1`,
   and the same for `y`;
-- no two circles overlap: `distance(c_i, c_j) >= r_i + r_j - 1e-9`.
+- no two circles overlap: `distance(c_i, c_j) >= r_i + r_j`.
 
 Score = sum of radii (higher is better); an invalid packing is rejected. The
 program must finish within 30 seconds and may use any deterministic or seeded
@@ -27,3 +27,5 @@ linear program), or optimise both together with a penalty method.
 
 Feedback from the evaluator names the violated constraints and the slack of the
 tightest one (`min_gap`).
+
+The check is exact (tolerance 0, the ShinkaEvolve rule). The evaluator's `--tol 1e-6` reproduces the looser OpenEvolve rule, for comparison only.

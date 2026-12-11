@@ -6,7 +6,9 @@ prints one JSON line: {"score", "valid", "metrics": {"n", "min_gap"}, "feedback"
 
 Validity: exactly n circles, finite numbers, r > 0, every circle inside the unit
 square (x-r >= -TOL, x+r <= 1+TOL, same for y) and no pair overlapping
-(distance >= r_i + r_j - TOL), TOL = 1e-9. Score = sum of radii.
+(distance >= r_i + r_j - TOL). TOL defaults to 0 (exact, the ShinkaEvolve rule:
+atol=0.0); `--tol 1e-6` reproduces the OpenEvolve rule. A layout valid at 0 is
+valid under every published evaluator. Score = sum of radii.
 min_gap = the smallest slack over all constraints (negative within tolerance is
 still valid; below -TOL is invalid).
 """
@@ -16,7 +18,7 @@ import math
 import subprocess
 import sys
 
-TOL = 1e-9
+TOL = 0.0
 
 
 def emit(score, valid, n, min_gap, feedback):
@@ -60,7 +62,10 @@ def main():
     ap.add_argument("--n", type=int, required=True)
     ap.add_argument("--program", default="program.py")
     ap.add_argument("--timeout", type=float, default=30.0)
+    ap.add_argument("--tol", type=float, default=0.0, help="containment/overlap tolerance (0 = ShinkaEvolve rule, 1e-6 = OpenEvolve rule)")
     a = ap.parse_args()
+    global TOL
+    TOL = a.tol
     try:
         p = subprocess.run([sys.executable, a.program, str(a.n)], capture_output=True, text=True, timeout=a.timeout)
     except subprocess.TimeoutExpired:
