@@ -873,7 +873,7 @@ impl Core {
         self.engine.ensure_ready(&project).await?;
         let st = throng_engine::tree::WorkspaceState::new(project.base.clone());
         let prof = profile.unwrap_or(project.default_profile()).to_string();
-        self.engine.check(&project, &st, &prof, agent, throng_engine::Priority::Blocking, false).await
+        self.engine.check_accept(&project, &st, &prof, agent, throng_engine::Priority::Blocking).await
     }
 
     pub async fn env_info(&self) -> Value {

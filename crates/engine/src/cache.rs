@@ -29,9 +29,36 @@ pub struct UnitResult {
     pub ran_for: String,
 }
 
+/// On-disk form: the result plus a digest over the entry's key and payload.
+#[derive(Serialize, Deserialize)]
+struct Envelope {
+    digest: String,
+    result: UnitResult,
+}
+
+/// blake3 over the lookup key and the full payload (outcome, counts, tests).
+fn digest_of(k: &Hash, r: &UnitResult) -> Option<String> {
+    let body = serde_json::to_vec(r).ok()?;
+    let mut h = blake3::Hasher::new();
+    h.update(b"throng-cache-entry-v1");
+    h.update(hex(k).as_bytes());
+    h.update(&(body.len() as u64).to_le_bytes());
+    h.update(&body);
+    Some(h.finalize().to_hex().to_string())
+}
+
+/// One entry that failed its integrity check and was dropped.
+#[derive(Clone, Debug)]
+pub struct IntegrityMiss {
+    pub key: String,
+    pub reason: String,
+}
+
 pub struct Cache {
     dir: Option<PathBuf>,
     mem: Mutex<HashMap<Hash, Arc<UnitResult>>>,
+    misses: Mutex<Vec<IntegrityMiss>>,
+    miss_total: std::sync::atomic::AtomicU64,
 }
 
 impl Cache {
@@ -39,7 +66,7 @@ impl Cache {
         if let Some(d) = &dir {
             let _ = std::fs::create_dir_all(d);
         }
-        Cache { dir, mem: Mutex::new(HashMap::new()) }
+        Cache { dir, mem: Mutex::new(HashMap::new()), misses: Mutex::new(Vec::new()), miss_total: Default::default() }
     }
 
     fn path(&self, k: &Hash) -> Option<PathBuf> {
@@ -47,16 +74,54 @@ impl Cache {
         self.dir.as_ref().map(|d| d.join(&h[..2]).join(format!("{h}.json")))
     }
 
+    fn integrity_miss(&self, k: &Hash, p: &std::path::Path, reason: &str) {
+        tracing::warn!("cache entry {} failed integrity check ({reason}); dropped, unit will run for real", hex(k));
+        let _ = std::fs::remove_file(p);
+        self.miss_total.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.misses.lock().push(IntegrityMiss { key: hex(k), reason: reason.to_string() });
+    }
+
     pub fn get(&self, k: &Hash) -> Option<Arc<UnitResult>> {
         if let Some(r) = self.mem.lock().get(k) {
             return Some(r.clone());
         }
         let p = self.path(k)?;
-        let txt = std::fs::read_to_string(p).ok()?;
-        let r: UnitResult = serde_json::from_str(&txt).ok()?;
-        let r = Arc::new(r);
+        let bytes = match std::fs::read(&p) {
+            Ok(b) => b,
+            Err(_) => return None,
+        };
+        let env: Envelope = match serde_json::from_slice(&bytes) {
+            Ok(e) => e,
+            Err(_) => {
+                self.integrity_miss(k, &p, "unparseable or truncated entry");
+                return None;
+            }
+        };
+        if digest_of(k, &env.result).as_deref() != Some(env.digest.as_str()) {
+            self.integrity_miss(k, &p, "digest mismatch");
+            return None;
+        }
+        let r = Arc::new(env.result);
         self.mem.lock().insert(*k, r.clone());
         Some(r)
+    }
+
+    /// Drop an entry from memory and disk (a bad or contradicted result).
+    pub fn remove(&self, k: &Hash) {
+        self.mem.lock().remove(k);
+        if let Some(p) = self.path(k) {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
+    /// Integrity misses since the last call.
+    pub fn take_misses(&self) -> Vec<IntegrityMiss> {
+        std::mem::take(&mut *self.misses.lock())
+    }
+
+    /// Integrity misses over this cache's lifetime.
+    pub fn integrity_misses(&self) -> u64 {
+        self.miss_total.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn put(&self, k: Hash, r: UnitResult) -> Arc<UnitResult> {
@@ -65,10 +130,17 @@ impl Cache {
             if let Some(parent) = p.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
-            if let Ok(txt) = serde_json::to_string(&*r) {
-                let tmp = p.with_extension(format!("{}.tmp", std::process::id()));
-                if std::fs::write(&tmp, txt).is_ok() {
-                    let _ = std::fs::rename(&tmp, &p);
+            if let Some(digest) = digest_of(&k, &r) {
+                let env = serde_json::json!({ "digest": digest, "result": &*r });
+                if let Ok(txt) = serde_json::to_string(&env) {
+                    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let tmp = p.with_extension(format!("{}.{n}.tmp", std::process::id()));
+                    if std::fs::write(&tmp, txt).is_ok() {
+                        if std::fs::rename(&tmp, &p).is_err() {
+                            let _ = std::fs::remove_file(&tmp);
+                        }
+                    }
                 }
             }
         }

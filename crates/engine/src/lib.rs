@@ -134,6 +134,10 @@ pub enum EngineEvent {
     CacheHit { agent: String, profile: String, units: usize, saved_ms: u64 },
     Coalesced { agent: String, job: u64 },
     ProjectReady { project: String, units: usize, ms: u64 },
+    /// A cache entry failed its integrity check; it was dropped and the unit runs for real.
+    CacheIntegrityMiss { key: String, reason: String },
+    /// The acceptance gate re-ran units whose cached result came from another agent.
+    Reverified { agent: String, profile: String, units: usize, evicted: usize },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -167,6 +171,15 @@ pub struct CheckResult {
     /// The OS sandbox the project's jobs run in: `standard (landlock v7, netns loopback only)`.
     #[serde(default)]
     pub sandbox: String,
+    /// Cache entries that failed their integrity check while serving this check.
+    #[serde(default)]
+    pub cache_integrity_misses: usize,
+    /// Units re-run for real by the acceptance gate instead of trusting another agent's cached result.
+    #[serde(default)]
+    pub reverified: usize,
+    /// Cached failures contradicted by a passing re-run (evicted).
+    #[serde(default)]
+    pub evicted: usize,
 }
 
 impl CheckResult {
@@ -527,9 +540,17 @@ impl Engine {
         self.inner.cache.entries().into_iter().map(|(k, r)| (hex(&k), r.ok, hex(&tree::hash_bytes(format!("{}:{:?}", r.exit_code, r.failing).as_bytes()))[..16].to_string())).collect()
     }
 
+    fn report_misses(&self) {
+        for m in self.inner.cache.take_misses() {
+            self.emit(EngineEvent::CacheIntegrityMiss { key: m.key, reason: m.reason });
+        }
+    }
+
     /// A cached result for `agent`, through the arena's hook when one is set.
     fn cache_get(&self, _agent: &str, k: &Hash) -> Option<Arc<UnitResult>> {
-        let r = self.inner.cache.get(k)?;
+        let got = self.inner.cache.get(k);
+        self.report_misses();
+        let r = got?;
         #[cfg(feature = "arena")]
         if let Some(h) = self.faults() {
             if let Some(x) = h.cache_read(_agent, &hex(k), &r) {
@@ -775,10 +796,76 @@ impl Engine {
             }
             return mutate::profile_check(self, project, state, agent).await;
         }
-        self.check_inner(project, state, profile, agent, priority, fresh).await
+        let mut r = self.check_inner(project, state, profile, agent, priority, fresh, &HashSet::new()).await?;
+        self.report_misses();
+        let n = self.inner.cache.integrity_misses() as usize;
+        r.cache_integrity_misses = n;
+        if n > 0 {
+            r.summary.push_str(&format!("; {n} cache integrity miss(es), re-ran those units"));
+        }
+        Ok(r)
     }
 
-    async fn check_inner(&self, project: &Arc<Project>, state: &WorkspaceState, profile: &str, agent: &str, priority: Priority, fresh: bool) -> Result<CheckResult> {
+    /// Test support: store `r` under `key` (hex) as if some agent had run it.
+    #[doc(hidden)]
+    pub fn seed_cache(&self, key: &str, r: UnitResult) {
+        if let Some(k) = parse_hex(key) {
+            self.inner.cache.put(k, r);
+        }
+    }
+
+    /// A check whose verdict decides acceptance (fanout/solve winner, Apply
+    /// gate, ci). Units served from the cache that another agent produced are
+    /// not trusted when they decide the verdict: a passing verdict re-runs
+    /// every such unit, a failing one re-runs the foreign cached failures
+    /// (a passing re-run evicts the bad entry). Units this agent's own run
+    /// produced for the same content key, and non-decisive hits, stay cached.
+    pub async fn check_accept(&self, project: &Arc<Project>, state: &WorkspaceState, profile: &str, agent: &str, priority: Priority) -> Result<CheckResult> {
+        let mut r = self.check(project, state, profile, agent, priority, false).await?;
+        let mut forced: HashSet<Hash> = HashSet::new();
+        let mut evicted = 0usize;
+        for _ in 0..4 {
+            let decisive: Vec<(String, bool)> = r
+                .units
+                .iter()
+                .filter(|u| u.ran_for != agent)
+                .filter(|u| if r.ok { true } else { !u.ok })
+                .map(|u| (u.key.clone(), u.ok))
+                .collect();
+            let keys: Vec<(Hash, bool)> = decisive.iter().filter_map(|(k, ok)| parse_hex(k).map(|h| (h, *ok))).filter(|(h, _)| !forced.contains(h)).collect();
+            if keys.is_empty() || profile == "mutation" {
+                break;
+            }
+            let set: HashSet<Hash> = keys.iter().map(|k| k.0).collect();
+            let bad_fail: HashSet<Hash> = keys.iter().filter(|k| !k.1).map(|k| k.0).collect();
+            forced.extend(set.iter().copied());
+            let r2 = self.check_inner(project, state, profile, agent, priority, false, &set).await?;
+            for u in &r2.units {
+                if u.ok {
+                    if let Some(h) = parse_hex(&u.key) {
+                        if bad_fail.contains(&h) {
+                            evicted += 1;
+                        }
+                    }
+                }
+            }
+            r = r2;
+        }
+        let n = forced.len();
+        r.reverified = n;
+        r.evicted = evicted;
+        r.cache_integrity_misses = self.inner.cache.integrity_misses() as usize;
+        if n > 0 || r.cache_integrity_misses > 0 {
+            r.summary.push_str(&format!("; {n} unit(s) re-verified, {evicted} bad cached fail(s) evicted, {} cache integrity miss(es)", r.cache_integrity_misses));
+        }
+        if n > 0 {
+            self.emit(EngineEvent::Reverified { agent: agent.to_string(), profile: profile.to_string(), units: n, evicted });
+        }
+        Ok(r)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn check_inner(&self, project: &Arc<Project>, state: &WorkspaceState, profile: &str, agent: &str, priority: Priority, fresh: bool, force: &HashSet<Hash>) -> Result<CheckResult> {
         let t0 = Instant::now();
         self.inner.counters.requests.fetch_add(1, Ordering::Relaxed);
         self.ensure_ready(project).await?;
@@ -793,7 +880,7 @@ impl Engine {
             let mut remote_n = 0usize;
             let remote = self.inner.remote.read().clone();
             for (u, k) in &plan {
-                if fresh && attempts == 1 {
+                if (fresh || force.contains(k)) && attempts == 1 {
                     missing.push((u.clone(), *k));
                 } else if self.cache_get(agent, k).is_some() {
                     cached += 1;
@@ -810,7 +897,7 @@ impl Engine {
             }
             self.inner.counters.remote_hits.fetch_add(remote_n as u64, Ordering::Relaxed);
             if missing.is_empty() {
-                let units: Vec<UnitResult> = plan.iter().filter_map(|(_, k)| self.cache_get(agent, k)).map(|r| (*r).clone()).collect();
+                let units: Vec<UnitResult> = plan.iter().filter_map(|(_, k)| if force.contains(k) { self.inner.cache.get(k) } else { self.cache_get(agent, k) }).map(|r| (*r).clone()).collect();
                 let saved: u64 = units.iter().map(|u| u.duration_ms).sum();
                 let outcome = if attempts == 1 && remote_n > 0 {
                     Outcome::RemoteHit
@@ -896,7 +983,7 @@ impl Engine {
                 let units: Vec<UnitResult> = plan
                     .iter()
                     .map(|(u, k)| {
-                        self.cache_get(agent, k).map(|r| (*r).clone()).unwrap_or_else(|| UnitResult {
+                        (if force.contains(k) { self.inner.cache.get(k) } else { self.cache_get(agent, k) }).map(|r| (*r).clone()).unwrap_or_else(|| UnitResult {
                             unit: u.id.clone(),
                             key: hex(k),
                             ok: false,
@@ -1883,6 +1970,9 @@ fn compose(profile: &str, agent: &str, state: &WorkspaceState, units: Vec<UnitRe
         state_id: hex(&state.id())[..16].to_string(),
         summary: String::new(),
         sandbox: sandbox.to_string(),
+        cache_integrity_misses: 0,
+        reverified: 0,
+        evicted: 0,
     };
     let c = r.counts();
     let build_failed = r.units.iter().any(|u| u.output.starts_with("[build failed]"));
@@ -2096,4 +2186,15 @@ impl Outcome {
             Outcome::RemoteHit => "remote hit",
         }
     }
+}
+
+fn parse_hex(s: &str) -> Option<Hash> {
+    if s.len() != 64 || !s.is_ascii() {
+        return None;
+    }
+    let mut h = [0u8; 32];
+    for (i, b) in h.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(h)
 }

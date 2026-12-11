@@ -792,7 +792,7 @@ pub async fn run_agent(spec: AgentSpec, rt: Runtime) -> AgentResult {
     let mut check = None;
     let state = if spec.verify && error.as_deref() != Some("stopped") && spec.role != Role::Planner && spec.role != Role::Reflector {
         set_state(AgentState::Checking, "final verification");
-        match rt.engine.check(&rt.project, &final_state, rt.project.default_profile(), &id, Priority::Blocking, false).await {
+        match rt.engine.check_accept(&rt.project, &final_state, rt.project.default_profile(), &id, Priority::Blocking).await {
             Ok(r) => {
                 emit(SwarmEvent::Check { agent: id.clone(), check: CheckBrief::from(&r, &id) });
                 let ok = match &spec.target {
