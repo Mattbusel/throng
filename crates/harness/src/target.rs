@@ -129,6 +129,8 @@ impl Swarm {
 
     pub(super) async fn target(self: &Arc<Self>, project: &Arc<throng_engine::Project>, base: &WorkspaceState, tree: &str) -> Result<(WorkspaceState, usize, String)> {
         let mut integration = base.clone();
+        // What the ledger last wrote into the repository (starts as the snapshot).
+        let mut disk = base.clone();
         let (mut cur, mut check) = self.grade(project, &integration).await?;
         let total_tests = cur.passed + cur.failing.len() as u64;
         self.log(format!("target: {} of {} tests pass at the start", cur.passed, total_tests));
@@ -256,8 +258,11 @@ impl Swarm {
             kept_total += kept.len();
             if self.spec.ledger {
                 let round_tokens = self.budget.tokens().saturating_sub(tokens_before);
-                if let Err(e) = self.ledger_commit(round + 1, &merged, &kept, results.len(), &cur, &merged_grade, total_tests, round_tokens) {
-                    self.emit(SwarmEvent::Log { level: "warn".into(), text: format!("could not record round {} in the repository: {e:#}", round + 1) });
+                match self.ledger_commit(round + 1, &merged, &disk, &kept, results.len(), &cur, &merged_grade, total_tests, round_tokens) {
+                    Ok(()) => disk = merged.clone(),
+                    Err(e) => {
+                        self.emit(SwarmEvent::Log { level: "warn".into(), text: format!("could not record round {} in the repository: {e:#}", round + 1) });
+                    }
                 }
             }
             integration = merged;
@@ -291,11 +296,30 @@ impl Swarm {
     /// Write the round's code into the repository and commit it, with the
     /// numbers in the trailers and a line in proof/ledger.jsonl.
     #[allow(clippy::too_many_arguments)]
-    fn ledger_commit(&self, round: usize, state: &WorkspaceState, kept: &[String], agents: usize, before: &Grade, after: &Grade, total: u64, tokens: u64) -> Result<()> {
+    fn ledger_commit(&self, round: usize, state: &WorkspaceState, disk: &WorkspaceState, kept: &[String], agents: usize, before: &Grade, after: &Grade, total: u64, tokens: u64) -> Result<()> {
         let repo = &self.spec.repo;
+        // Never write a whole file over content the run did not start from:
+        // each file must still be what this run last wrote (or the snapshot).
+        {
+            let memo = throng_engine::tree::HashMemo::default();
+            let mut stale = Vec::new();
+            for p in state.changed() {
+                if !self.writable(&p) || throng_engine::tree::is_git_path(&p) {
+                    continue;
+                }
+                let f = repo.join(&p);
+                let now = if f.is_file() { Some(memo.hash_file(&f)?.0) } else { None };
+                if now != disk.hash_of(&p) && now != state.hash_of(&p) {
+                    stale.push(p);
+                }
+            }
+            if !stale.is_empty() {
+                return Err(anyhow!("not written: these files changed in the repository since the run started: {}", stale.join(", ")));
+            }
+        }
         let mut files = Vec::new();
         for p in state.changed() {
-            if !self.writable(&p) {
+            if !self.writable(&p) || throng_engine::tree::is_git_path(&p) {
                 continue;
             }
             let dest = repo.join(&p);
@@ -304,6 +328,10 @@ impl Swarm {
                     if let Some(d) = dest.parent() {
                         std::fs::create_dir_all(d)?;
                     }
+                    let b = match dest.is_file().then(|| std::fs::read(&dest).ok()).flatten() {
+                        Some(old) => crate::repo::match_eol(&old, b),
+                        None => b,
+                    };
                     std::fs::write(&dest, b)?;
                 }
                 Err(_) => {

@@ -395,8 +395,10 @@ impl Session {
             None => (new_id(), None),
         };
         let name = repo.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "repo".into());
+        let origin = crate::repo::capture_origin(&repo);
         let base_dir = crate::repo::snapshot(&repo, &engine.instance_dir())?;
         let project = engine.open_project(&base_dir, &name)?;
+        project.base.set_origin(origin);
         // Warm the engine (first build) in the background: the user can type
         // meanwhile, and the first check waits for it.
         let (e2, p2) = (engine.clone(), project.clone());
@@ -813,8 +815,10 @@ impl Session {
         let carried: Vec<(String, Option<Vec<u8>>, Option<Vec<u8>>)> =
             old_ws.changed().into_iter().map(|p| (p.clone(), old_ws.base.files.get(&p).and_then(|_| old_ws.base.read(&p).ok()), old_ws.read(&p).ok())).collect();
         let name = self.inner.repo.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "repo".into());
+        let origin = crate::repo::capture_origin(&self.inner.repo);
         let base_dir = crate::repo::snapshot(&self.inner.repo, &self.inner.engine.instance_dir())?;
         let project = self.inner.engine.open_project(&base_dir, &name)?;
+        project.base.set_origin(origin);
         if project.base.id == old_project.base.id {
             return Ok(vec![]);
         }

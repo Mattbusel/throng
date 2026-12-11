@@ -67,6 +67,31 @@ pub struct BaseTree {
     pub files: BTreeMap<String, FileRec>,
     /// Hash over every (path, content hash) pair.
     pub id: Hash,
+    /// The git commit this snapshot was taken from, when known.
+    pub origin: Mutex<Option<GitOrigin>>,
+}
+
+/// Where a snapshot came from: HEAD at snapshot time and whether the tree
+/// had uncommitted changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitOrigin {
+    pub commit: Option<String>,
+    pub dirty: bool,
+}
+
+impl BaseTree {
+    pub fn set_origin(&self, o: GitOrigin) {
+        *self.origin.lock() = Some(o);
+    }
+    pub fn origin(&self) -> Option<GitOrigin> {
+        self.origin.lock().clone()
+    }
+}
+
+/// Whether a repo-relative path is (inside) git metadata: `.git` is a
+/// directory in a normal clone and a file in a linked worktree.
+pub fn is_git_path(rel: &str) -> bool {
+    rel.replace('\\', "/").split('/').any(|c| c == ".git")
 }
 
 pub fn rel_string(root: &Path, p: &Path) -> Option<String> {
@@ -91,6 +116,9 @@ pub fn walk_files(root: &Path) -> Vec<PathBuf> {
         .parents(false)
         .filter_entry(|e| {
             let name = e.file_name().to_string_lossy();
+            if name == ".git" {
+                return false; // a directory, or a file in a linked worktree
+            }
             !(e.file_type().map(|t| t.is_dir()).unwrap_or(false) && SKIP_DIRS.contains(&name.as_ref()))
         })
         .threads(std::thread::available_parallelism().map(|n| n.get().min(12)).unwrap_or(4))
@@ -126,7 +154,7 @@ impl BaseTree {
             .collect();
         let files: BTreeMap<String, FileRec> = recs.into_iter().collect();
         let id = tree_id(files.iter().map(|(k, v)| (k.as_str(), &v.hash)));
-        Ok(Arc::new(BaseTree { root, files, id }))
+        Ok(Arc::new(BaseTree { root, files, id, origin: Mutex::new(None) }))
     }
 
     pub fn read(&self, rel: &str) -> std::io::Result<Vec<u8>> {

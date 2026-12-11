@@ -807,9 +807,11 @@ impl Swarm {
             Some((p, st)) => (p, st),
             None => {
                 self.log("snapshotting repository");
+                let origin = repo::capture_origin(&self.spec.repo);
                 let base_dir = repo::snapshot(&self.spec.repo, &self.engine.instance_dir())?;
                 let name = self.spec.repo.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "repo".into());
                 let project = self.engine.open_project(&base_dir, &name)?;
+                project.base.set_origin(origin);
                 self.log(format!("warming the verification engine for {name}"));
                 self.engine.ensure_ready(&project).await?;
                 let base = WorkspaceState::new(project.base.clone());
@@ -959,11 +961,20 @@ impl Swarm {
             if verified.as_ref().map(|v| v.ok).unwrap_or(false) && !ledgered {
                 match repo::commit_branch(&self.spec.repo, &final_state, &format!("throng/{}", self.id), &self.spec.goal) {
                     Ok(b) => branch = b,
-                    Err(e) => self.log(format!("could not create local branch: {e:#}")),
+                    Err(e) => {
+                        if let Some(c) = e.downcast_ref::<repo::BranchConflict>() {
+                            self.log(format!("result branch refused, nothing overwritten; conflicting paths: {}", c.0.join(", ")));
+                            summary.push_str(&format!("\n\nNo branch was created: the result conflicts with newer commits in {}.", c.0.join(", ")));
+                        } else {
+                            self.log(format!("could not create local branch: {e:#}"));
+                        }
+                    }
                 }
                 if self.spec.apply {
-                    repo::apply_to_worktree(&self.spec.repo, &final_state)?;
-                    applied = true;
+                    match repo::apply_to_worktree(&self.spec.repo, &final_state) {
+                        Ok(()) => applied = true,
+                        Err(e) => self.log(format!("not applied to your working tree: {e:#}")),
+                    }
                 }
             }
         }
