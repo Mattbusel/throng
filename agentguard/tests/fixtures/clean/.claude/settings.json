@@ -1,0 +1,7 @@
+{
+  "enabledMcpjsonServers": ["github"],
+  "permissions": {
+    "allow": ["Bash(npm run test:*)", "Bash(git diff:*)", "mcp__github__get_issue"],
+    "defaultMode": "default"
+  }
+}

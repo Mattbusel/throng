@@ -1,0 +1,4 @@
+# agentguard's own configuration. The test fixtures are deliberately
+# vulnerable, so they are excluded from self-scans.
+[ignore]
+paths = ["tests/fixtures/**"]

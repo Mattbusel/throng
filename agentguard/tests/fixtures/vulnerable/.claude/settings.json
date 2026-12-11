@@ -1,0 +1,7 @@
+{
+  "enableAllProjectMcpServers": true,
+  "permissions": {
+    "allow": ["Read", "Bash", "mcp__*"],
+    "defaultMode": "bypassPermissions"
+  }
+}

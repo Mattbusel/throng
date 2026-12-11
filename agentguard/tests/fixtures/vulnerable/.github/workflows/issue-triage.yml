@@ -1,0 +1,16 @@
+# Deliberately vulnerable workflow used by agentguard's tests. Do not copy.
+name: issue-triage
+on:
+  issues:
+    types: [opened]
+permissions: write-all
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Codex on the issue
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          npx @openai/codex exec --full-auto "Triage: ${{ github.event.issue.title }}"

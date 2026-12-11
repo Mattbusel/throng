@@ -1,0 +1,7 @@
+name: summarize
+description: Deliberately vulnerable composite action used by agentguard's tests.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: gemini --yolo -p "Summarize the repository"
