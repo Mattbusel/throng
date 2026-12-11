@@ -1,0 +1,1 @@
+{"kind":"bug","target":"sol.py","prompt":"`fizzbuzz(n)` returns the wrong word for multiples of 15. Fix the bug."}

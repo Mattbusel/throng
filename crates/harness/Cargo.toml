@@ -9,7 +9,7 @@ repository.workspace = true
 readme.workspace = true
 keywords = ["ai", "agent", "llm", "swarm", "ollama"]
 categories = ["development-tools", "asynchronous"]
-include = ["src/**", "Cargo.toml"]
+include = ["src/**", "calib/**", "Cargo.toml"]
 
 [dependencies]
 throng-engine = { path = "../engine", version = "0.3.0" }

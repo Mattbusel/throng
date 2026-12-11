@@ -1,0 +1,1 @@
+{"kind":"bug","target":"sol.py","prompt":"`mean(xs)` must return the arithmetic mean as a float, and 0.0 for an empty list. It crashes or truncates today. Fix the bug."}

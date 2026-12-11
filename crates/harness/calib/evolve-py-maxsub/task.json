@@ -1,0 +1,1 @@
+{"kind":"evolve","target":"sol.py","prompt":"Evolve `solve(xs)` so the evaluator scores 1.0: it must return the maximum sum of a non-empty contiguous subarray of the integer list `xs`, in linear time. The evaluator also runs a 200000-element input under a time limit."}

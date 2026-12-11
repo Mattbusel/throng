@@ -1,0 +1,1 @@
+{"kind":"read","prompt":"What does g(\"a,,b,c,\") return?\n\n```rust\nfn g(s: &str) -> usize {\n    s.split(',').filter(|x| !x.is_empty()).count()\n}\n```\n\nReply with only the number.","answer":"3"}

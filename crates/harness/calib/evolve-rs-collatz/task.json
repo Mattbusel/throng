@@ -1,0 +1,1 @@
+{"kind":"evolve","target":"src/lib.rs","prompt":"Evolve `solve(n)` so the evaluator scores 1.0: it must return the number of Collatz steps (n -> n/2 if even, else 3n+1) needed to reach 1, using u64 arithmetic; solve(1) is 0."}

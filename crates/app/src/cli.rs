@@ -349,3 +349,95 @@ pub fn export_traces(out: PathBuf, repo: Option<PathBuf>, since: Option<String>,
     );
     Ok(0)
 }
+
+/// `throng models [sync|calibrate]`: the model registry, calibration and routing picks.
+pub async fn models(cmd: Option<crate::ModelsCmd>, all: bool, json_out: bool, data_dir: Option<PathBuf>) -> anyhow::Result<i32> {
+    use throng_harness::models::{self, calibrate as cal, router, Registry};
+    let home = models::home_dir();
+    let data = data_dir.unwrap_or_else(throng_engine::default_data_dir);
+    match cmd {
+        Some(crate::ModelsCmd::Sync) => {
+            let cfg = throng_harness::session::config::Config::load(&std::env::current_dir().unwrap_or_default());
+            let opts = models::SyncOptions::new(&models::HttpFetch, models::configured_models(&cfg));
+            let r = models::sync(&home, &opts).await?;
+            for e in &r.errors {
+                eprintln!("warning: {e}");
+            }
+            if r.kept_previous {
+                println!("fetch failed: kept the previous registry ({} models)", r.total);
+                return Ok(1);
+            }
+            println!(
+                "{} models in {}  (openrouter {}, direct prices {}, ollama {}, configured {})",
+                r.total,
+                models::Registry::path(&home).display(),
+                r.openrouter.map(|n| n.to_string()).unwrap_or_else(|| "-".into()),
+                r.direct,
+                r.ollama.map(|n| n.to_string()).unwrap_or_else(|| "not running".into()),
+                r.configured
+            );
+            println!("new: {}{}", r.new.len(), if r.new_free.is_empty() { String::new() } else { format!("  (free: {})", r.new_free.len()) });
+            for id in r.new.iter().take(40) {
+                println!("  new  {id}{}", if r.new_free.contains(id) { "  [free]" } else { "" });
+            }
+            if r.new.len() > 40 {
+                println!("  ... and {} more", r.new.len() - 40);
+            }
+            println!("calibrate them with: throng models calibrate --new --max-usd 1");
+            Ok(0)
+        }
+        Some(crate::ModelsCmd::Calibrate { models: ids, new, max_usd }) => {
+            let cfg = throng_harness::session::config::Config::load(&std::env::current_dir().unwrap_or_default());
+            let make = |r: &models::Route| throng_harness::llm::build_provider(&cfg.provider_config(&r.spec()));
+            let verifier = cal::EngineVerifier::new(&data);
+            let suite = cal::Suite::builtin();
+            let opts = cal::CalibrateOptions { models: ids, new_only: new, max_usd };
+            let rep = cal::calibrate(&home, &opts, &suite, &make, &cal::route_usable, &verifier).await?;
+            for (m, t, ok) in &rep.ran {
+                println!("{:<44} {:<20} {}", m, t, if *ok { "pass" } else { "FAIL" });
+            }
+            for (m, why) in &rep.skipped_models {
+                println!("skipped {m}: {why}");
+            }
+            for e in &rep.errors {
+                eprintln!("error: {e}");
+            }
+            println!("{} run, {} already calibrated (suite v{}), ${:.4} spent{}", rep.ran.len(), rep.skipped_done, suite.version, rep.spent_usd, if rep.stopped_by_budget { ", stopped at --max-usd" } else { "" });
+            Ok(0)
+        }
+        None => {
+            let reg = Registry::load(&home);
+            if reg.models.is_empty() {
+                println!("no registry yet: run `throng models sync`");
+                return Ok(0);
+            }
+            let rt = router::Router::load(&home, &data);
+            let mut rows: Vec<(&models::ModelEntry, router::Counter, Vec<String>)> = reg.entries().map(|e| (e, rt.table.overall(&e.id), rt.picked_kinds(&e.id))).collect();
+            rows.sort_by(|a, b| b.1.attempts.min(1).cmp(&a.1.attempts.min(1)).then(b.0.first_seen.cmp(&a.0.first_seen)).then(a.0.id.cmp(&b.0.id)));
+            if !all {
+                rows.retain(|r| r.1.attempts > 0 || reg.new_ids.contains(&r.0.id));
+                rows.truncate(60);
+            }
+            if json_out {
+                let v: Vec<_> = rows
+                    .iter()
+                    .map(|(e, c, picks)| json!({"model": e, "attempts": c.attempts, "passes": c.passes, "pass_rate": (c.attempts > 0).then(|| c.passes as f64 / c.attempts as f64), "cost_per_pass": rt.cost_per_pass_overall(&e.id), "picked_for": picks}))
+                    .collect();
+                println!("{}", serde_json::to_string_pretty(&v)?);
+                return Ok(0);
+            }
+            println!("{:<46} {:<20} {:>8} {:>8} {:>8} {:>6} {:>8} {:>10}  {}", "MODEL", "ROUTES", "$/M in", "$/M out", "CTX", "PASS", "ATTEMPTS", "$/PASS", "PICK");
+            for (e, c, picks) in &rows {
+                let routes: Vec<&str> = e.routes.iter().map(|r| r.provider.as_str()).collect();
+                let fmt = |p: Option<f64>| p.map(|x| if e.free { "free".to_string() } else { format!("{x:.3}") }).unwrap_or_else(|| "-".into());
+                let pass = if c.attempts > 0 { format!("{:.0}%", c.passes as f64 * 100.0 / c.attempts as f64) } else { "-".into() };
+                let cpp = rt.cost_per_pass_overall(&e.id).map(|x| format!("${x:.4}")).unwrap_or_else(|| "-".into());
+                let mark = if picks.is_empty() { String::new() } else { format!("* {}", picks.join(",")) };
+                let new = if reg.new_ids.contains(&e.id) { " (new)" } else { "" };
+                println!("{:<46} {:<20} {:>8} {:>8} {:>8} {:>6} {:>8} {:>10}  {}", format!("{}{new}", e.id).chars().take(46).collect::<String>(), routes.join(",").chars().take(20).collect::<String>(), fmt(e.price_in), fmt(e.price_out), e.context.map(|c| format!("{}k", c / 1000)).unwrap_or_else(|| "-".into()), pass, c.attempts, cpp, mark);
+            }
+            println!("{} models in the registry (synced {}); * = current pick for that task kind", reg.models.len(), reg.synced);
+            Ok(0)
+        }
+    }
+}

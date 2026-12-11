@@ -1,0 +1,1 @@
+{"kind":"read","prompt":"What does h([3, 4, 9, 10, 12, 13]) return?\n\n```python\ndef h(xs):\n    return [x for x in xs if x % 3 == 0][-1]\n```\n\nReply with only the number.","answer":"12"}

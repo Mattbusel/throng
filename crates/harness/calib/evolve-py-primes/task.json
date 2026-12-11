@@ -1,0 +1,1 @@
+{"kind":"evolve","target":"sol.py","prompt":"Evolve `solve(n)` so the evaluator scores 1.0: it must return the number of primes strictly below `n`. The evaluator also runs n = 2000000 under a time limit, so use a sieve."}

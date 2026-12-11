@@ -1,0 +1,1 @@
+{"kind":"bug","target":"src/lib.rs","prompt":"`sum_to(n)` should return 1 + 2 + ... + n inclusive, but it is off by one. Fix the bug."}

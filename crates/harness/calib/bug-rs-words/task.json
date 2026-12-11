@@ -1,0 +1,1 @@
+{"kind":"bug","target":"src/lib.rs","prompt":"`count_words` miscounts when the text has repeated spaces, leading or trailing spaces, or tabs and newlines. Fix the bug."}

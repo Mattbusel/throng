@@ -116,7 +116,9 @@ pub fn pick_rung(labels: &[String], kind: &str, k: &crate::knowledge::Knowledge,
     if labels.is_empty() {
         return 0;
     }
-    let start = labels.iter().position(|l| k.has_verified(kind, l)).unwrap_or(0);
+    // No success recorded on this repo: start where the global verified
+    // outcomes (calibration + every project's ladder) say is cheapest per pass.
+    let start = labels.iter().position(|l| k.has_verified(kind, l)).or_else(|| crate::models::router::global().and_then(|r| r.start_rung(labels, kind))).unwrap_or(0);
     (start + failures).min(labels.len() - 1)
 }
 
@@ -198,6 +200,15 @@ impl Router {
             proven.sort_by(|a, b| cheapness(a).partial_cmp(&cheapness(b)).unwrap_or(std::cmp::Ordering::Equal));
             if let Some(m) = proven.first() {
                 return (*m).clone();
+            }
+        }
+        if self.auto && !self.roles.contains_key("worker") {
+            // Not pinned: the model with the lowest verified cost per pass, if it is in the pool.
+            if let Some(p) = crate::models::router::global().and_then(|r| r.pick("bug", None, None)) {
+                let spec = p.route.spec();
+                if self.pool.contains(&spec) {
+                    return spec;
+                }
             }
         }
         self.roles.get("worker").cloned().unwrap_or_else(|| self.lead())

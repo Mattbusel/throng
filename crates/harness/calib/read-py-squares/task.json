@@ -1,0 +1,1 @@
+{"kind":"read","prompt":"What does f(5) return?\n\n```python\ndef f(n):\n    t = 0\n    for i in range(n):\n        t += i * i\n    return t\n```\n\nReply with only the number.","answer":"30"}

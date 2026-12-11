@@ -93,7 +93,40 @@ enum CacheCmd {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum ModelsCmd {
+    /// Rebuild ~/.throng/models.json (THRONG_HOME respected) from the OpenRouter
+    /// catalog, the llm_prices table, local Ollama and your configured providers.
+    /// New ids are listed. A failed fetch keeps the previous registry.
+    Sync,
+    /// Run the fixed calibration suite on models; outcomes go to outcomes.jsonl.
+    Calibrate {
+        /// Registry ids (comma separated).
+        #[arg(long, value_delimiter = ',')]
+        models: Vec<String>,
+        /// The models the last sync found new.
+        #[arg(long)]
+        new: bool,
+        /// Stop before spending more than this many dollars.
+        #[arg(long)]
+        max_usd: Option<f64>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
 enum Cmd {
+    /// The model registry: list models with verified pass rate and $ per
+    /// verified pass, and the current pick per task kind. Subcommands sync and
+    /// calibrate it.
+    Models {
+        #[command(subcommand)]
+        cmd: Option<ModelsCmd>,
+        /// List every model, not only calibrated ones and the newest.
+        #[arg(long)]
+        all: bool,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Open the desktop app, optionally starting a swarm in it right away.
     App(AppArgs),
     /// MCP server on stdio: lets Claude Code run swarms and verified checks as tools.
@@ -345,6 +378,7 @@ fn main() {
                     Cmd::Check { repo, profile } => cli::check(repo, profile, cli.data_dir.clone()).await,
                     Cmd::Grade { repo, baseline, save, groups, json, agent } => cli::grade(repo, baseline, save, groups, json, agent, cli.data_dir.clone()).await,
                     Cmd::Evolve(a) => evolve_cli::run(a, cli.data_dir.clone()).await,
+                    Cmd::Models { cmd, all, json } => cli::models(cmd, all, json, cli.data_dir.clone()).await,
                     Cmd::Stats { repo, json } => cli::stats(repo, json, cli.data_dir.clone()),
                     Cmd::Sandbox { repo, reset_labels } => {
                         use throng_engine::sandbox;

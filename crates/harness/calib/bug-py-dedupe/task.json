@@ -1,0 +1,1 @@
+{"kind":"bug","target":"sol.py","prompt":"`dedupe(xs)` must remove duplicates but keep the first occurrence of each item in its original order. It currently loses the order. Fix the bug."}

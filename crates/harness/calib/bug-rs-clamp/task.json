@@ -1,0 +1,1 @@
+{"kind":"bug","target":"src/lib.rs","prompt":"The function `clamp` in src/lib.rs returns the wrong value when `x` is above `hi`. Fix the bug."}
