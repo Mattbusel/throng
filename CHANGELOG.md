@@ -4,6 +4,20 @@ Release notes come from this file: the release job publishes the section whose h
 
 ## Unreleased
 
+## 0.4.0 (2026-12-11)
+
+- Search any problem you can score with `throng evolve`. The engine checks every candidate.
+- Use Claude on your Claude Code subscription for every model call. No API key needed.
+- Pick models by proof with `throng models`. New models from any lab get tested before throng uses them.
+- Connect your Obsidian vault. throng reads your notes, measures which ones help, and writes what it learns back.
+- Explore once per swarm. One explorer briefs every worker, so workers stop re-reading the same code.
+- Solve small tasks with one agent. It writes the failing test and the fix; the engine proves both.
+- Fix: a result branch could undo work you committed while a run was going.
+- Fix: a repo's config could turn the sandbox off. Repos can now only tighten it.
+- Fix: a corrupted cache entry could fake a pass. Entries are checked and decisive results re-run.
+
+Details:
+
 - Fix a data-loss bug in result branches: `commit_branch` now forks the branch at the commit the run's snapshot was taken from (recorded with the snapshot, with whether the tree was dirty), so merging it is a real 3-way merge and commits made mid-run survive. When that commit is unknown it forks at HEAD and 3-way merges every file HEAD changed since the snapshot, refusing (and naming the conflicting paths) instead of overwriting. `apply_to_worktree` and the target ledger commit are base-checked like `apply_checked`. Also fix git worktrees (`.git` file is skipped everywhere, the temporary worktree and any empty branch are removed on failure) and keep CRLF line endings so `result.patch` applies with plain `git apply`.
 - The `claude-code` provider now answers single model calls (evolve mutations, planners, reflectors, explorers, compaction summaries, calibration) through a headless `claude -p` on your own Claude Code login, with tools off and your CLAUDE.md, memory, plugins and MCP servers left out; usage is priced at API list rates so runs stay comparable. Before, only full Claude Code workers could use it.
 - Add Obsidian vault support: point `[vault] paths` (user config only, or `THRONG_VAULT`) at a folder of Markdown notes and agents learn from it. Notes are BM25-indexed (title, aliases, tags, headings, body, wikilinks and backlinks, cached incrementally), the best section of each relevant note is injected after the shared prompt prefix under "From your notes" (redacted, token-budgeted), agents get read-only `vault_search` and `vault_read` tools (also on the MCP server), every note goes through the same shown/withheld mirror as lessons so notes that hurt stop being injected, and with `write = true` verified or mirror-helpful lessons are written back as linked notes under `<vault>/throng/`. New `throng vault status|search|read` and `throng knowledge`. See docs/vault.md.

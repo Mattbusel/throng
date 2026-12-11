@@ -60,7 +60,13 @@ impl Brief {
         let symbols = obj
             .get("symbols")
             .and_then(|x| x.as_array())
-            .map(|a| a.iter().filter_map(|f| Some(BriefSymbol { path: f.get("path")?.as_str()?.to_string(), name: f.get("name")?.as_str()?.to_string(), line: f.get("line").and_then(|l| l.as_u64()).unwrap_or(0) as usize })).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|f| {
+                        Some(BriefSymbol { path: f.get("path")?.as_str()?.to_string(), name: f.get("name")?.as_str()?.to_string(), line: f.get("line").and_then(|l| l.as_u64()).unwrap_or(0) as usize })
+                    })
+                    .collect()
+            })
             .unwrap_or_default();
         let tests_to_run = obj.get("tests_to_run").and_then(|x| x.as_array()).map(|a| a.iter().filter_map(|t| t.as_str().map(String::from)).collect()).unwrap_or_default();
         Some(Brief { files, symbols, root_cause: s("root_cause"), plan: s("plan"), tests_to_run })
@@ -126,7 +132,10 @@ impl Brief {
 
 /// Does the goal already name files of the repository (so there is nothing to localize)?
 pub fn goal_names_files(goal: &str, state: &WorkspaceState) -> bool {
-    state.files().iter().any(|(p, _)| p.contains('/') && goal.contains(p.as_str()) || p.rsplit('/').next().map(|n| n.contains('.') && n.len() > 3 && goal.split(|c: char| c.is_whitespace() || "`'\",;:()".contains(c)).any(|w| w == p || w == n)).unwrap_or(false))
+    state.files().iter().any(|(p, _)| {
+        p.contains('/') && goal.contains(p.as_str())
+            || p.rsplit('/').next().map(|n| n.contains('.') && n.len() > 3 && goal.split(|c: char| c.is_whitespace() || "`'\",;:()".contains(c)).any(|w| w == p || w == n)).unwrap_or(false)
+    })
 }
 
 fn cache_path(dir: &Path, state: &WorkspaceState, goal: &str) -> PathBuf {

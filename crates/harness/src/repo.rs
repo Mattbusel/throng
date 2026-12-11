@@ -245,11 +245,7 @@ pub fn commit_branch(repo: &Path, state: &WorkspaceState, branch: &str, message:
         return Ok(None);
     }
     git(repo, &["rev-parse", "--verify", "HEAD"])?;
-    let origin_commit = state
-        .base
-        .origin()
-        .and_then(|o| o.commit)
-        .filter(|c| git(repo, &["cat-file", "-e", &format!("{c}^{{commit}}")]).is_ok());
+    let origin_commit = state.base.origin().and_then(|o| o.commit).filter(|c| git(repo, &["cat-file", "-e", &format!("{c}^{{commit}}")]).is_ok());
     let fork = origin_commit.clone().unwrap_or_else(|| "HEAD".to_string());
     let tmp = std::env::temp_dir().join(format!("throng-wt-{}", branch.replace('/', "-")));
     remove_temp_worktree(repo, &tmp);

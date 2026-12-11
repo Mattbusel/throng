@@ -411,10 +411,7 @@ impl Vault {
                 }
             }
         }
-        let mut notes: Vec<Note> = order
-            .into_iter()
-            .filter_map(|(k, path)| cache.files.get(&k).map(|e| Note { path, p: e.parsed.clone(), out: vec![], back: vec![], len: 0.0 }))
-            .collect();
+        let mut notes: Vec<Note> = order.into_iter().filter_map(|(k, path)| cache.files.get(&k).map(|e| Note { path, p: e.parsed.clone(), out: vec![], back: vec![], len: 0.0 })).collect();
         notes.sort_by(|a, b| a.path.cmp(&b.path));
         let mut v = Vault { settings, data_dir: data_dir.to_path_buf(), notes, inv: HashMap::new(), avg_len: 1.0, index_note: None, scan, updated_ms: cache.updated_ms, write_lock: Mutex::new(()) };
         v.build();
@@ -971,7 +968,8 @@ impl Vault {
                     }
                 }
             }
-            let link_titles: Vec<String> = l.from_notes.iter().filter_map(|p| self.find(p).map(|i| self.notes[i].p.title.clone()).or_else(|| Path::new(p).file_stem().map(|s| s.to_string_lossy().to_string()))).collect();
+            let link_titles: Vec<String> =
+                l.from_notes.iter().filter_map(|p| self.find(p).map(|i| self.notes[i].p.title.clone()).or_else(|| Path::new(p).file_stem().map(|s| s.to_string_lossy().to_string()))).collect();
             let rel = |p: &Path| p.strip_prefix(&base).map(|r| format!("{}/{}", self.settings.write_dir.trim_matches('/'), r.to_string_lossy().replace('\\', "/"))).unwrap_or_default();
             let note_title: String;
             if let Some(path) = dup {
@@ -1027,7 +1025,9 @@ impl Vault {
             }
             // Project note: created or updated with the list of its lessons.
             let ppath = base.join(&project_file);
-            let existing = std::fs::read_to_string(&ppath).unwrap_or_else(|_| format!("---\ntags: [throng, project, {}]\ncreated: {today}\n---\n# {repo_name}\n\nLessons throng learned about this project, each verified by the engine:\n", tag_safe(&repo_name)));
+            let existing = std::fs::read_to_string(&ppath).unwrap_or_else(|_| {
+                format!("---\ntags: [throng, project, {}]\ncreated: {today}\n---\n# {repo_name}\n\nLessons throng learned about this project, each verified by the engine:\n", tag_safe(&repo_name))
+            });
             let updated = add_to_section(&existing, "Lessons", &format!("- [[{note_title}]]"));
             if updated != existing || !ppath.exists() {
                 atomic_write(&ppath, &updated)?;

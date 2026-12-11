@@ -101,7 +101,8 @@ pub struct ModelEntry {
 
 impl ModelEntry {
     fn reprice(&mut self) {
-        let best = self.routes.iter().filter(|r| r.price_in.is_some() && r.price_out.is_some()).min_by(|a, b| a.total_price().partial_cmp(&b.total_price()).unwrap_or(std::cmp::Ordering::Equal)).cloned();
+        let best =
+            self.routes.iter().filter(|r| r.price_in.is_some() && r.price_out.is_some()).min_by(|a, b| a.total_price().partial_cmp(&b.total_price()).unwrap_or(std::cmp::Ordering::Equal)).cloned();
         if let Some(b) = best {
             self.price_in = b.price_in;
             self.price_out = b.price_out;
@@ -187,7 +188,18 @@ impl Registry {
         let mut fresh = false;
         let e = self.models.entry(key).or_insert_with(|| {
             fresh = true;
-            ModelEntry { id: display_id.to_string(), routes: vec![], price_in: None, price_out: None, cache_read: None, cache_write: None, context: None, free: false, tools: None, first_seen: today.to_string() }
+            ModelEntry {
+                id: display_id.to_string(),
+                routes: vec![],
+                price_in: None,
+                price_out: None,
+                cache_read: None,
+                cache_write: None,
+                context: None,
+                free: false,
+                tools: None,
+                first_seen: today.to_string(),
+            }
         });
         match e.routes.iter_mut().find(|r| r.provider == route.provider && r.model == route.model) {
             Some(r) => *r = route,
@@ -312,7 +324,14 @@ pub fn parse_openrouter(body: &str) -> Result<Vec<(String, Route, Option<u64>, O
             pout = Some(0.0);
         }
         let tools = m["supported_parameters"].as_array().map(|a| a.iter().any(|x| x.as_str() == Some("tools")));
-        let route = Route { provider: "openrouter".into(), model: id.to_string(), price_in: pin, price_out: pout, cache_read: per_million(&p["input_cache_read"]), cache_write: per_million(&p["input_cache_write"]) };
+        let route = Route {
+            provider: "openrouter".into(),
+            model: id.to_string(),
+            price_in: pin,
+            price_out: pout,
+            cache_read: per_million(&p["input_cache_read"]),
+            cache_write: per_million(&p["input_cache_write"]),
+        };
         out.push((id.to_string(), route, m["context_length"].as_u64(), tools));
     }
     Ok(out)

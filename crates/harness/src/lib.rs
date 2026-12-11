@@ -21,8 +21,8 @@ pub mod forge;
 pub mod guard;
 pub mod knowledge;
 pub mod llm;
-pub mod models;
 pub mod mcp_client;
+pub mod models;
 pub mod ollama_mgr;
 pub mod redact;
 pub mod repo;
@@ -35,4 +35,4 @@ pub mod tools;
 pub mod traces;
 pub mod vault;
 
-pub use swarm::{Ambition, Escalation, PhaseReport, Pattern, SolveReport, Swarm, SwarmResult, SwarmSpec, WaveReport};
+pub use swarm::{Ambition, Escalation, Pattern, PhaseReport, SolveReport, Swarm, SwarmResult, SwarmSpec, WaveReport};

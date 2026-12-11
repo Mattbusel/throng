@@ -249,7 +249,15 @@ pub fn knowledge(repo: PathBuf, json_out: bool, data_dir: Option<PathBuf>) -> an
     for l in view["lessons"].as_array().into_iter().flatten().take(30) {
         let n = l["shown"].as_u64().unwrap_or(0) + l["held"].as_u64().unwrap_or(0);
         let ev = if n >= 4 { format!("{:+.0}%", l["effect"].as_f64().unwrap_or(0.0) * 100.0) } else { "unmeasured".into() };
-        println!("  {ev:>10} (shown {}/{} ok, withheld {}/{} ok){} {}", l["shown_ok"], l["shown"], l["held_ok"], l["held"], if l["retired"] == true { " RETIRED" } else { "" }, l["text"].as_str().unwrap_or(""));
+        println!(
+            "  {ev:>10} (shown {}/{} ok, withheld {}/{} ok){} {}",
+            l["shown_ok"],
+            l["shown"],
+            l["held_ok"],
+            l["held"],
+            if l["retired"] == true { " RETIRED" } else { "" },
+            l["text"].as_str().unwrap_or("")
+        );
     }
     let notes = k.vault_report();
     if !notes.is_empty() {
@@ -510,7 +518,14 @@ pub async fn models(cmd: Option<crate::ModelsCmd>, all: bool, json_out: bool, da
             for e in &rep.errors {
                 eprintln!("error: {e}");
             }
-            println!("{} run, {} already calibrated (suite v{}), ${:.4} spent{}", rep.ran.len(), rep.skipped_done, suite.version, rep.spent_usd, if rep.stopped_by_budget { ", stopped at --max-usd" } else { "" });
+            println!(
+                "{} run, {} already calibrated (suite v{}), ${:.4} spent{}",
+                rep.ran.len(),
+                rep.skipped_done,
+                suite.version,
+                rep.spent_usd,
+                if rep.stopped_by_budget { ", stopped at --max-usd" } else { "" }
+            );
             Ok(0)
         }
         None => {
@@ -542,7 +557,18 @@ pub async fn models(cmd: Option<crate::ModelsCmd>, all: bool, json_out: bool, da
                 let cpp = rt.cost_per_pass_overall(&e.id).map(|x| format!("${x:.4}")).unwrap_or_else(|| "-".into());
                 let mark = if picks.is_empty() { String::new() } else { format!("* {}", picks.join(",")) };
                 let new = if reg.new_ids.contains(&e.id) { " (new)" } else { "" };
-                println!("{:<46} {:<20} {:>8} {:>8} {:>8} {:>6} {:>8} {:>10}  {}", format!("{}{new}", e.id).chars().take(46).collect::<String>(), routes.join(",").chars().take(20).collect::<String>(), fmt(e.price_in), fmt(e.price_out), e.context.map(|c| format!("{}k", c / 1000)).unwrap_or_else(|| "-".into()), pass, c.attempts, cpp, mark);
+                println!(
+                    "{:<46} {:<20} {:>8} {:>8} {:>8} {:>6} {:>8} {:>10}  {}",
+                    format!("{}{new}", e.id).chars().take(46).collect::<String>(),
+                    routes.join(",").chars().take(20).collect::<String>(),
+                    fmt(e.price_in),
+                    fmt(e.price_out),
+                    e.context.map(|c| format!("{}k", c / 1000)).unwrap_or_else(|| "-".into()),
+                    pass,
+                    c.attempts,
+                    cpp,
+                    mark
+                );
             }
             println!("{} models in the registry (synced {}); * = current pick for that task kind", reg.models.len(), reg.synced);
             Ok(0)

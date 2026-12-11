@@ -371,7 +371,15 @@ pub fn replace_unique(content: &str, search: &str, replacement: &str) -> std::re
                 if have != had {
                     rep = rep
                         .into_iter()
-                        .map(|l| if l.trim().is_empty() { l } else if let Some(rest) = l.strip_prefix(had) { format!("{have}{rest}") } else { format!("{have}{}", l.trim_start()) })
+                        .map(|l| {
+                            if l.trim().is_empty() {
+                                l
+                            } else if let Some(rest) = l.strip_prefix(had) {
+                                format!("{have}{rest}")
+                            } else {
+                                format!("{have}{}", l.trim_start())
+                            }
+                        })
                         .collect();
                 }
             }
@@ -384,7 +392,6 @@ pub fn replace_unique(content: &str, search: &str, replacement: &str) -> std::re
     Err("SEARCH text not found".into())
 }
 
-
 // ---------------------------------------------------------------- prompts
 
 /// The shared prefix: identical bytes in every call of every run.
@@ -392,7 +399,11 @@ pub const SYSTEM_PROMPT: &str = "You are one mutation operator in an evolutionar
 
 fn problem_message(cfg: &EvolveConfig) -> String {
     let goal = if cfg.direction == Direction::Max { "higher is better" } else { "lower is better" };
-    format!("# Problem\n{}\n\n# Evaluator\nA program is scored by running `{}` in its workspace; the score is a number ({goal}). A program that fails, times out or prints invalid output is discarded.", cfg.problem.trim(), cfg.evaluator)
+    format!(
+        "# Problem\n{}\n\n# Evaluator\nA program is scored by running `{}` in its workspace; the score is a number ({goal}). A program that fails, times out or prints invalid output is discarded.",
+        cfg.problem.trim(),
+        cfg.evaluator
+    )
 }
 
 fn show_files(files: &Files, cap: usize) -> String {
@@ -607,7 +618,18 @@ impl Ctx {
             st.cost += d.cost;
             st.bandit.record(&d.model, valid, gain, d.cost, d.tokens);
             if let (true, Some(e), Some(files), Some(norm)) = (valid, &d.eval, &d.files, &d.norm) {
-                let c = Arc::new(Candidate { id: d.id, parent: Some(d.parent), island: d.island, model: d.model.clone(), files: files.clone(), score: e.score, metrics: e.metrics.clone(), feedback: e.feedback.clone(), norm: norm.clone(), gen: d.gen });
+                let c = Arc::new(Candidate {
+                    id: d.id,
+                    parent: Some(d.parent),
+                    island: d.island,
+                    model: d.model.clone(),
+                    files: files.clone(),
+                    score: e.score,
+                    metrics: e.metrics.clone(),
+                    feedback: e.feedback.clone(),
+                    norm: norm.clone(),
+                    gen: d.gen,
+                });
                 cell = Some(st.archive.cell_of(&c));
                 kept = st.archive.insert(d.island, c.clone()).kept;
                 let _ = std::fs::write(self.run_dir.join("cands").join(format!("{}.json", d.id)), serde_json::to_string(&*c).unwrap_or_default());
@@ -759,7 +781,18 @@ async fn drive(repo: &Path, run: String, cfg: EvolveConfig, engine: Engine, sche
         if !r.valid {
             bail!("the seed program is invalid: {}", r.feedback);
         }
-        let c = Arc::new(Candidate { id: 0, parent: None, island: 0, model: "seed".into(), files: seed_files.clone(), score: r.score, metrics: r.metrics.clone(), feedback: r.feedback.clone(), norm: norm.clone(), gen: 0 });
+        let c = Arc::new(Candidate {
+            id: 0,
+            parent: None,
+            island: 0,
+            model: "seed".into(),
+            files: seed_files.clone(),
+            score: r.score,
+            metrics: r.metrics.clone(),
+            feedback: r.feedback.clone(),
+            norm: norm.clone(),
+            gen: 0,
+        });
         for i in 0..archive.islands.len() {
             archive.insert(i, c.clone());
         }

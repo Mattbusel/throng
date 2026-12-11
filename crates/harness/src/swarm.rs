@@ -1550,7 +1550,15 @@ impl Swarm {
             if !check_line.is_empty() {
                 evidence.push(format!("tests: {check_line}"));
             }
-            batch.push(crate::vault::LessonNote { key, text: l.text.clone(), files: l.files.clone(), source_run: format!("{}/{}", self.id, r.id), score: l.effect(), evidence, from_notes: from_notes.to_vec() });
+            batch.push(crate::vault::LessonNote {
+                key,
+                text: l.text.clone(),
+                files: l.files.clone(),
+                source_run: format!("{}/{}", self.id, r.id),
+                score: l.effect(),
+                evidence,
+                from_notes: from_notes.to_vec(),
+            });
         }
         self.vault_write(v, &repo, &batch);
     }
@@ -1566,7 +1574,10 @@ impl Swarm {
             .filter(|l| !v.is_written(&format!("{repo}:{}", l.id)))
             .map(|l| crate::vault::LessonNote {
                 key: format!("{repo}:{}", l.id),
-                evidence: vec![format!("swarm run: {}", self.id), format!("mirror: agents shown it verified {}/{}, agents it was withheld from verified {}/{} ({:+.0}% effect)", l.shown_ok, l.shown, l.held_ok, l.held, l.effect() * 100.0)],
+                evidence: vec![
+                    format!("swarm run: {}", self.id),
+                    format!("mirror: agents shown it verified {}/{}, agents it was withheld from verified {}/{} ({:+.0}% effect)", l.shown_ok, l.shown, l.held_ok, l.held, l.effect() * 100.0),
+                ],
                 score: l.effect(),
                 text: l.text,
                 files: l.files,

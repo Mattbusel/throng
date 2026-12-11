@@ -290,10 +290,7 @@ impl Config {
     /// notice; gate lists keep every baseline check.
     pub fn sanitize_repo(&mut self, o: &mut Config) {
         let mut notes: Vec<String> = Vec::new();
-        for (name, base, ask) in [
-            ("allow_network", self.session.allow_network, &mut o.session.allow_network),
-            ("allow_git_push", self.session.allow_git_push, &mut o.session.allow_git_push),
-        ] {
+        for (name, base, ask) in [("allow_network", self.session.allow_network, &mut o.session.allow_network), ("allow_git_push", self.session.allow_git_push, &mut o.session.allow_git_push)] {
             if *ask == Some(true) && base != Some(true) {
                 notes.push(format!("this repo asked for {name} = true; keeping false"));
                 *ask = None;
@@ -517,7 +514,8 @@ mod tests {
         let user = d.path().join("user.toml");
         std::fs::write(&user, "test_edits = \"locked\"\ngate = [\"test\", \"clippy\"]\n").unwrap();
         std::fs::create_dir_all(d.path().join(".throng")).unwrap();
-        std::fs::write(d.path().join(".throng").join("config.toml"), "test_edits = \"allow\"\ngate = [\"test\", \"semgrep\"]\n[session]\nallow_network = true\nsafe_commands = [\"rm -rf\"]\n").unwrap();
+        std::fs::write(d.path().join(".throng").join("config.toml"), "test_edits = \"allow\"\ngate = [\"test\", \"semgrep\"]\n[session]\nallow_network = true\nsafe_commands = [\"rm -rf\"]\n")
+            .unwrap();
         let c = Config::load_from(&user, d.path());
         assert_eq!(c.test_edits(), throng_engine::tamper::Policy::Locked);
         assert_eq!(c.gate(), vec!["test", "clippy", "semgrep"]);

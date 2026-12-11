@@ -12,8 +12,8 @@ include = ["src/**", "Cargo.toml"]
 [dependencies]
 # The arena always runs throng with its fault hooks; the `arena` feature of
 # the engine and harness is what compiles them.
-throng-engine = { path = "../engine", version = "0.3.0", features = ["arena"] }
-throng-harness = { path = "../harness", version = "0.3.0", features = ["arena"] }
+throng-engine = { path = "../engine", version = "0.4.0", features = ["arena"] }
+throng-harness = { path = "../harness", version = "0.4.0", features = ["arena"] }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

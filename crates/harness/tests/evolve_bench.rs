@@ -126,9 +126,27 @@ async fn ten_sample_evolve_produces_a_results_json() {
     let results = out.path().join("results").join("circle_packing-26-test.json");
     let st = Command::new("python")
         .arg(bench_dir().join("collect.py"))
-        .args(["--summary"]).arg(&summary)
-        .args(["--run-dir"]).arg(ledger::run_dir(repo.path(), "bench"))
-        .args(["--problem", "circle_packing-26", "--models", "mock-bench-ring/ring", "--max-samples", "10", "--seed", "3", "--wall-secs", "1.5", "--version", "0.0.0-test", "--git-sha", "abc1234", "--out"])
+        .args(["--summary"])
+        .arg(&summary)
+        .args(["--run-dir"])
+        .arg(ledger::run_dir(repo.path(), "bench"))
+        .args([
+            "--problem",
+            "circle_packing-26",
+            "--models",
+            "mock-bench-ring/ring",
+            "--max-samples",
+            "10",
+            "--seed",
+            "3",
+            "--wall-secs",
+            "1.5",
+            "--version",
+            "0.0.0-test",
+            "--git-sha",
+            "abc1234",
+            "--out",
+        ])
         .arg(&results)
         .status()
         .expect("python is needed");

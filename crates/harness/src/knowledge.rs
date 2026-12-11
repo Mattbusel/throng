@@ -285,7 +285,8 @@ impl Knowledge {
         }
         // THRONG_KNOWLEDGE_SEED makes the lesson/note holdout reproducible (tests,
         // benchmarks); unset, it is random per process.
-        let seed = std::env::var("THRONG_KNOWLEDGE_SEED").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or_else(|| now_ms() ^ (std::process::id() as u64).rotate_left(32) ^ 0x9E37_79B9_7F4A_7C15);
+        let seed =
+            std::env::var("THRONG_KNOWLEDGE_SEED").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or_else(|| now_ms() ^ (std::process::id() as u64).rotate_left(32) ^ 0x9E37_79B9_7F4A_7C15);
         Arc::new(Knowledge { dir, repo: repo.to_path_buf(), st: Mutex::new(st), rng: Mutex::new(seed | 1), holdout: std::sync::atomic::AtomicU64::new(HOLDOUT.to_bits()) })
     }
 

@@ -22,7 +22,8 @@ fn single_user_message_is_sent_as_is_with_system_separate() {
 #[test]
 fn conversation_is_written_out_ending_with_the_last_turn() {
     let (_, body) = render(&req(vec![msg(Role::User, "read a.rs"), msg(Role::Assistant, "calling read"), msg(Role::Tool, "fn main() {}"), msg(Role::User, "now fix it")]));
-    let (a, b, c, d) = (body.find("[User]\nread a.rs").unwrap(), body.find("[Assistant]\ncalling read").unwrap(), body.find("[Tool result]\nfn main() {}").unwrap(), body.find("[User]\nnow fix it").unwrap());
+    let (a, b, c, d) =
+        (body.find("[User]\nread a.rs").unwrap(), body.find("[Assistant]\ncalling read").unwrap(), body.find("[Tool result]\nfn main() {}").unwrap(), body.find("[User]\nnow fix it").unwrap());
     assert!(a < b && b < c && c < d);
 }
 

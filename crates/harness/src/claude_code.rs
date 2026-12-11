@@ -128,7 +128,8 @@ fn prompt(spec: &AgentSpec, baseline: Option<&Path>, vault_enabled: bool) -> Str
     let brief = spec.brief.as_ref().map(|b| format!("\n\n{b}")).unwrap_or_default();
     // Per-agent notes (lessons, "From your notes" vault excerpts) come after the task.
     let notes = if spec.notes.trim().is_empty() { String::new() } else { format!("\n\n{}", spec.notes.trim()) };
-    let vault_tools = if vault_enabled { "\n\nThe user's Obsidian notes are searchable: `throng vault search \"<query>\"` lists matching notes, `throng vault read \"<path>\"` prints one (read-only)." } else { "" };
+    let vault_tools =
+        if vault_enabled { "\n\nThe user's Obsidian notes are searchable: `throng vault search \"<query>\"` lists matching notes, `throng vault read \"<path>\"` prints one (read-only)." } else { "" };
     format!(
         "{task}{brief}{notes}{vault_tools}\n\nYou are one agent in a throng swarm, working in your own private copy of the repository (the current directory). Other agents work on other parts in parallel. {writable}\n\nMeasure your work with this command, and only this one, to build and test:\n    {grade}\nIt builds and runs the whole test suite through throng's shared verification engine (results are cached by content, so re-running it is cheap) and prints SCORE, a PROGRESS line, and the remaining failures grouped by cause. Your work is kept only if PROGRESS says yes: more tests pass than when you started, and no test that passed before fails. Iterate until PROGRESS is yes and you cannot easily make more of your assigned tests pass, then stop and reply with a short summary of what you changed. Do not use the internet.{forged}",
         task = spec.task

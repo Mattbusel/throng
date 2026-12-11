@@ -111,7 +111,16 @@ async fn failed_fetch_keeps_the_previous_registry() {
 
 #[test]
 fn openrouter_is_a_preset_provider() {
-    let cfg = ProviderConfig { kind: "openrouter".into(), base_url: None, api_key: Some("k".into()), model: "meta-llama/llama-3.3-70b-instruct:free".into(), concurrency: None, rpm: None, price_in: None, price_out: None };
+    let cfg = ProviderConfig {
+        kind: "openrouter".into(),
+        base_url: None,
+        api_key: Some("k".into()),
+        model: "meta-llama/llama-3.3-70b-instruct:free".into(),
+        concurrency: None,
+        rpm: None,
+        price_in: None,
+        price_out: None,
+    };
     let p = build_provider(&cfg).unwrap();
     assert_eq!(p.kind(), "openrouter");
     let preset = throng_harness::llm::preset("openrouter").unwrap();
@@ -240,7 +249,19 @@ async fn calibrate_new_and_max_usd() {
 }
 
 fn outcome(model: &str, kind: &str, passed: bool, source: &str) -> Outcome {
-    Outcome { ts_ms: 1, model: model.into(), route: format!("{model}/{model}"), kind: kind.into(), task: "t".into(), suite: 1, passed, tokens: 10_000, cost_usd: 0.0, latency_ms: 5, source: source.into() }
+    Outcome {
+        ts_ms: 1,
+        model: model.into(),
+        route: format!("{model}/{model}"),
+        kind: kind.into(),
+        task: "t".into(),
+        suite: 1,
+        passed,
+        tokens: 10_000,
+        cost_usd: 0.0,
+        latency_ms: 5,
+        source: source.into(),
+    }
 }
 
 fn table(rows: &[(&str, &str, u64, u64, bool)]) -> OutcomeTable {

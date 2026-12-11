@@ -390,5 +390,3 @@ mod tests {
         assert_eq!(Fixed.model_price("m"), Some(pricing::ModelPrice { input: 2.0, output: 8.0, cache_read: None, cache_write: None }));
     }
 }
-
-

@@ -125,19 +125,63 @@ pub fn default_data_dir() -> PathBuf {
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum EngineEvent {
-    JobQueued { job: u64, agent: String, profile: String, priority: Priority, units: Vec<String> },
-    JobStarted { job: u64, slot: usize, lanes: Vec<usize> },
-    Lanes { map: Vec<(u64, Vec<usize>)> },
-    JobPhase { job: u64, phase: String },
-    JobFinished { job: u64, ok: bool, ms: u64, cpu_ms: u64, units: usize, cancelled: bool },
-    Promoted { job: u64 },
-    CacheHit { agent: String, profile: String, units: usize, saved_ms: u64 },
-    Coalesced { agent: String, job: u64 },
-    ProjectReady { project: String, units: usize, ms: u64 },
+    JobQueued {
+        job: u64,
+        agent: String,
+        profile: String,
+        priority: Priority,
+        units: Vec<String>,
+    },
+    JobStarted {
+        job: u64,
+        slot: usize,
+        lanes: Vec<usize>,
+    },
+    Lanes {
+        map: Vec<(u64, Vec<usize>)>,
+    },
+    JobPhase {
+        job: u64,
+        phase: String,
+    },
+    JobFinished {
+        job: u64,
+        ok: bool,
+        ms: u64,
+        cpu_ms: u64,
+        units: usize,
+        cancelled: bool,
+    },
+    Promoted {
+        job: u64,
+    },
+    CacheHit {
+        agent: String,
+        profile: String,
+        units: usize,
+        saved_ms: u64,
+    },
+    Coalesced {
+        agent: String,
+        job: u64,
+    },
+    ProjectReady {
+        project: String,
+        units: usize,
+        ms: u64,
+    },
     /// A cache entry failed its integrity check; it was dropped and the unit runs for real.
-    CacheIntegrityMiss { key: String, reason: String },
+    CacheIntegrityMiss {
+        key: String,
+        reason: String,
+    },
     /// The acceptance gate re-ran units whose cached result came from another agent.
-    Reverified { agent: String, profile: String, units: usize, evicted: usize },
+    Reverified {
+        agent: String,
+        profile: String,
+        units: usize,
+        evicted: usize,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -825,13 +869,7 @@ impl Engine {
         let mut forced: HashSet<Hash> = HashSet::new();
         let mut evicted = 0usize;
         for _ in 0..4 {
-            let decisive: Vec<(String, bool)> = r
-                .units
-                .iter()
-                .filter(|u| u.ran_for != agent)
-                .filter(|u| if r.ok { true } else { !u.ok })
-                .map(|u| (u.key.clone(), u.ok))
-                .collect();
+            let decisive: Vec<(String, bool)> = r.units.iter().filter(|u| u.ran_for != agent).filter(|u| if r.ok { true } else { !u.ok }).map(|u| (u.key.clone(), u.ok)).collect();
             let keys: Vec<(Hash, bool)> = decisive.iter().filter_map(|(k, ok)| parse_hex(k).map(|h| (h, *ok))).filter(|(h, _)| !forced.contains(h)).collect();
             if keys.is_empty() || profile == "mutation" {
                 break;

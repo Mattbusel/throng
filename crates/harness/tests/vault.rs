@@ -154,7 +154,19 @@ fn incremental_reindex_only_parses_changed_files() {
 }
 
 fn attempt(ok: bool) -> Attempt {
-    Attempt { ts_ms: 0, swarm: "s".into(), cycle: 0, agent: "w-0".into(), task: "t".into(), outcome: if ok { "verified" } else { "failed" }.into(), files: vec![], failing: vec![], reason: String::new(), steps: 1, tokens: 1 }
+    Attempt {
+        ts_ms: 0,
+        swarm: "s".into(),
+        cycle: 0,
+        agent: "w-0".into(),
+        task: "t".into(),
+        outcome: if ok { "verified" } else { "failed" }.into(),
+        files: vec![],
+        failing: vec![],
+        reason: String::new(),
+        steps: 1,
+        tokens: 1,
+    }
 }
 
 fn pick_for(k: &Knowledge) -> impl FnMut(&str) -> Pick + '_ {
@@ -213,12 +225,13 @@ fn holdout_is_adjustable_and_random_by_default() {
     let k = Knowledge::open(kd.path(), kd.path());
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     for _ in 0..400 {
-        *counts.entry(match k.vault_decide("A.md") {
-            VaultPick::Show => "show",
-            VaultPick::Hold => "hold",
-            VaultPick::Skip => "skip",
-        })
-        .or_default() += 1;
+        *counts
+            .entry(match k.vault_decide("A.md") {
+                VaultPick::Show => "show",
+                VaultPick::Hold => "hold",
+                VaultPick::Skip => "skip",
+            })
+            .or_default() += 1;
     }
     let held = counts.get("hold").copied().unwrap_or(0);
     assert!((40..=170).contains(&held) && counts.get("show").copied().unwrap_or(0) > 200 && !counts.contains_key("skip"), "{counts:?}");

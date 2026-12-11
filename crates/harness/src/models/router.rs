@@ -111,7 +111,17 @@ impl OutcomeTable {
                             continue;
                         }
                         let id = reg.resolve_label(label).map(|e| e.id.clone()).unwrap_or_else(|| label.clone());
-                        t.add(kind, &id, Counter { attempts, passes: s["verified"].as_u64().unwrap_or(0), tokens: s["tokens"].as_u64().unwrap_or(0), cost_usd: s["cost_usd"].as_f64().unwrap_or(0.0), established: true });
+                        t.add(
+                            kind,
+                            &id,
+                            Counter {
+                                attempts,
+                                passes: s["verified"].as_u64().unwrap_or(0),
+                                tokens: s["tokens"].as_u64().unwrap_or(0),
+                                cost_usd: s["cost_usd"].as_f64().unwrap_or(0.0),
+                                established: true,
+                            },
+                        );
                     }
                 }
             }
@@ -250,10 +260,9 @@ impl Router {
         if let Some(n) = max_rung {
             c.truncate(n + 1);
         }
-        let best = c
-            .into_iter()
-            .filter(|x| budget.map(|b| x.cpa <= b).unwrap_or(true))
-            .min_by(|a, b| a.ecpp.partial_cmp(&b.ecpp).unwrap_or(std::cmp::Ordering::Equal).then(b.c.pass_rate().partial_cmp(&a.c.pass_rate()).unwrap_or(std::cmp::Ordering::Equal)).then(a.id.cmp(b.id)))?;
+        let best = c.into_iter().filter(|x| budget.map(|b| x.cpa <= b).unwrap_or(true)).min_by(|a, b| {
+            a.ecpp.partial_cmp(&b.ecpp).unwrap_or(std::cmp::Ordering::Equal).then(b.c.pass_rate().partial_cmp(&a.c.pass_rate()).unwrap_or(std::cmp::Ordering::Equal)).then(a.id.cmp(b.id))
+        })?;
         let route = self.route_for(best.id).or_else(|| {
             // Ids from a ladder that the registry does not know: `provider/model`.
             let (p, m) = best.id.split_once('/')?;

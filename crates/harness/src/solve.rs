@@ -191,7 +191,8 @@ impl Swarm {
         let mut diff: Vec<String> = diff_lines(base, fin).into_iter().collect();
         let n_diff = diff.len();
         diff.truncate(40);
-        let mut ctx = format!("Earlier test-first attempt {} changed {} ({n_diff} added/removed lines):\n{}", r.id, if changed.is_empty() { "nothing".to_string() } else { changed.join(", ") }, diff.join("\n"));
+        let mut ctx =
+            format!("Earlier test-first attempt {} changed {} ({n_diff} added/removed lines):\n{}", r.id, if changed.is_empty() { "nothing".to_string() } else { changed.join(", ") }, diff.join("\n"));
         let mut kept: Vec<(String, Vec<u8>)> = Vec::new();
         let mut reason = String::new();
         let non_test = changed.iter().any(|p| !tests.iter().any(|t| &t.0 == p));
@@ -258,7 +259,10 @@ impl Swarm {
                                         reason = format!("test tampering: {}", throng_engine::tamper::summary(&findings));
                                     } else {
                                         let names = tests.iter().map(|t| t.0.as_str()).collect::<Vec<_>>().join(", ");
-                                        return (Some(format!("proof: {names} fails on the base and passes on the candidate; the existing suite passes with no newly failing tests")), Wave1 { context: ctx, kept });
+                                        return (
+                                            Some(format!("proof: {names} fails on the base and passes on the candidate; the existing suite passes with no newly failing tests")),
+                                            Wave1 { context: ctx, kept },
+                                        );
                                     }
                                 }
                             }
@@ -319,7 +323,12 @@ impl Swarm {
             if let Some(rep) = self.solve_report.lock().as_mut() {
                 rep.agents_started += k_r;
                 rep.waves_used += 1;
-                rep.phases.push(crate::swarm::PhaseReport { phase: "reproduce".into(), agents: k_r, tokens: self.budget.tokens().saturating_sub(rtok0), cost_usd: (self.budget.cost_usd() - rcost0).max(0.0) });
+                rep.phases.push(crate::swarm::PhaseReport {
+                    phase: "reproduce".into(),
+                    agents: k_r,
+                    tokens: self.budget.tokens().saturating_sub(rtok0),
+                    cost_usd: (self.budget.cost_usd() - rcost0).max(0.0),
+                });
             }
             for r in &results {
                 for p in changed_between(base, &r.final_state) {

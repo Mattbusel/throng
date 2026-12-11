@@ -85,7 +85,10 @@ fn engine() -> (Engine, tempfile::TempDir) {
 }
 
 fn cfg(models: &[(&str, &str)], max_samples: u64) -> EvolveConfig {
-    let pcs = models.iter().map(|(k, m)| ProviderConfig { kind: k.to_string(), base_url: None, api_key: None, model: m.to_string(), concurrency: None, rpm: None, price_in: None, price_out: None }).collect();
+    let pcs = models
+        .iter()
+        .map(|(k, m)| ProviderConfig { kind: k.to_string(), base_url: None, api_key: None, model: m.to_string(), concurrency: None, rpm: None, price_in: None, price_out: None })
+        .collect();
     let mut c = EvolveConfig::new("python eval.py", vec!["cand.py".into()], pcs);
     c.problem = "Maximize the number on the value line.".into();
     c.parallel = 1;

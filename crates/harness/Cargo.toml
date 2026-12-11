@@ -12,7 +12,7 @@ categories = ["development-tools", "asynchronous"]
 include = ["src/**", "calib/**", "Cargo.toml"]
 
 [dependencies]
-throng-engine = { path = "../engine", version = "0.3.0" }
+throng-engine = { path = "../engine", version = "0.4.0" }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
