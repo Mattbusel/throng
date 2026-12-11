@@ -358,7 +358,6 @@ fn denied_syscalls() -> Vec<i64> {
         libc::SYS_umount2,
         libc::SYS_pivot_root,
         libc::SYS_kexec_load,
-        libc::SYS_kexec_file_load,
         libc::SYS_bpf,
         libc::SYS_init_module,
         libc::SYS_finit_module,
@@ -373,6 +372,11 @@ fn denied_syscalls() -> Vec<i64> {
         libc::SYS_reboot,
         libc::SYS_acct,
     ];
+    // libc has no SYS_kexec_file_load for aarch64 musl; the number is 294 there (asm-generic).
+    #[cfg(not(all(target_arch = "aarch64", target_env = "musl")))]
+    v.push(libc::SYS_kexec_file_load);
+    #[cfg(all(target_arch = "aarch64", target_env = "musl"))]
+    v.push(294);
     #[cfg(target_arch = "x86_64")]
     v.extend([libc::SYS_iopl, libc::SYS_ioperm]);
     v.into_iter().map(i64::from).collect()
