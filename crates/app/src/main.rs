@@ -13,6 +13,7 @@
 //!   throng sandbox [--reset-labels]  show the job sandbox; undo its Windows labels
 //!   throng --selftest            headless self test
 //!   throng arena pin|run|report|scenarios|replay|promote   adversarial co-evolution (`arena` feature)
+//!   throng evolve --evaluator "<cmd>" --seed <file> --models a,b   verified evolutionary search (docs/evolve.md)
 //!   throng bench-llm | bench-runtime
 
 #[cfg(feature = "arena")]
@@ -24,6 +25,7 @@ mod cache_serve;
 mod ci;
 mod cli;
 mod core;
+mod evolve_cli;
 mod forge;
 #[cfg(feature = "desktop")]
 mod gui;
@@ -179,6 +181,10 @@ enum Cmd {
         #[command(subcommand)]
         cmd: CacheCmd,
     },
+    /// Verified evolutionary search for any problem with a machine-checkable
+    /// score: seed files, an evaluator command, LLM mutations, a MAP-Elites
+    /// archive. `throng evolve status <run>` reports a run.
+    Evolve(evolve_cli::EvolveArgs),
     /// Serve the UI and API on 127.0.0.1 (for headless testing or a browser).
     Serve {
         /// Port on 127.0.0.1; 0 picks a free one. The first stdout line is JSON
@@ -338,6 +344,7 @@ fn main() {
                     Cmd::Ci(a) => ci::run(a, cli.data_dir.clone()).await,
                     Cmd::Check { repo, profile } => cli::check(repo, profile, cli.data_dir.clone()).await,
                     Cmd::Grade { repo, baseline, save, groups, json, agent } => cli::grade(repo, baseline, save, groups, json, agent, cli.data_dir.clone()).await,
+                    Cmd::Evolve(a) => evolve_cli::run(a, cli.data_dir.clone()).await,
                     Cmd::Stats { repo, json } => cli::stats(repo, json, cli.data_dir.clone()),
                     Cmd::Sandbox { repo, reset_labels } => {
                         use throng_engine::sandbox;

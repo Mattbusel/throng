@@ -285,7 +285,7 @@ pub fn lane_id(p: &ProviderConfig) -> String {
     format!("{}:{}:{}", p.kind, p.base_url.clone().unwrap_or_default(), p.model)
 }
 
-fn ensure_lane(sched: &LlmScheduler, p: &ProviderConfig, batch: bool) -> Result<String> {
+pub fn ensure_lane(sched: &LlmScheduler, p: &ProviderConfig, batch: bool) -> Result<String> {
     let lane = lane_id(p);
     let batch = batch && crate::llm::batch::supports_batch(&p.kind);
     let default_conc = match p.kind.as_str() {

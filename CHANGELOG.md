@@ -4,6 +4,7 @@ Release notes come from this file: the release job publishes the section whose h
 
 ## Unreleased
 
+- Add `throng evolve`: verified evolutionary search for any problem with a machine-checkable score. Seed files plus an evaluator command (JSON score on the last stdout line, run sandboxed through the engine, cached by content) feed island MAP-Elites archives; each child is one LLM call that returns SEARCH/REPLACE edits, with its model chosen per child by a Thompson-sampling bandit on score gain per dollar. Resumable ledger, `--max-samples/--max-usd/--generations`, `throng evolve status`. See docs/evolve.md.
 - Run every agent command, check and warm-up build inside an OS sandbox. Linux: Landlock (writes only in the job's slot and temp, your secret files unreadable, no signals or /proc reads outside the job) and a loopback-only network namespace. macOS: Seatbelt. Windows: low integrity level plus no-read-up labels on secret files. Secret environment variables never reach a job.
 - Add `sandbox = "off" | "standard" | "strict"` (`.throng/config.toml`, user config or `THRONG_SANDBOX`). Strict limits reads to the repo, toolchains and system folders and adds a seccomp filter on Linux. Check results end with the active sandbox.
 - Add `throng sandbox`: shows the level and what enforces it; `--reset-labels` removes every Windows label throng set.

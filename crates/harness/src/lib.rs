@@ -15,6 +15,7 @@ pub mod bus;
 pub mod claude_code;
 pub mod compact;
 pub mod events;
+pub mod evolve;
 pub mod forge;
 pub mod guard;
 pub mod knowledge;
