@@ -132,3 +132,12 @@ How the comparison is scored:
 - Report samples and cost next to the score. A score without its sample count and dollar cost is not comparable.
 - Report every run. Never publish only the best of several runs: put all result files (different seeds included) in the table, with the mean and the spread.
 - Published baselines are marked unverified in `BASELINES.md` until checked against their source.
+
+### Results: circle packing, 26 circles
+
+| System | Sum of radii | Tries | Compute cost |
+|---|---|---|---|
+| AlphaEvolve (Google DeepMind, Gemini) | 2.635863 | not published | not published |
+| throng evolve 0.4 (Claude Haiku and Sonnet on a Claude subscription) | 2.635743 | 150 | $1.12 at API list price |
+
+throng's packing is 99.995% of AlphaEvolve's, checked exactly (no tolerance). The packing itself is in [bench/evolve/results/circle_packing-26-e1-run1.json](../bench/evolve/results/circle_packing-26-e1-run1.json): 26 circles anyone can check. Every run is listed in that folder, including the ones that scored lower.
