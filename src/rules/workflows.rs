@@ -247,6 +247,22 @@ fn is_gate(cond: &str) -> bool {
     .any(|g| cond.contains(g))
 }
 
+/// Agent actions that refuse to run for users without write access unless
+/// explicitly configured otherwise. Treated like an actor gate.
+fn has_builtin_actor_check(step: &Step) -> bool {
+    let Some(u) = step.uses.as_deref() else {
+        return false;
+    };
+    let target = u.split('@').next().unwrap_or(u).to_ascii_lowercase();
+    let checks = target == "anthropics/claude-code-action"
+        || target == "anthropics/claude-code-action/base-action";
+    checks
+        && !step
+            .with
+            .iter()
+            .any(|(k, v)| k == "allowed_non_write_users" && !v.trim().is_empty())
+}
+
 fn job_line(text: &str, name: &str) -> usize {
     let jobs = find_line_where(text, 1, |l| l.trim_start().starts_with("jobs:")).unwrap_or(1);
     let keys = [
@@ -388,7 +404,9 @@ fn has_write(perms: Option<&Value>) -> Option<String> {
         Some(Value::Mapping(m)) => {
             let w: Vec<String> = m
                 .iter()
-                .filter(|(_, v)| scalar(v) == "write")
+                // id-token only mints OIDC tokens (used e.g. for app token
+                // exchange); it grants no repository write access.
+                .filter(|(k, v)| scalar(v) == "write" && scalar(k) != "id-token")
                 .map(|(k, _)| format!("{}: write", scalar(k)))
                 .collect();
             if w.is_empty() {
@@ -547,20 +565,21 @@ fn check_workflow(rel: &str, text: &str) -> Vec<Finding> {
                 let Some(write) = has_write(job.permissions) else {
                     continue;
                 };
+                let gated = job.gated || has_builtin_actor_check(step);
                 let mut names: Vec<String> = secrets.iter().map(|(n, _)| n.clone()).collect();
                 names.sort();
                 names.dedup();
                 let line = find_line_from(text, step.line, &secrets[0].1)
                     .or_else(|| find_line_from(text, job.line, &secrets[0].1))
                     .unwrap_or(step.line);
-                let gate_note = if job.gated {
-                    " (the job is gated on the actor, which reduces but does not remove the risk)"
+                let gate_note = if gated {
+                    " (the run is limited to trusted actors, which reduces but does not remove the risk: the agent still reads text written by others)"
                 } else {
                     ""
                 };
                 out.push(Finding::new(
                     "AG103",
-                    sev(true, job.gated),
+                    sev(true, gated),
                     rel,
                     line,
                     format!(
@@ -605,6 +624,7 @@ fn check_steps(
 ) -> Vec<Finding> {
     let mut out = Vec::new();
     for step in steps {
+        let gated = gated || has_builtin_actor_check(step);
         let mut reported_exprs: BTreeSet<String> = BTreeSet::new();
         if let Some(agent) = step.agent {
             // AG102
@@ -773,6 +793,7 @@ jobs:
       - uses: anthropics/claude-code-action@v1
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          allowed_non_write_users: "*"
           allowed_tools: "Bash,Read"
           direct_prompt: |
             Review this PR titled ${{ github.event.pull_request.title }}
@@ -790,9 +811,19 @@ jobs:
         assert!(has(&f, "AG103", Severity::Error));
         assert!(has(&f, "AG104", Severity::Error));
         let ag104 = f.iter().find(|x| x.rule_id == "AG104").unwrap();
-        assert_eq!(ag104.line, 17);
+        assert_eq!(ag104.line, 18);
         assert!(has(&f, "AG105", Severity::Warning));
-        assert_eq!(f.iter().find(|x| x.rule_id == "AG105").unwrap().line, 18);
+        assert_eq!(f.iter().find(|x| x.rule_id == "AG105").unwrap().line, 19);
+
+        // Without allowed_non_write_users, claude-code-action only runs for
+        // users with write access: AG102-AG104 drop to warnings, AG101 stays.
+        let builtin = PRT.replace("          allowed_non_write_users: \"*\"\n", "");
+        let f = check_workflow("w.yml", &builtin);
+        assert!(has(&f, "AG101", Severity::Error));
+        for id in ["AG102", "AG103", "AG104"] {
+            assert!(has(&f, id, Severity::Warning), "{id}");
+            assert!(!has(&f, id, Severity::Error), "{id}");
+        }
     }
 
     #[test]
@@ -845,9 +876,9 @@ jobs:
       contents: read
     runs-on: ubuntu-latest
     steps:
-      - uses: anthropics/claude-code-action@v1
+      - uses: openai/codex-action@v1
         with:
-          claude_args: --allowedTools "Bash(*),Read" --model x
+          codex_args: --allowedTools "Bash(*),Read" --model x
 "#;
         let f = check_workflow("w.yml", wf);
         assert_eq!(ids(&f), vec![("AG102", Severity::Error)]);

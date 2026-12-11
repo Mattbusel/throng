@@ -95,9 +95,11 @@ AI agent steps are recognised by `uses:` (a single table in
 `anthropics/claude-code-base-action`, `openai/codex-action`,
 `google-github-actions/run-gemini-cli`, Cursor, Aider, opencode, ...) or by a
 `run:` script that invokes `claude`, `codex`, `gemini`, `aider`,
-`cursor-agent` or `opencode`. Jobs whose `if:` checks the actor
-(`author_association`, `github.actor`, ...) have AG102/AG103/AG104 lowered to
-warnings.
+`cursor-agent` or `opencode`. Runs limited to trusted actors (a job `if:` that
+checks `author_association`, `github.actor`, ...; or
+`anthropics/claude-code-action` without `allowed_non_write_users`, since that
+action refuses users without write access) have AG102/AG103/AG104 lowered to
+warnings. AG101 is never lowered.
 
 ## Suppressing findings
 
