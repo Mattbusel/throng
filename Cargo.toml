@@ -2,6 +2,14 @@
 name = "agentguard"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.85"
+description = "Static (no-LLM) security scanner for repositories that use AI coding agents"
+license = "MIT"
+readme = "README.md"
+keywords = ["security", "sarif", "github-actions", "mcp", "ai-agents"]
+categories = ["command-line-utilities", "development-tools"]
+# Not published to crates.io. Install from source.
+publish = false
 
 [dependencies]
 anyhow = "1.0.105"
@@ -18,3 +26,8 @@ ureq = { version = "3.6.0", features = ["json", "platform-verifier"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

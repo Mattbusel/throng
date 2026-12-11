@@ -15,7 +15,11 @@ fn git(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
         .stderr(Stdio::null())
         .output()
         .ok()?;
-    if out.status.success() { Some(out.stdout) } else { None }
+    if out.status.success() {
+        Some(out.stdout)
+    } else {
+        None
+    }
 }
 
 fn git_str(root: &Path, args: &[&str]) -> Option<String> {
@@ -34,7 +38,9 @@ impl GitRepo {
     pub fn open(root: &Path) -> Option<GitRepo> {
         let s = git_str(root, &["rev-parse", "--is-inside-work-tree"])?;
         if s.trim() == "true" {
-            Some(GitRepo { root: root.to_path_buf() })
+            Some(GitRepo {
+                root: root.to_path_buf(),
+            })
         } else {
             None
         }
@@ -55,7 +61,8 @@ impl GitRepo {
     /// Resolve a revision to a commit id.
     pub fn rev_parse(&self, rev: &str) -> Option<String> {
         let spec = format!("{rev}^{{commit}}");
-        git_str(&self.root, &["rev-parse", "--verify", "--quiet", &spec]).map(|s| s.trim().to_string())
+        git_str(&self.root, &["rev-parse", "--verify", "--quiet", &spec])
+            .map(|s| s.trim().to_string())
     }
 
     pub fn merge_base(&self, a: &str, b: &str) -> Option<String> {
@@ -154,6 +161,14 @@ mod tests {
         assert_eq!(v.len(), 3);
         assert_eq!(v[1].line, 2);
         assert_eq!(v[1].path, ".mcp.json");
-        assert_eq!(v[2], AddedLine { commit: "def456".into(), path: ".env".into(), line: 5, text: "new".into() });
+        assert_eq!(
+            v[2],
+            AddedLine {
+                commit: "def456".into(),
+                path: ".env".into(),
+                line: 5,
+                text: "new".into()
+            }
+        );
     }
 }

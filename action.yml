@@ -1,0 +1,113 @@
+name: agentguard
+description: Static security scan for repositories that use AI coding agents, with SARIF upload to GitHub code scanning.
+author: Matthew Busel
+branding:
+  icon: shield
+  color: purple
+
+inputs:
+  path:
+    description: Directory to scan, relative to the workspace.
+    required: false
+    default: "."
+  fail-on:
+    description: "Fail the step when a finding is at or above this level: error, warning, note or none."
+    required: false
+    default: "error"
+  no-network:
+    description: "Set to 'true' to skip registry lookups (AG301/AG302)."
+    required: false
+    default: "false"
+  history-depth:
+    description: Number of commits to search for historical secrets (0 disables AG203). Needs a checkout with history.
+    required: false
+    default: "500"
+  base:
+    description: "Optional git ref; dependencies are compared against the merge-base of HEAD and this ref (e.g. origin/main)."
+    required: false
+    default: ""
+  upload-sarif:
+    description: "Upload the SARIF report to GitHub code scanning (requires 'security-events: write')."
+    required: false
+    default: "true"
+  sarif-file:
+    description: Where to write the SARIF report.
+    required: false
+    default: "agentguard.sarif"
+  cache:
+    description: "Cache the compiled agentguard binary between runs ('true' or 'false')."
+    required: false
+    default: "true"
+
+outputs:
+  sarif-file:
+    description: Path of the SARIF report.
+    value: ${{ inputs.sarif-file }}
+  exit-code:
+    description: "agentguard exit code: 0 clean, 1 findings at or above fail-on, 2 error."
+    value: ${{ steps.scan.outputs.exit-code }}
+
+runs:
+  using: composite
+  steps:
+    - name: Compute cache key
+      id: key
+      shell: bash
+      run: |
+        h=$(cd "$GITHUB_ACTION_PATH" && cat Cargo.toml Cargo.lock $(find src docs -type f | sort) | sha256sum | cut -c1-16)
+        echo "key=agentguard-${RUNNER_OS}-${RUNNER_ARCH}-${h}" >> "$GITHUB_OUTPUT"
+        echo "root=${RUNNER_TEMP}/agentguard" >> "$GITHUB_OUTPUT"
+
+    - name: Restore cached agentguard
+      id: cache
+      if: inputs.cache == 'true'
+      uses: actions/cache@v4
+      with:
+        path: ${{ steps.key.outputs.root }}
+        key: ${{ steps.key.outputs.key }}
+
+    - name: Build agentguard from source
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: cargo install --locked --path "$GITHUB_ACTION_PATH" --root "$AGENTGUARD_ROOT"
+      env:
+        AGENTGUARD_ROOT: ${{ steps.key.outputs.root }}
+
+    - name: Run agentguard
+      id: scan
+      shell: bash
+      env:
+        AGENTGUARD_ROOT: ${{ steps.key.outputs.root }}
+        AG_PATH: ${{ inputs.path }}
+        AG_FAIL_ON: ${{ inputs.fail-on }}
+        AG_NO_NETWORK: ${{ inputs.no-network }}
+        AG_HISTORY_DEPTH: ${{ inputs.history-depth }}
+        AG_BASE: ${{ inputs.base }}
+        AG_SARIF: ${{ inputs.sarif-file }}
+      run: |
+        args=(scan "$AG_PATH" --format sarif --output "$AG_SARIF" --fail-on "$AG_FAIL_ON" --history-depth "$AG_HISTORY_DEPTH")
+        if [ "$AG_NO_NETWORK" = "true" ]; then args+=(--no-network); fi
+        if [ -n "$AG_BASE" ]; then args+=(--base "$AG_BASE"); fi
+        set +e
+        "$AGENTGUARD_ROOT/bin/agentguard" "${args[@]}"
+        code=$?
+        set -e
+        echo "exit-code=$code" >> "$GITHUB_OUTPUT"
+        if [ "$code" -ge 2 ]; then
+          echo "::error::agentguard failed to run (exit $code)"
+          exit "$code"
+        fi
+
+    - name: Upload SARIF to code scanning
+      if: inputs.upload-sarif == 'true'
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ inputs.sarif-file }}
+        category: agentguard
+
+    - name: Enforce fail-on
+      if: steps.scan.outputs.exit-code == '1'
+      shell: bash
+      run: |
+        echo "::error::agentguard reported findings at or above the configured fail-on level"
+        exit 1

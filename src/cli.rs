@@ -8,7 +8,11 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
 
 #[derive(Parser, Debug)]
-#[command(name = "agentguard", version, about = "Static security scanner for repositories that use AI coding agents")]
+#[command(
+    name = "agentguard",
+    version,
+    about = "Static security scanner for repositories that use AI coding agents"
+)]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Command,
@@ -96,7 +100,9 @@ pub fn run() -> i32 {
                 0
             }
             None => {
-                eprintln!("agentguard: unknown rule `{rule_id}`; run `agentguard rules` to list rules");
+                eprintln!(
+                    "agentguard: unknown rule `{rule_id}`; run `agentguard rules` to list rules"
+                );
                 2
             }
         },
@@ -113,7 +119,13 @@ pub fn run() -> i32 {
 pub fn rules_table() -> String {
     let mut s = String::new();
     for r in rules::RULES {
-        s.push_str(&format!("{}  {:<7}  {:<40}  {}\n", r.id, r.level.as_str(), r.name, r.short));
+        s.push_str(&format!(
+            "{}  {:<7}  {:<40}  {}\n",
+            r.id,
+            r.level.as_str(),
+            r.name,
+            r.short
+        ));
     }
     s
 }

@@ -1,0 +1,30 @@
+# Example: run agentguard on every push and pull request and show the results
+# in the repository's Security > Code scanning tab.
+#
+# Copy to .github/workflows/agentguard.yml in your repository.
+# Replace OWNER/agentguard@v0.1.0 with the repository and tag you use; for
+# stronger supply-chain guarantees pin it to a full commit SHA instead, e.g.
+#   uses: OWNER/agentguard@<40-character-commit-sha> # v0.1.0
+name: agentguard
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+  security-events: write # required to upload SARIF to code scanning
+
+jobs:
+  agentguard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # full history for AG203 and dependency diffs (AG301/AG302)
+      - uses: OWNER/agentguard@v0.1.0
+        with:
+          fail-on: error
+          base: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}

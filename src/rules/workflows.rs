@@ -28,7 +28,14 @@ pub const AGENT_ACTIONS: &[(&str, &str)] = &[
 ];
 
 /// Agent CLIs recognised inside `run:` scripts.
-pub const AGENT_CLIS: &[&str] = &["claude", "codex", "gemini", "aider", "cursor-agent", "opencode"];
+pub const AGENT_CLIS: &[&str] = &[
+    "claude",
+    "codex",
+    "gemini",
+    "aider",
+    "cursor-agent",
+    "opencode",
+];
 
 /// Triggers whose event payload is controlled by people without write access.
 pub const UNTRUSTED_TRIGGERS: &[&str] = &[
@@ -42,7 +49,11 @@ pub const UNTRUSTED_TRIGGERS: &[&str] = &[
 ];
 
 static RUN_AGENT_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(r"(?:^|[\s;&|(/`])({})(?:\s|$|;)", AGENT_CLIS.join("|").replace('-', r"\-"))).unwrap()
+    Regex::new(&format!(
+        r"(?:^|[\s;&|(/`])({})(?:\s|$|;)",
+        AGENT_CLIS.join("|").replace('-', r"\-")
+    ))
+    .unwrap()
 });
 static EXPR_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\$\{\{([^}]*)\}\}").unwrap());
 static UNTRUSTED_EXPR_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -66,9 +77,8 @@ static DANGER_FLAG_RE: LazyLock<Regex> = LazyLock::new(|| {
     ))
     .unwrap()
 });
-static ALLOWED_FLAG_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"--allowed[-_]?[Tt]ools[=\s]+("[^"]*"|'[^']*'|\S+)"#).unwrap()
-});
+static ALLOWED_FLAG_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"--allowed[-_]?[Tt]ools[=\s]+("[^"]*"|'[^']*'|\S+)"#).unwrap());
 static RUN_PR_CHECKOUT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"gh\s+pr\s+checkout|git\s+(?:fetch|checkout|switch|pull)\b[^\n]*",
@@ -143,7 +153,10 @@ pub fn agent_from_uses(uses: &str) -> Option<&'static str> {
     if target.starts_with("./") || target.starts_with("docker://") {
         return None;
     }
-    AGENT_ACTIONS.iter().find(|(pat, _)| target.contains(pat)).map(|(_, n)| *n)
+    AGENT_ACTIONS
+        .iter()
+        .find(|(pat, _)| target.contains(pat))
+        .map(|(_, n)| *n)
 }
 
 /// Identify an agent CLI invoked by a `run:` script.
@@ -163,7 +176,9 @@ pub fn agent_from_run(run: &str) -> Option<&'static str> {
 
 fn parse_steps<'a>(seq: Option<&'a Value>, text: &str, from: usize) -> Vec<Step<'a>> {
     let mut steps = Vec::new();
-    let Some(Value::Sequence(seq)) = seq else { return steps };
+    let Some(Value::Sequence(seq)) = seq else {
+        return steps;
+    };
     let mut cursor = find_line_from(text, from, "steps:").unwrap_or(from);
     for item in seq {
         let Value::Mapping(m) = item else { continue };
@@ -174,7 +189,12 @@ fn parse_steps<'a>(seq: Option<&'a Value>, text: &str, from: usize) -> Vec<Step<
         for needle in [
             uses.clone(),
             name.clone(),
-            run.as_ref().and_then(|r| r.lines().map(str::trim).find(|l| !l.is_empty()).map(String::from)),
+            run.as_ref().and_then(|r| {
+                r.lines()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty())
+                    .map(String::from)
+            }),
         ]
         .into_iter()
         .flatten()
@@ -217,14 +237,23 @@ fn triggers(doc: &Mapping) -> BTreeSet<String> {
 }
 
 fn is_gate(cond: &str) -> bool {
-    ["author_association", "github.actor", "triggering_actor", "sender.login"]
-        .iter()
-        .any(|g| cond.contains(g))
+    [
+        "author_association",
+        "github.actor",
+        "triggering_actor",
+        "sender.login",
+    ]
+    .iter()
+    .any(|g| cond.contains(g))
 }
 
 fn job_line(text: &str, name: &str) -> usize {
     let jobs = find_line_where(text, 1, |l| l.trim_start().starts_with("jobs:")).unwrap_or(1);
-    let keys = [format!("{name}:"), format!("\"{name}\":"), format!("'{name}':")];
+    let keys = [
+        format!("{name}:"),
+        format!("\"{name}\":"),
+        format!("'{name}':"),
+    ];
     find_line_where(text, jobs, |l| {
         let t = l.trim_start();
         keys.iter().any(|k| t.starts_with(k.as_str()))
@@ -235,7 +264,11 @@ fn job_line(text: &str, name: &str) -> usize {
 /// Severity helper: errors become warnings when the run is not reachable
 /// from untrusted input or when the job is gated to trusted actors.
 fn sev(untrusted: bool, gated: bool) -> Severity {
-    if untrusted && !gated { Severity::Error } else { Severity::Warning }
+    if untrusted && !gated {
+        Severity::Error
+    } else {
+        Severity::Warning
+    }
 }
 
 fn untrusted_exprs(s: &str) -> Vec<String> {
@@ -285,7 +318,10 @@ pub fn tokenize_tools(s: &str) -> Vec<String> {
         out.push(cur.trim().to_string());
     }
     out.into_iter()
-        .map(|t| t.trim_matches(|c| c == '"' || c == '\'' || c == '[' || c == ']').to_string())
+        .map(|t| {
+            t.trim_matches(|c| c == '"' || c == '\'' || c == '[' || c == ']')
+                .to_string()
+        })
         .filter(|t| !t.is_empty())
         .collect()
 }
@@ -295,7 +331,14 @@ pub fn is_broad_tool(t: &str) -> bool {
     let compact: String = t.chars().filter(|c| !c.is_whitespace()).collect();
     matches!(
         compact.as_str(),
-        "Bash" | "Bash(*)" | "Bash(*:*)" | "Bash(:*)" | "Bash(**)" | "*" | "shell" | "run_shell_command"
+        "Bash"
+            | "Bash(*)"
+            | "Bash(*:*)"
+            | "Bash(:*)"
+            | "Bash(**)"
+            | "*"
+            | "shell"
+            | "run_shell_command"
     )
 }
 
@@ -321,7 +364,11 @@ fn broad_permissions(step: &Step) -> Vec<(String, String)> {
             res.push((m.as_str().to_string(), format!("uses `{}`", m.as_str())));
         }
         for c in ALLOWED_FLAG_RE.captures_iter(src) {
-            let list = c.get(1).unwrap().as_str().trim_matches(|c| c == '"' || c == '\'');
+            let list = c
+                .get(1)
+                .unwrap()
+                .as_str()
+                .trim_matches(|c| c == '"' || c == '\'');
             for t in tokenize_tools(list) {
                 if is_broad_tool(&t) {
                     res.push(("allowed".into(), format!("`--allowedTools` grants `{t}`")));
@@ -344,19 +391,32 @@ fn has_write(perms: Option<&Value>) -> Option<String> {
                 .filter(|(_, v)| scalar(v) == "write")
                 .map(|(k, _)| format!("{}: write", scalar(k)))
                 .collect();
-            if w.is_empty() { None } else { Some(format!("`{}`", w.join(", "))) }
+            if w.is_empty() {
+                None
+            } else {
+                Some(format!("`{}`", w.join(", ")))
+            }
         }
         _ => None,
     }
 }
 
 fn check_workflow(rel: &str, text: &str) -> Vec<Finding> {
-    let Ok(Value::Mapping(doc)) = serde_yaml::from_str::<Value>(text) else { return Vec::new() };
+    let Ok(Value::Mapping(doc)) = serde_yaml::from_str::<Value>(text) else {
+        return Vec::new();
+    };
     let trig = triggers(&doc);
-    let untrusted_trig: Vec<&str> =
-        UNTRUSTED_TRIGGERS.iter().copied().filter(|t| trig.contains(*t)).collect();
+    let untrusted_trig: Vec<&str> = UNTRUSTED_TRIGGERS
+        .iter()
+        .copied()
+        .filter(|t| trig.contains(*t))
+        .collect();
     let untrusted = !untrusted_trig.is_empty();
-    let trig_desc = if untrusted { untrusted_trig.join(", ") } else { String::new() };
+    let trig_desc = if untrusted {
+        untrusted_trig.join(", ")
+    } else {
+        String::new()
+    };
     let wf_perms = get(&doc, "permissions");
     let wf_env = pairs(get(&doc, "env"));
 
@@ -396,7 +456,11 @@ fn check_workflow(rel: &str, text: &str) -> Vec<Finding> {
 
     // AG101
     let privileged = trig.contains("pull_request_target") || trig.contains("workflow_run");
-    let priv_trig = if trig.contains("pull_request_target") { "pull_request_target" } else { "workflow_run" };
+    let priv_trig = if trig.contains("pull_request_target") {
+        "pull_request_target"
+    } else {
+        "workflow_run"
+    };
     for job in &jobs {
         if let Some(Value::String(s)) = job.permissions {
             if s == "write-all" && !matches!(wf_perms, Some(Value::String(w)) if w == "write-all") {
@@ -415,11 +479,18 @@ fn check_workflow(rel: &str, text: &str) -> Vec<Finding> {
         }
         for (i, step) in job.steps.iter().enumerate() {
             let mut hit: Option<(usize, String)> = None;
-            if step.uses.as_deref().is_some_and(|u| u.to_ascii_lowercase().starts_with("actions/checkout")) {
+            if step
+                .uses
+                .as_deref()
+                .is_some_and(|u| u.to_ascii_lowercase().starts_with("actions/checkout"))
+            {
                 if let Some((_, r)) = step.with.iter().find(|(k, _)| k == "ref") {
                     if is_pr_head_ref(r) {
                         let l = find_line_from(text, step.line, "ref:").unwrap_or(step.line);
-                        hit = Some((l, format!("checks out the pull request head (`ref: {}`)", r.trim())));
+                        hit = Some((
+                            l,
+                            format!("checks out the pull request head (`ref: {}`)", r.trim()),
+                        ));
                     }
                 }
             }
@@ -428,7 +499,10 @@ fn check_workflow(rel: &str, text: &str) -> Vec<Finding> {
                     if let Some(m) = RUN_PR_CHECKOUT_RE.find(run) {
                         let first = m.as_str().lines().next().unwrap_or("");
                         let l = find_line_from(text, step.line, first).unwrap_or(step.line);
-                        hit = Some((l, format!("fetches pull request code in a script (`{}`)", first.trim())));
+                        hit = Some((
+                            l,
+                            format!("fetches pull request code in a script (`{}`)", first.trim()),
+                        ));
                     }
                 }
             }
@@ -450,26 +524,40 @@ fn check_workflow(rel: &str, text: &str) -> Vec<Finding> {
     }
 
     for job in &jobs {
-        out.extend(check_steps(rel, text, &job.steps, untrusted, job.gated, &trig_desc));
+        out.extend(check_steps(
+            rel, text, &job.steps, untrusted, job.gated, &trig_desc,
+        ));
 
         // AG103: secrets + write permissions reachable from untrusted input
         if untrusted {
             for step in job.steps.iter().filter(|s| s.agent.is_some()) {
                 let mut secrets: Vec<(String, String)> = Vec::new();
-                for (_, v) in step.with.iter().chain(&step.env).chain(&job.env).chain(&wf_env) {
+                for (_, v) in step
+                    .with
+                    .iter()
+                    .chain(&step.env)
+                    .chain(&job.env)
+                    .chain(&wf_env)
+                {
                     secrets.extend(secret_names(v));
                 }
                 if secrets.is_empty() {
                     continue;
                 }
-                let Some(write) = has_write(job.permissions) else { continue };
+                let Some(write) = has_write(job.permissions) else {
+                    continue;
+                };
                 let mut names: Vec<String> = secrets.iter().map(|(n, _)| n.clone()).collect();
                 names.sort();
                 names.dedup();
                 let line = find_line_from(text, step.line, &secrets[0].1)
                     .or_else(|| find_line_from(text, job.line, &secrets[0].1))
                     .unwrap_or(step.line);
-                let gate_note = if job.gated { " (the job is gated on the actor, which reduces but does not remove the risk)" } else { "" };
+                let gate_note = if job.gated {
+                    " (the job is gated on the actor, which reduces but does not remove the risk)"
+                } else {
+                    ""
+                };
                 out.push(Finding::new(
                     "AG103",
                     sev(true, job.gated),
@@ -507,7 +595,14 @@ fn is_pr_head_ref(r: &str) -> bool {
 
 /// AG102, AG104, AG105 over a list of steps (shared by workflows and
 /// composite actions).
-fn check_steps(rel: &str, text: &str, steps: &[Step], untrusted: bool, gated: bool, trig_desc: &str) -> Vec<Finding> {
+fn check_steps(
+    rel: &str,
+    text: &str,
+    steps: &[Step],
+    untrusted: bool,
+    gated: bool,
+    trig_desc: &str,
+) -> Vec<Finding> {
     let mut out = Vec::new();
     for step in steps {
         let mut reported_exprs: BTreeSet<String> = BTreeSet::new();
@@ -579,7 +674,11 @@ fn check_steps(rel: &str, text: &str, steps: &[Step], untrusted: bool, gated: bo
         if let Some(run) = &step.run {
             scripts.push(run);
         }
-        if step.uses.as_deref().is_some_and(|u| u.to_ascii_lowercase().starts_with("actions/github-script")) {
+        if step
+            .uses
+            .as_deref()
+            .is_some_and(|u| u.to_ascii_lowercase().starts_with("actions/github-script"))
+        {
             if let Some((_, s)) = step.with.iter().find(|(k, _)| k == "script") {
                 scripts.push(s);
             }
@@ -606,8 +705,12 @@ fn check_steps(rel: &str, text: &str, steps: &[Step], untrusted: bool, gated: bo
 }
 
 fn check_composite_action(rel: &str, text: &str) -> Vec<Finding> {
-    let Ok(Value::Mapping(doc)) = serde_yaml::from_str::<Value>(text) else { return Vec::new() };
-    let Some(Value::Mapping(runs)) = get(&doc, "runs") else { return Vec::new() };
+    let Ok(Value::Mapping(doc)) = serde_yaml::from_str::<Value>(text) else {
+        return Vec::new();
+    };
+    let Some(Value::Mapping(runs)) = get(&doc, "runs") else {
+        return Vec::new();
+    };
     if get(runs, "using").map(scalar).as_deref() != Some("composite") {
         return Vec::new();
     }
@@ -630,8 +733,14 @@ mod tests {
 
     #[test]
     fn agent_detection() {
-        assert_eq!(agent_from_uses("anthropics/claude-code-action@v1"), Some("Claude Code"));
-        assert_eq!(agent_from_uses("openai/codex-action@main"), Some("OpenAI Codex"));
+        assert_eq!(
+            agent_from_uses("anthropics/claude-code-action@v1"),
+            Some("Claude Code")
+        );
+        assert_eq!(
+            agent_from_uses("openai/codex-action@main"),
+            Some("OpenAI Codex")
+        );
         assert_eq!(agent_from_uses("actions/checkout@v4"), None);
         assert_eq!(agent_from_run("claude -p \"fix it\""), Some("claude"));
         assert_eq!(agent_from_run("npx @openai/codex exec x"), Some("codex"));
@@ -641,7 +750,10 @@ mod tests {
 
     #[test]
     fn tool_tokens() {
-        assert_eq!(tokenize_tools("Bash(git diff:*),Read Edit"), vec!["Bash(git diff:*)", "Read", "Edit"]);
+        assert_eq!(
+            tokenize_tools("Bash(git diff:*),Read Edit"),
+            vec!["Bash(git diff:*)", "Read", "Edit"]
+        );
         assert!(is_broad_tool("Bash"));
         assert!(is_broad_tool("Bash( * )"));
         assert!(!is_broad_tool("Bash(npm test)"));
@@ -759,12 +871,19 @@ jobs:
           prompt: Triage the new issue using gh.
 "#;
         let f = check_workflow("w.yml", wf);
-        assert_eq!(f.iter().filter(|x| x.rule_id == "AG103").count(), 2, "{:?}", ids(&f));
+        assert_eq!(
+            f.iter().filter(|x| x.rule_id == "AG103").count(),
+            2,
+            "{:?}",
+            ids(&f)
+        );
         // read-only permissions: no AG103
         let ro = wf.replace("permissions: write-all", "permissions:\n  issues: read");
         assert!(check_workflow("w.yml", &ro).is_empty());
         // only GITHUB_TOKEN: no AG103
-        let gt = wf.replace("permissions: write-all\n", "").replace("secrets.OPENAI_API_KEY", "secrets.GITHUB_TOKEN");
+        let gt = wf
+            .replace("permissions: write-all\n", "")
+            .replace("secrets.OPENAI_API_KEY", "secrets.GITHUB_TOKEN");
         assert!(check_workflow("w.yml", &gt).is_empty());
     }
 
@@ -818,7 +937,13 @@ runs:
         let f = check_composite_action("action.yml", a);
         let mut got = ids(&f);
         got.sort();
-        assert_eq!(got, vec![("AG102", Severity::Warning), ("AG104", Severity::Error)]);
-        assert!(check_composite_action("action.yml", "runs:\n  using: node20\n  main: x.js\n").is_empty());
+        assert_eq!(
+            got,
+            vec![("AG102", Severity::Warning), ("AG104", Severity::Error)]
+        );
+        assert!(
+            check_composite_action("action.yml", "runs:\n  using: node20\n  main: x.js\n")
+                .is_empty()
+        );
     }
 }

@@ -80,7 +80,10 @@ impl<'a> ScanContext<'a> {
             .filter(|m| m.len() <= MAX_FILE)
             .and_then(|_| std::fs::read(&p).ok())
             .and_then(|b| String::from_utf8(b).ok());
-        self.cache.lock().unwrap().insert(rel.to_string(), v.clone());
+        self.cache
+            .lock()
+            .unwrap()
+            .insert(rel.to_string(), v.clone());
         v
     }
 
@@ -120,7 +123,9 @@ pub fn discover(root: &Path, cfg: &Config) -> Vec<String> {
         if !entry.file_type().is_some_and(|t| t.is_file()) {
             continue;
         }
-        let Ok(rel) = entry.path().strip_prefix(root) else { continue };
+        let Ok(rel) = entry.path().strip_prefix(root) else {
+            continue;
+        };
         let rel = rel.to_string_lossy().replace('\\', "/");
         if rel.is_empty() || cfg.path_ignored(&rel) {
             continue;
@@ -132,11 +137,17 @@ pub fn discover(root: &Path, cfg: &Config) -> Vec<String> {
 }
 
 /// Run a full scan of `root`.
-pub fn scan(root: &Path, opts: &ScanOptions, registry: Option<&dyn Registry>) -> Result<ScanResult> {
+pub fn scan(
+    root: &Path,
+    opts: &ScanOptions,
+    registry: Option<&dyn Registry>,
+) -> Result<ScanResult> {
     if !root.exists() {
         bail!("path does not exist: {}", root.display());
     }
-    let root = root.canonicalize().with_context(|| format!("resolving {}", root.display()))?;
+    let root = root
+        .canonicalize()
+        .with_context(|| format!("resolving {}", root.display()))?;
     if !root.is_dir() {
         bail!("not a directory: {}", root.display());
     }
@@ -153,7 +164,11 @@ pub fn scan(root: &Path, opts: &ScanOptions, registry: Option<&dyn Registry>) ->
 
     let findings = postprocess(&ctx, &cfg, findings);
     let notes = ctx.notes.lock().unwrap().clone();
-    Ok(ScanResult { findings, notes, files_scanned: ctx.files.len() })
+    Ok(ScanResult {
+        findings,
+        notes,
+        files_scanned: ctx.files.len(),
+    })
 }
 
 fn postprocess(ctx: &ScanContext, cfg: &Config, mut findings: Vec<Finding>) -> Vec<Finding> {
@@ -173,7 +188,9 @@ fn postprocess(ctx: &ScanContext, cfg: &Config, mut findings: Vec<Finding>) -> V
         .filter(|f| f.rule_id != "AG203")
         .filter_map(|f| f.secret_hash.clone())
         .collect();
-    findings.retain(|f| f.rule_id != "AG203" || f.secret_hash.as_ref().is_none_or(|h| !current.contains(h)));
+    findings.retain(|f| {
+        f.rule_id != "AG203" || f.secret_hash.as_ref().is_none_or(|h| !current.contains(h))
+    });
 
     findings.retain(|f| !cfg.rule_ignored(f.rule_id) && !cfg.path_ignored(&f.path));
 

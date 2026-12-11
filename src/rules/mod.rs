@@ -220,6 +220,7 @@ pub mod paths {
     pub fn is_agent_config(rel: &str) -> bool {
         let name = file_name(rel);
         has_dir(rel, ".claude")
+            || has_dir(rel, ".claude-plugin")
             || has_dir(rel, ".cursor")
             || has_dir(rel, ".codex")
             || has_dir(rel, ".gemini")
@@ -242,6 +243,7 @@ pub mod paths {
     /// Git pathspecs for the history scan (AG203).
     pub const HISTORY_PATHSPECS: &[&str] = &[
         ":(glob)**/.claude/**",
+        ":(glob)**/.claude-plugin/**",
         ":(glob)**/.cursor/**",
         ":(glob)**/.codex/**",
         ":(glob)**/.gemini/**",
@@ -277,6 +279,7 @@ pub mod paths {
             || (has_dir(rel, ".cursor") && name == "mcp.json")
             || (has_dir(rel, ".vscode") && name == "mcp.json")
             || (has_dir(rel, ".gemini") && name == "settings.json")
+            || (has_dir(rel, ".claude-plugin") && name == "plugin.json")
         {
             return Some(McpFile::Json);
         }
@@ -296,8 +299,18 @@ mod tests {
         ids.dedup();
         assert_eq!(ids.len(), RULES.len());
         for r in RULES {
-            assert!(r.doc.starts_with(&format!("# {}", r.id)), "{} doc heading", r.id);
-            for section in ["## What it detects", "## Why it is risky", "## Vulnerable example", "## Fix", "## Suppressing"] {
+            assert!(
+                r.doc.starts_with(&format!("# {}", r.id)),
+                "{} doc heading",
+                r.id
+            );
+            for section in [
+                "## What it detects",
+                "## Why it is risky",
+                "## Vulnerable example",
+                "## Fix",
+                "## Suppressing",
+            ] {
                 assert!(r.doc.contains(section), "{} doc missing {section}", r.id);
             }
         }
@@ -317,7 +330,10 @@ mod tests {
         assert!(!is_local_only(".claude/settings.json"));
         assert_eq!(mcp_kind(".cursor/mcp.json"), Some(McpFile::Json));
         assert_eq!(mcp_kind(".codex/config.toml"), Some(McpFile::CodexToml));
-        assert_eq!(mcp_kind(".claude/settings.json"), Some(McpFile::ClaudeSettings));
+        assert_eq!(
+            mcp_kind(".claude/settings.json"),
+            Some(McpFile::ClaudeSettings)
+        );
         assert_eq!(mcp_kind("src/mcp.json"), None);
     }
 }

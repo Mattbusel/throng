@@ -6,7 +6,11 @@ use std::fmt::Write;
 pub fn render(findings: &[Finding], files_scanned: usize) -> String {
     let mut s = String::new();
     for f in findings {
-        let _ = writeln!(s, "{}:{}: {}[{}] {}", f.path, f.line, f.severity, f.rule_id, f.message);
+        let _ = writeln!(
+            s,
+            "{}:{}: {}[{}] {}",
+            f.path, f.line, f.severity, f.rule_id, f.message
+        );
         if !f.snippet.is_empty() {
             let _ = writeln!(s, "    | {}", f.snippet);
         }
@@ -25,7 +29,10 @@ pub fn render(findings: &[Finding], files_scanned: usize) -> String {
         if n == 1 { "" } else { "s" },
     );
     if !findings.is_empty() {
-        let _ = writeln!(s, "Run `agentguard explain <RULE_ID>` for details and fixes.");
+        let _ = writeln!(
+            s,
+            "Run `agentguard explain <RULE_ID>` for details and fixes."
+        );
     }
     s
 }

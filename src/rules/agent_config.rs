@@ -50,26 +50,49 @@ fn current_secrets(ctx: &ScanContext) -> Vec<Finding> {
 
 /// AG202
 fn local_only_files(ctx: &ScanContext) -> Vec<Finding> {
-    let tracked = ctx.git.as_ref().map(|g| g.tracked_files());
     let mut out = Vec::new();
-    for rel in ctx.files.iter().filter(|r| paths::is_local_only(r)) {
-        let msg = match &tracked {
-            Some(t) if t.contains(rel.as_str()) => format!(
-                "`{rel}` is tracked by git. It is meant to hold personal, machine-local agent settings (permissions, tokens) and should be listed in .gitignore and removed with `git rm --cached`."
-            ),
-            Some(_) => continue,
-            None => format!(
-                "`{rel}` is present. It is meant to stay local; make sure it is gitignored and never committed."
-            ),
-        };
-        out.push(Finding::new("AG202", Severity::Warning, rel.as_str(), 1, msg));
+    match &ctx.git {
+        // In a repo, ask git directly: a force-added file can be tracked even
+        // though .gitignore hides it from the file walker.
+        Some(g) => {
+            let mut tracked: Vec<String> = g
+                .tracked_files()
+                .into_iter()
+                .filter(|r| paths::is_local_only(r))
+                .collect();
+            tracked.sort();
+            for rel in tracked {
+                out.push(Finding::new(
+                    "AG202",
+                    Severity::Warning,
+                    rel.as_str(),
+                    1,
+                    format!(
+                        "`{rel}` is tracked by git. It is meant to hold personal, machine-local agent settings (permissions, tokens) and should be listed in .gitignore and removed with `git rm --cached`."
+                    ),
+                ));
+            }
+        }
+        None => {
+            for rel in ctx.files.iter().filter(|r| paths::is_local_only(r)) {
+                out.push(Finding::new(
+                    "AG202",
+                    Severity::Warning,
+                    rel.as_str(),
+                    1,
+                    format!("`{rel}` is present. It is meant to stay local; make sure it is gitignored and never committed."),
+                ));
+            }
+        }
     }
     out
 }
 
 /// AG203
 fn history_secrets(ctx: &ScanContext) -> Vec<Finding> {
-    let Some(git) = &ctx.git else { return Vec::new() };
+    let Some(git) = &ctx.git else {
+        return Vec::new();
+    };
     if ctx.opts.history_depth == 0 {
         return Vec::new();
     }

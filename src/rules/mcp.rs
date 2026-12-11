@@ -42,19 +42,24 @@ static PIPE_SHELL_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static SHELL_C_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\b(?:ba|z|da)?sh\s+-c\b.*(?:curl|wget|https?://)").unwrap());
-static SEMVER_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^v?\d+\.\d+\.\d+(?:[-+][\w.\-]+)?$").unwrap());
+static SEMVER_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^v?\d+\.\d+\.\d+(?:[-+][\w.\-]+)?$").unwrap());
 static URL_TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)[?&](?:api[_-]?key|apikey|token|access_token|auth|key|secret)=([^&#\s]+)").unwrap()
+    Regex::new(r"(?i)[?&](?:api[_-]?key|apikey|token|access_token|auth|key|secret)=([^&#\s]+)")
+        .unwrap()
 });
 static SENSITIVE_KEY_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(api[_-]?key|apikey|token|secret|passw(or)?d|credential|private[_-]?key|auth)").unwrap()
+    Regex::new(r"(?i)(api[_-]?key|apikey|token|secret|passw(or)?d|credential|private[_-]?key|auth)")
+        .unwrap()
 });
 static ENV_NAME_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Z][A-Z0-9_]*$").unwrap());
 
 pub fn check(ctx: &ScanContext) -> Vec<Finding> {
     let mut out = Vec::new();
     for rel in &ctx.files {
-        let Some(kind) = paths::mcp_kind(rel) else { continue };
+        let Some(kind) = paths::mcp_kind(rel) else {
+            continue;
+        };
         let Some(text) = ctx.read(rel) else { continue };
         out.extend(check_file(rel, &text, kind));
     }
@@ -66,14 +71,18 @@ pub fn check_file(rel: &str, text: &str, kind: McpFile) -> Vec<Finding> {
     let mut out = Vec::new();
     let servers = match kind {
         McpFile::Json | McpFile::ClaudeSettings => {
-            let Some(json) = parse_json_lenient(text) else { return out };
+            let Some(json) = parse_json_lenient(text) else {
+                return out;
+            };
             if kind == McpFile::ClaudeSettings {
                 out.extend(claude_settings(rel, text, &json));
             }
             servers_from_json(text, &json)
         }
         McpFile::CodexToml => {
-            let Ok(doc) = text.parse::<toml::Table>() else { return out };
+            let Ok(doc) = text.parse::<toml::Table>() else {
+                return out;
+            };
             out.extend(codex_settings(rel, text, &doc));
             servers_from_toml(text, &doc)
         }
@@ -86,7 +95,15 @@ pub fn check_file(rel: &str, text: &str, kind: McpFile) -> Vec<Finding> {
 
 fn str_vec(v: &J) -> Vec<String> {
     v.as_array()
-        .map(|a| a.iter().map(|x| x.as_str().map(String::from).unwrap_or_else(|| x.to_string())).collect())
+        .map(|a| {
+            a.iter()
+                .map(|x| {
+                    x.as_str()
+                        .map(String::from)
+                        .unwrap_or_else(|| x.to_string())
+                })
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -94,7 +111,14 @@ fn str_map(v: &J) -> Vec<(String, String)> {
     v.as_object()
         .map(|o| {
             o.iter()
-                .map(|(k, v)| (k.clone(), v.as_str().map(String::from).unwrap_or_else(|| v.to_string())))
+                .map(|(k, v)| {
+                    (
+                        k.clone(),
+                        v.as_str()
+                            .map(String::from)
+                            .unwrap_or_else(|| v.to_string()),
+                    )
+                })
                 .collect()
         })
         .unwrap_or_default()
@@ -123,7 +147,10 @@ pub fn servers_from_json(text: &str, json: &J) -> Vec<Server> {
                 line: locate_from(text, base, &[&format!("\"{name}\"")]),
                 ..Default::default()
             };
-            s.command = def.get("command").and_then(|v| v.as_str()).map(String::from);
+            s.command = def
+                .get("command")
+                .and_then(|v| v.as_str())
+                .map(String::from);
             s.args = def.get("args").map(str_vec).unwrap_or_default();
             s.env = def.get("env").map(str_map).unwrap_or_default();
             for uk in ["url", "serverUrl", "httpUrl"] {
@@ -146,12 +173,16 @@ pub fn servers_from_json(text: &str, json: &J) -> Vec<Server> {
 }
 
 fn toml_str(v: &toml::Value) -> String {
-    v.as_str().map(String::from).unwrap_or_else(|| v.to_string())
+    v.as_str()
+        .map(String::from)
+        .unwrap_or_else(|| v.to_string())
 }
 
 pub fn servers_from_toml(text: &str, doc: &toml::Table) -> Vec<Server> {
     let mut out = Vec::new();
-    let Some(t) = doc.get("mcp_servers").and_then(|v| v.as_table()) else { return out };
+    let Some(t) = doc.get("mcp_servers").and_then(|v| v.as_table()) else {
+        return out;
+    };
     for (name, def) in t {
         let Some(d) = def.as_table() else { continue };
         let line = find_line_from(text, 1, &format!("mcp_servers.{name}"))
@@ -194,13 +225,23 @@ fn argv(s: &Server) -> Vec<String> {
 }
 
 fn base_name(cmd: &str) -> String {
-    let b = cmd.rsplit(['/', '\\']).next().unwrap_or(cmd).to_ascii_lowercase();
-    b.trim_end_matches(".exe").trim_end_matches(".cmd").to_string()
+    let b = cmd
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(cmd)
+        .to_ascii_lowercase();
+    b.trim_end_matches(".exe")
+        .trim_end_matches(".cmd")
+        .to_string()
 }
 
 /// Is an npm package spec pinned to an exact version?
 pub fn npm_pinned(spec: &str) -> bool {
-    let at = if let Some(rest) = spec.strip_prefix('@') { rest.find('@').map(|i| i + 1) } else { spec.find('@') };
+    let at = if let Some(rest) = spec.strip_prefix('@') {
+        rest.find('@').map(|i| i + 1)
+    } else {
+        spec.find('@')
+    };
     match at {
         Some(i) => SEMVER_RE.is_match(&spec[i + 1..]),
         None => false,
@@ -227,11 +268,15 @@ pub fn unpinned_runner(argv: &[String]) -> Option<(String, String)> {
     let cmd = base_name(&argv[0]);
     let (runner, rest, npm_style): (String, &[String], bool) = match cmd.as_str() {
         "npx" | "bunx" | "pnpx" => (cmd.clone(), &argv[1..], true),
-        "pnpm" | "yarn" | "bun" | "npm" if argv.len() > 1 && matches!(argv[1].as_str(), "dlx" | "x" | "exec") => {
+        "pnpm" | "yarn" | "bun" | "npm"
+            if argv.len() > 1 && matches!(argv[1].as_str(), "dlx" | "x" | "exec") =>
+        {
             (format!("{} {}", cmd, argv[1]), &argv[2..], true)
         }
         "uvx" => (cmd.clone(), &argv[1..], false),
-        "uv" if argv.len() > 2 && argv[1] == "tool" && argv[2] == "run" => ("uv tool run".into(), &argv[3..], false),
+        "uv" if argv.len() > 2 && argv[1] == "tool" && argv[2] == "run" => {
+            ("uv tool run".into(), &argv[3..], false)
+        }
         "pipx" if argv.len() > 1 && argv[1] == "run" => ("pipx run".into(), &argv[2..], false),
         _ => return None,
     };
@@ -243,7 +288,10 @@ pub fn unpinned_runner(argv: &[String]) -> Option<(String, String)> {
             pkg = rest.get(i + 1).cloned();
             break;
         }
-        if let Some(v) = a.strip_prefix("--package=").or_else(|| a.strip_prefix("--from=")) {
+        if let Some(v) = a
+            .strip_prefix("--package=")
+            .or_else(|| a.strip_prefix("--from="))
+        {
             pkg = Some(v.to_string());
             break;
         }
@@ -253,7 +301,10 @@ pub fn unpinned_runner(argv: &[String]) -> Option<(String, String)> {
         }
         if a.starts_with('-') {
             // flags with a separate value
-            if matches!(a.as_str(), "--python" | "--index-url" | "--with" | "-w" | "--registry") {
+            if matches!(
+                a.as_str(),
+                "--python" | "--index-url" | "--with" | "-w" | "--registry"
+            ) {
                 i += 1;
             }
             i += 1;
@@ -263,10 +314,18 @@ pub fn unpinned_runner(argv: &[String]) -> Option<(String, String)> {
         break;
     }
     let pkg = pkg?;
-    if pkg.starts_with('.') || pkg.starts_with('/') || pkg.contains("://") || pkg.starts_with("git+") {
+    if pkg.starts_with('.')
+        || pkg.starts_with('/')
+        || pkg.contains("://")
+        || pkg.starts_with("git+")
+    {
         return None;
     }
-    let pinned = if npm_style { npm_pinned(&pkg) } else { py_pinned(&pkg) };
+    let pinned = if npm_style {
+        npm_pinned(&pkg)
+    } else {
+        py_pinned(&pkg)
+    };
     if pinned { None } else { Some((runner, pkg)) }
 }
 
@@ -275,13 +334,19 @@ fn is_local_host(url: &str) -> bool {
     let host_port = rest.split(['/', '?', '#']).next().unwrap_or("");
     let host_port = host_port.rsplit('@').next().unwrap_or(host_port);
     let host = if host_port.starts_with('[') {
-        host_port.split(']').next().unwrap_or("").trim_start_matches('[')
+        host_port
+            .split(']')
+            .next()
+            .unwrap_or("")
+            .trim_start_matches('[')
     } else {
         host_port.split(':').next().unwrap_or("")
     };
     let h = host.to_ascii_lowercase();
-    matches!(h.as_str(), "localhost" | "127.0.0.1" | "::1" | "0.0.0.0" | "host.docker.internal")
-        || h.ends_with(".localhost")
+    matches!(
+        h.as_str(),
+        "localhost" | "127.0.0.1" | "::1" | "0.0.0.0" | "host.docker.internal"
+    ) || h.ends_with(".localhost")
         || h.starts_with("127.")
 }
 
@@ -377,7 +442,8 @@ fn check_server(rel: &str, text: &str, s: &Server) -> Vec<Finding> {
     }
     for (k, v) in &s.headers {
         let kl = k.to_ascii_lowercase();
-        let sensitive = kl == "authorization" || SENSITIVE_KEY_RE.is_match(&kl) || kl.contains("key");
+        let sensitive =
+            kl == "authorization" || SENSITIVE_KEY_RE.is_match(&kl) || kl.contains("key");
         if sensitive && hardcoded_credential(v) {
             let raw = header_secret(v);
             out.push(
@@ -485,7 +551,11 @@ fn check_server(rel: &str, text: &str, s: &Server) -> Vec<Finding> {
 /// AG405 checks for Claude Code settings files.
 fn claude_settings(rel: &str, text: &str, json: &J) -> Vec<Finding> {
     let mut out = Vec::new();
-    if json.get("enableAllProjectMcpServers").and_then(|v| v.as_bool()) == Some(true) {
+    if json
+        .get("enableAllProjectMcpServers")
+        .and_then(|v| v.as_bool())
+        == Some(true)
+    {
         out.push(Finding::new(
             "AG405",
             Severity::Warning,
@@ -495,7 +565,10 @@ fn claude_settings(rel: &str, text: &str, json: &J) -> Vec<Finding> {
         ));
     }
     let perms = json.get("permissions");
-    if let Some(allow) = perms.and_then(|p| p.get("allow")).and_then(|a| a.as_array()) {
+    if let Some(allow) = perms
+        .and_then(|p| p.get("allow"))
+        .and_then(|a| a.as_array())
+    {
         for e in allow.iter().filter_map(|e| e.as_str()) {
             if is_broad_tool(e) || e == "mcp__*" || e.trim() == "mcp__" {
                 out.push(Finding::new(
@@ -511,7 +584,11 @@ fn claude_settings(rel: &str, text: &str, json: &J) -> Vec<Finding> {
             }
         }
     }
-    if perms.and_then(|p| p.get("defaultMode")).and_then(|v| v.as_str()) == Some("bypassPermissions") {
+    if perms
+        .and_then(|p| p.get("defaultMode"))
+        .and_then(|v| v.as_str())
+        == Some("bypassPermissions")
+    {
         out.push(Finding::new(
             "AG405",
             Severity::Warning,
@@ -535,7 +612,11 @@ fn codex_settings(rel: &str, text: &str, doc: &toml::Table) -> Vec<Finding> {
         }
     }
     for (prefix, t) in tables {
-        let start = if prefix.is_empty() { 1 } else { find_line_from(text, 1, &prefix).unwrap_or(1) };
+        let start = if prefix.is_empty() {
+            1
+        } else {
+            find_line_from(text, 1, &prefix).unwrap_or(1)
+        };
         if t.get("sandbox_mode").and_then(|v| v.as_str()) == Some("danger-full-access") {
             out.push(Finding::new(
                 "AG405",
@@ -594,7 +675,11 @@ mod tests {
 
     #[test]
     fn json_servers() {
-        let tok = format!("{}{}", concat!("gh", "p_"), "FAKEfake0123456789abcdefGHIJKLmnopqr");
+        let tok = format!(
+            "{}{}",
+            concat!("gh", "p_"),
+            "FAKEfake0123456789abcdefGHIJKLmnopqr"
+        );
         let text = format!(
             r#"{{
   "mcpServers": {{
@@ -612,7 +697,11 @@ mod tests {
 }}"#
         );
         let f = check_file(".mcp.json", &text, McpFile::Json);
-        assert_eq!(rules(&f), vec!["AG401", "AG402", "AG403", "AG403", "AG404", "AG405"], "{f:?}");
+        assert_eq!(
+            rules(&f),
+            vec!["AG401", "AG402", "AG403", "AG403", "AG404", "AG405"],
+            "{f:?}"
+        );
         let ag404 = f.iter().find(|x| x.rule_id == "AG404").unwrap();
         assert_eq!(ag404.line, 6);
         assert!(!ag404.message.contains(&tok));

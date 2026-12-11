@@ -249,7 +249,10 @@ pub(crate) mod tests {
     /// Build clearly fake but detector-matching values at runtime, so this
     /// source file never contains a contiguous secret-looking literal.
     pub fn fake(prefix: &str) -> String {
-        format!("{}{}", prefix, "FAKEfake0123456789abcdefGHIJKLmnopqrSTUVwxyz")
+        format!(
+            "{}{}",
+            prefix, "FAKEfake0123456789abcdefGHIJKLmnopqrSTUVwxyz"
+        )
     }
 
     #[test]
@@ -268,7 +271,11 @@ pub(crate) mod tests {
             assert_eq!(m[0].kind, kind);
             assert_eq!(m[0].value, tok);
         }
-        let g = format!("{}{}", concat!("AI", "za"), "FAKEfake0123456789abcdefGHIJKLmnopq");
+        let g = format!(
+            "{}{}",
+            concat!("AI", "za"),
+            "FAKEfake0123456789abcdefGHIJKLmnopq"
+        );
         assert_eq!(scan_line(&g)[0].kind, "Google API key");
         let aws = format!("{}{}", concat!("AK", "IA"), "Z7FAKE3EXAMQ2KEY");
         assert_eq!(scan_line(&aws)[0].kind, AWS_KEY_ID);

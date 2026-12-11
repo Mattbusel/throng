@@ -46,7 +46,10 @@ pub struct CachedRegistry<R: Registry> {
 
 impl<R: Registry> CachedRegistry<R> {
     pub fn new(inner: R) -> Self {
-        CachedRegistry { inner, cache: Mutex::new(HashMap::new()) }
+        CachedRegistry {
+            inner,
+            cache: Mutex::new(HashMap::new()),
+        }
     }
 }
 
@@ -131,7 +134,12 @@ impl HttpRegistry {
 
     fn fetch(&self, eco: Ecosystem, name: &str) -> PackageStatus {
         let url = Self::url(eco, name);
-        let mut resp = match self.agent.get(&url).header("Accept", "application/json").call() {
+        let mut resp = match self
+            .agent
+            .get(&url)
+            .header("Accept", "application/json")
+            .call()
+        {
             Ok(r) => r,
             Err(e) => return PackageStatus::Unknown(format!("{url}: {e}")),
         };
@@ -142,7 +150,12 @@ impl HttpRegistry {
         if status != 200 {
             return PackageStatus::Unknown(format!("{url}: HTTP {status}"));
         }
-        let body = match resp.body_mut().with_config().limit(MAX_BODY).read_to_string() {
+        let body = match resp
+            .body_mut()
+            .with_config()
+            .limit(MAX_BODY)
+            .read_to_string()
+        {
             Ok(b) => b,
             // Oversized documents belong to long-established packages.
             Err(_) => return PackageStatus::Exists { created_days: None },
@@ -151,7 +164,9 @@ impl HttpRegistry {
             Ok(j) => j,
             Err(e) => return PackageStatus::Unknown(format!("{url}: bad JSON: {e}")),
         };
-        PackageStatus::Exists { created_days: created_from_json(eco, &json) }
+        PackageStatus::Exists {
+            created_days: created_from_json(eco, &json),
+        }
     }
 }
 
@@ -165,7 +180,9 @@ impl Registry for HttpRegistry {
 pub fn created_from_json(eco: Ecosystem, json: &serde_json::Value) -> Option<i64> {
     match eco {
         Ecosystem::Npm => json["time"]["created"].as_str().and_then(parse_date_days),
-        Ecosystem::Crates => json["crate"]["created_at"].as_str().and_then(parse_date_days),
+        Ecosystem::Crates => json["crate"]["created_at"]
+            .as_str()
+            .and_then(parse_date_days),
         Ecosystem::PyPI => json["releases"]
             .as_object()?
             .values()
@@ -230,15 +247,24 @@ mod tests {
     #[test]
     fn created_dates() {
         let npm = json!({"time": {"created": "2020-01-02T03:04:05.000Z"}});
-        assert_eq!(created_from_json(Ecosystem::Npm, &npm), parse_date_days("2020-01-02"));
+        assert_eq!(
+            created_from_json(Ecosystem::Npm, &npm),
+            parse_date_days("2020-01-02")
+        );
         let crates = json!({"crate": {"created_at": "2021-05-06T00:00:00+00:00"}});
-        assert_eq!(created_from_json(Ecosystem::Crates, &crates), parse_date_days("2021-05-06"));
+        assert_eq!(
+            created_from_json(Ecosystem::Crates, &crates),
+            parse_date_days("2021-05-06")
+        );
         let pypi = json!({"releases": {
             "1.0": [{"upload_time_iso_8601": "2022-02-02T00:00:00Z"}],
             "0.1": [{"upload_time": "2019-09-09T00:00:00"}],
             "0.0": []
         }});
-        assert_eq!(created_from_json(Ecosystem::PyPI, &pypi), parse_date_days("2019-09-09"));
+        assert_eq!(
+            created_from_json(Ecosystem::PyPI, &pypi),
+            parse_date_days("2019-09-09")
+        );
     }
 
     #[test]

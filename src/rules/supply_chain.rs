@@ -43,8 +43,10 @@ pub fn manifest_kind(rel: &str) -> Option<Manifest> {
 
 static NPM_NAME_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:@[A-Za-z0-9][\w.\-]*/)?[A-Za-z0-9][\w.\-]*$").unwrap());
-static PY_NAME_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*([A-Za-z0-9][A-Za-z0-9._\-]*)").unwrap());
-static CRATE_NAME_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z][A-Za-z0-9_\-]*$").unwrap());
+static PY_NAME_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*([A-Za-z0-9][A-Za-z0-9._\-]*)").unwrap());
+static CRATE_NAME_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[A-Za-z][A-Za-z0-9_\-]*$").unwrap());
 
 /// Normalize a PyPI project name (PEP 503).
 pub fn normalize_py(name: &str) -> String {
@@ -77,22 +79,45 @@ pub fn parse(kind: Manifest, text: &str) -> BTreeSet<String> {
 
 pub fn parse_package_json(text: &str) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    let Ok(json) = serde_json::from_str::<serde_json::Value>(text) else { return out };
-    for sec in ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"] {
-        let Some(obj) = json.get(sec).and_then(|v| v.as_object()) else { continue };
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(text) else {
+        return out;
+    };
+    for sec in [
+        "dependencies",
+        "devDependencies",
+        "optionalDependencies",
+        "peerDependencies",
+    ] {
+        let Some(obj) = json.get(sec).and_then(|v| v.as_object()) else {
+            continue;
+        };
         for (name, spec) in obj {
             let spec = spec.as_str().unwrap_or("");
-            let non_registry = ["file:", "link:", "workspace:", "portal:", "git", "http:", "https:", "github:"]
-                .iter()
-                .any(|p| spec.starts_with(p))
+            let non_registry = [
+                "file:",
+                "link:",
+                "workspace:",
+                "portal:",
+                "git",
+                "http:",
+                "https:",
+                "github:",
+            ]
+            .iter()
+            .any(|p| spec.starts_with(p))
                 || (spec.contains('/') && !spec.starts_with("npm:"));
             if non_registry {
                 continue;
             }
             let real = match spec.strip_prefix("npm:") {
                 Some(alias) => {
-                    let at = if let Some(r) = alias.strip_prefix('@') { r.find('@').map(|i| i + 1) } else { alias.find('@') };
-                    at.map(|i| alias[..i].to_string()).unwrap_or_else(|| alias.to_string())
+                    let at = if let Some(r) = alias.strip_prefix('@') {
+                        r.find('@').map(|i| i + 1)
+                    } else {
+                        alias.find('@')
+                    };
+                    at.map(|i| alias[..i].to_string())
+                        .unwrap_or_else(|| alias.to_string())
                 }
                 None => name.clone(),
             };
@@ -107,7 +132,13 @@ pub fn parse_package_json(text: &str) -> BTreeSet<String> {
 /// Extract the project name from a PEP 508 requirement string.
 fn pep508_name(req: &str) -> Option<String> {
     let r = req.trim();
-    if r.is_empty() || r.starts_with('#') || r.starts_with('-') || r.contains("://") || r.starts_with('.') || r.starts_with('/') {
+    if r.is_empty()
+        || r.starts_with('#')
+        || r.starts_with('-')
+        || r.contains("://")
+        || r.starts_with('.')
+        || r.starts_with('/')
+    {
         return None;
     }
     // `name @ url` direct references are not registry packages.
@@ -116,7 +147,9 @@ fn pep508_name(req: &str) -> Option<String> {
             return None;
         }
     }
-    PY_NAME_RE.captures(r).map(|c| normalize_py(c.get(1).unwrap().as_str()))
+    PY_NAME_RE
+        .captures(r)
+        .map(|c| normalize_py(c.get(1).unwrap().as_str()))
 }
 
 pub fn parse_requirements(text: &str) -> BTreeSet<String> {
@@ -128,15 +161,28 @@ pub fn parse_requirements(text: &str) -> BTreeSet<String> {
 
 pub fn parse_pyproject(text: &str) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    let Ok(doc) = text.parse::<toml::Table>() else { return out };
+    let Ok(doc) = text.parse::<toml::Table>() else {
+        return out;
+    };
     let strs = |v: Option<&toml::Value>| -> Vec<String> {
         v.and_then(|v| v.as_array())
-            .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(String::from))
+                    .collect()
+            })
             .unwrap_or_default()
     };
     if let Some(project) = doc.get("project").and_then(|v| v.as_table()) {
-        out.extend(strs(project.get("dependencies")).iter().filter_map(|s| pep508_name(s)));
-        if let Some(opt) = project.get("optional-dependencies").and_then(|v| v.as_table()) {
+        out.extend(
+            strs(project.get("dependencies"))
+                .iter()
+                .filter_map(|s| pep508_name(s)),
+        );
+        if let Some(opt) = project
+            .get("optional-dependencies")
+            .and_then(|v| v.as_table())
+        {
             for v in opt.values() {
                 out.extend(strs(Some(v)).iter().filter_map(|s| pep508_name(s)));
             }
@@ -147,7 +193,11 @@ pub fn parse_pyproject(text: &str) -> BTreeSet<String> {
             out.extend(strs(Some(v)).iter().filter_map(|s| pep508_name(s)));
         }
     }
-    if let Some(poetry) = doc.get("tool").and_then(|t| t.get("poetry")).and_then(|v| v.as_table()) {
+    if let Some(poetry) = doc
+        .get("tool")
+        .and_then(|t| t.get("poetry"))
+        .and_then(|v| v.as_table())
+    {
         let mut tables: Vec<&toml::Table> = Vec::new();
         for k in ["dependencies", "dev-dependencies"] {
             if let Some(t) = poetry.get(k).and_then(|v| v.as_table()) {
@@ -180,14 +230,20 @@ pub fn parse_pyproject(text: &str) -> BTreeSet<String> {
 
 pub fn parse_cargo(text: &str) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    let Ok(doc) = text.parse::<toml::Table>() else { return out };
+    let Ok(doc) = text.parse::<toml::Table>() else {
+        return out;
+    };
     let mut tables: Vec<&toml::Table> = Vec::new();
     for k in ["dependencies", "dev-dependencies", "build-dependencies"] {
         if let Some(t) = doc.get(k).and_then(|v| v.as_table()) {
             tables.push(t);
         }
     }
-    if let Some(t) = doc.get("workspace").and_then(|w| w.get("dependencies")).and_then(|v| v.as_table()) {
+    if let Some(t) = doc
+        .get("workspace")
+        .and_then(|w| w.get("dependencies"))
+        .and_then(|v| v.as_table())
+    {
         tables.push(t);
     }
     if let Some(targets) = doc.get("target").and_then(|v| v.as_table()) {
@@ -203,7 +259,10 @@ pub fn parse_cargo(text: &str) -> BTreeSet<String> {
         for (name, spec) in t {
             let mut real = name.clone();
             if let Some(st) = spec.as_table() {
-                if st.contains_key("path") || st.contains_key("git") || st.get("workspace").and_then(|v| v.as_bool()) == Some(true) {
+                if st.contains_key("path")
+                    || st.contains_key("git")
+                    || st.get("workspace").and_then(|v| v.as_bool()) == Some(true)
+                {
                     continue;
                 }
                 if let Some(r) = st.get("registry").and_then(|v| v.as_str()) {
@@ -229,13 +288,16 @@ fn dep_line(kind: Manifest, text: &str, name: &str) -> usize {
     let found = match kind {
         Manifest::PackageJson => {
             let n = format!("\"{name}\"");
-            find_line_where(text, 1, |l| l.contains(&n) && l.contains(':') && !l.trim_start().starts_with("\"name\""))
+            find_line_where(text, 1, |l| {
+                l.contains(&n) && l.contains(':') && !l.trim_start().starts_with("\"name\"")
+            })
         }
         Manifest::Requirements | Manifest::Pyproject => find_line_where(text, 1, |l| {
             let t = l.trim_start().trim_start_matches(['"', '\'']);
             let tl = t.to_ascii_lowercase();
             pep508_name(&tl).is_some_and(|n| n == lname)
-                || tl.starts_with(&lname) && tl[lname.len()..].starts_with([' ', '=', '"', '<', '>', '~', '!', '[', ';'])
+                || tl.starts_with(&lname)
+                    && tl[lname.len()..].starts_with([' ', '=', '"', '<', '>', '~', '!', '[', ';'])
         }),
         Manifest::CargoToml => find_line_where(text, 1, |l| {
             let t = l.trim_start();
@@ -255,8 +317,11 @@ struct Added {
 }
 
 pub fn check(ctx: &ScanContext) -> Vec<Finding> {
-    let manifests: Vec<(&String, Manifest)> =
-        ctx.files.iter().filter_map(|r| manifest_kind(r).map(|k| (r, k))).collect();
+    let manifests: Vec<(&String, Manifest)> = ctx
+        .files
+        .iter()
+        .filter_map(|r| manifest_kind(r).map(|k| (r, k)))
+        .collect();
     if manifests.is_empty() {
         return Vec::new();
     }
@@ -278,7 +343,10 @@ pub fn check(ctx: &ScanContext) -> Vec<Finding> {
         let Some(text) = ctx.read(rel) else { continue };
         let current = parse(kind, &text);
         let previous = match (&ctx.git, &base) {
-            (Some(g), Some(b)) => g.show_file(b, rel).map(|t| parse(kind, &t)).unwrap_or_default(),
+            (Some(g), Some(b)) => g
+                .show_file(b, rel)
+                .map(|t| parse(kind, &t))
+                .unwrap_or_default(),
             _ => BTreeSet::new(),
         };
         for name in current.difference(&previous) {
@@ -303,7 +371,8 @@ pub fn check(ctx: &ScanContext) -> Vec<Finding> {
         return Vec::new();
     };
 
-    let unique: BTreeSet<(Ecosystem, String)> = added.iter().map(|a| (a.eco, a.name.clone())).collect();
+    let unique: BTreeSet<(Ecosystem, String)> =
+        added.iter().map(|a| (a.eco, a.name.clone())).collect();
     let results = lookup_all(registry, unique.into_iter().collect());
 
     let mut out = Vec::new();
@@ -349,21 +418,28 @@ pub fn check(ctx: &ScanContext) -> Vec<Finding> {
         }
     }
     if unknown > 0 {
-        ctx.note(format!("{unknown} registry lookup(s) failed; AG301/AG302 results may be incomplete"));
+        ctx.note(format!(
+            "{unknown} registry lookup(s) failed; AG301/AG302 results may be incomplete"
+        ));
     }
     out
 }
 
-fn lookup_all(registry: &dyn Registry, pkgs: Vec<(Ecosystem, String)>) -> BTreeMap<(Ecosystem, String), PackageStatus> {
+fn lookup_all(
+    registry: &dyn Registry,
+    pkgs: Vec<(Ecosystem, String)>,
+) -> BTreeMap<(Ecosystem, String), PackageStatus> {
     let queue = std::sync::Mutex::new(pkgs.into_iter());
     let results = std::sync::Mutex::new(BTreeMap::new());
     std::thread::scope(|s| {
         for _ in 0..CONCURRENCY {
-            s.spawn(|| loop {
-                let next = queue.lock().unwrap().next();
-                let Some((eco, name)) = next else { break };
-                let st = registry.lookup(eco, &name);
-                results.lock().unwrap().insert((eco, name), st);
+            s.spawn(|| {
+                loop {
+                    let next = queue.lock().unwrap().next();
+                    let Some((eco, name)) = next else { break };
+                    let st = registry.lookup(eco, &name);
+                    results.lock().unwrap().insert((eco, name), st);
+                }
             });
         }
     });
@@ -382,13 +458,19 @@ mod tests {
     fn package_json() {
         let t = r#"{"name":"x","dependencies":{"react":"^18","local":"file:../l","gh":"user/repo","alias":"npm:@scope/real@1.0.0"},
             "devDependencies":{"@types/node":"20"},"peerDependencies":{"vite":"*"},"optionalDependencies":{"fsevents":"2"}}"#;
-        assert_eq!(parse_package_json(t), set(&["@scope/real", "@types/node", "fsevents", "react", "vite"]));
+        assert_eq!(
+            parse_package_json(t),
+            set(&["@scope/real", "@types/node", "fsevents", "react", "vite"])
+        );
     }
 
     #[test]
     fn requirements() {
         let t = "# c\nrequests==2.31\nFlask_Login>=0.6 # web\n-r other.txt\n-e .\npkg @ https://x/y.whl\nuvicorn[standard]~=0.30\n\n";
-        assert_eq!(parse_requirements(t), set(&["flask-login", "requests", "uvicorn"]));
+        assert_eq!(
+            parse_requirements(t),
+            set(&["flask-login", "requests", "uvicorn"])
+        );
     }
 
     #[test]
@@ -405,7 +487,10 @@ mylib = { path = "../mylib" }
 [tool.poetry.group.test.dependencies]
 hypothesis = "*"
 "#;
-        assert_eq!(parse_pyproject(t), set(&["httpx", "hypothesis", "pydantic", "pytest", "rich"]));
+        assert_eq!(
+            parse_pyproject(t),
+            set(&["httpx", "hypothesis", "pydantic", "pytest", "rich"])
+        );
     }
 
     #[test]
@@ -424,7 +509,10 @@ anyhow = "1"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 "#;
-        assert_eq!(parse_cargo(t), set(&["anyhow", "libc", "real-crate", "serde", "tempfile"]));
+        assert_eq!(
+            parse_cargo(t),
+            set(&["anyhow", "libc", "real-crate", "serde", "tempfile"])
+        );
         assert_eq!(dep_line(Manifest::CargoToml, t, "tempfile"), 9);
         assert_eq!(dep_line(Manifest::CargoToml, t, "real-crate"), 7);
     }

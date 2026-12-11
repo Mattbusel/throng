@@ -1,0 +1,21 @@
+# Deliberately vulnerable workflow used by agentguard's tests. Do not copy.
+name: agent-review
+on:
+  pull_request_target:
+    types: [opened, synchronize]
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Announce
+        run: echo "Reviewing ${{ github.event.pull_request.title }}"
+      - uses: anthropics/claude-code-action@v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          allowed_tools: "Bash,Read,Edit"
+          direct_prompt: |
+            Review this pull request:
+            ${{ github.event.pull_request.body }}

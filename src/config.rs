@@ -39,7 +39,8 @@ impl Config {
         if !p.is_file() {
             return Ok(Config::default());
         }
-        let text = std::fs::read_to_string(&p).with_context(|| format!("reading {}", p.display()))?;
+        let text =
+            std::fs::read_to_string(&p).with_context(|| format!("reading {}", p.display()))?;
         Config::parse(&text).with_context(|| format!("parsing {}", p.display()))
     }
 
@@ -54,8 +55,17 @@ impl Config {
             }
         }
         Ok(Config {
-            ignored_rules: raw.ignore.rules.iter().map(|r| r.trim().to_ascii_uppercase()).collect(),
-            ignored_paths: if raw.ignore.paths.is_empty() { None } else { Some(b.build()?) },
+            ignored_rules: raw
+                .ignore
+                .rules
+                .iter()
+                .map(|r| r.trim().to_ascii_uppercase())
+                .collect(),
+            ignored_paths: if raw.ignore.paths.is_empty() {
+                None
+            } else {
+                Some(b.build()?)
+            },
         })
     }
 
@@ -77,7 +87,12 @@ static ID_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"AG\d{3}").unwrap()
 pub fn ignore_marker(line: &str) -> Option<Vec<String>> {
     let caps = IGNORE_RE.captures(line)?;
     let ids = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-    Some(ID_RE.find_iter(ids).map(|m| m.as_str().to_string()).collect())
+    Some(
+        ID_RE
+            .find_iter(ids)
+            .map(|m| m.as_str().to_string())
+            .collect(),
+    )
 }
 
 /// True if a finding of `rule` on 1-based `line` is suppressed by a marker on
@@ -118,7 +133,10 @@ mod tests {
 
     #[test]
     fn config_parse() {
-        let c = Config::parse("[ignore]\nrules = [\"ag302\"]\npaths = [\"tests/fixtures/**\", \"vendor\"]\n").unwrap();
+        let c = Config::parse(
+            "[ignore]\nrules = [\"ag302\"]\npaths = [\"tests/fixtures/**\", \"vendor\"]\n",
+        )
+        .unwrap();
         assert!(c.rule_ignored("AG302"));
         assert!(!c.rule_ignored("AG301"));
         assert!(c.path_ignored("tests/fixtures/x/.mcp.json"));

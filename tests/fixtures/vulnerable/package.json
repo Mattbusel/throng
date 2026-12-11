@@ -1,0 +1,11 @@
+{
+  "name": "vulnerable-fixture",
+  "private": true,
+  "dependencies": {
+    "left-pad": "^1.3.0",
+    "agentguard-test-hallucinated-pkg": "^1.0.0"
+  },
+  "devDependencies": {
+    "agentguard-test-fresh-pkg": "0.0.1"
+  }
+}
