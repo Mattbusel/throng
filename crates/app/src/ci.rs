@@ -155,7 +155,10 @@ impl CiConfig {
     pub fn load(path: &Path) -> Result<CiConfig> {
         match std::fs::read_to_string(path) {
             Ok(t) => CiConfig::parse(&t),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(CiConfig::default()),
+            // A missing file, or a path that names a folder (an empty config
+            // path joined to the workspace), means no config. Windows and Unix
+            // report reading a folder differently, so check it directly.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound || path.is_dir() => Ok(CiConfig::default()),
             Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
         }
     }
@@ -519,7 +522,8 @@ impl Ctx {
         };
         let workspace = args.workspace.clone().or_else(|| env("GITHUB_WORKSPACE").map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("."));
         let repo = args.repository.clone().or_else(|| env("GITHUB_REPOSITORY")).or_else(|| event["repository"]["full_name"].as_str().map(String::from)).unwrap_or_default();
-        let cfg_path = if args.config.is_absolute() { args.config.clone() } else { workspace.join(&args.config) };
+        let config = if args.config.as_os_str().is_empty() { PathBuf::from(".github/throng.toml") } else { args.config.clone() };
+        let cfg_path = if config.is_absolute() { config } else { workspace.join(&config) };
         let cfg = CiConfig::load(&cfg_path)?;
         let report = cfg.report && !args.no_report && env("THRONG_NO_REPORT").is_none();
         Ok(Ctx {

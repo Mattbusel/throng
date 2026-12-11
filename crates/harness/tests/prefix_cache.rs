@@ -134,6 +134,8 @@ fn count_cc(v: &serde_json::Value) -> usize {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn withheld_lessons_stay_out_of_the_shared_prefix() {
+    // Reproducible holdout (which lessons each agent is shown).
+    std::env::set_var("THRONG_KNOWLEDGE_SEED", "7");
     let lessons: Vec<String> = (0..8).map(|i| format!("Lesson marker {i}: value() lives in `src/lib.rs` and is used by callers number {i}")).collect();
     let r = run("mock-prefix-c", &lessons).await;
     let firsts = first_requests(&r.m);
