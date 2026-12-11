@@ -190,6 +190,8 @@ pub fn task_kind(goal: &str) -> &'static str {
 #[derive(Default)]
 struct State {
     lessons: Vec<Lesson>,
+    /// Vault notes the mirror measures like lessons, keyed `vault:<path>`.
+    vault_notes: BTreeMap<String, Lesson>,
     attempts: Vec<Attempt>,
     stats: Stats,
 }
@@ -199,6 +201,8 @@ pub struct Knowledge {
     pub repo: PathBuf,
     st: Mutex<State>,
     rng: Mutex<u64>,
+    /// Probability a relevant note or lesson is withheld (default HOLDOUT).
+    holdout: std::sync::atomic::AtomicU64,
 }
 
 /// What an agent was given, so its outcome can be credited to the lessons.
@@ -270,6 +274,9 @@ impl Knowledge {
         if let Ok(t) = std::fs::read_to_string(dir.join("lessons.json")) {
             st.lessons = serde_json::from_str(&t).unwrap_or_default();
         }
+        if let Ok(t) = std::fs::read_to_string(dir.join("vault_notes.json")) {
+            st.vault_notes = serde_json::from_str(&t).unwrap_or_default();
+        }
         if let Ok(t) = std::fs::read_to_string(dir.join("attempts.jsonl")) {
             st.attempts = t.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
         }
@@ -277,7 +284,16 @@ impl Knowledge {
             st.stats = serde_json::from_str(&t).unwrap_or_default();
         }
         let seed = now_ms() ^ (std::process::id() as u64).rotate_left(32) ^ 0x9E37_79B9_7F4A_7C15;
-        Arc::new(Knowledge { dir, repo: repo.to_path_buf(), st: Mutex::new(st), rng: Mutex::new(seed | 1) })
+        Arc::new(Knowledge { dir, repo: repo.to_path_buf(), st: Mutex::new(st), rng: Mutex::new(seed | 1), holdout: std::sync::atomic::AtomicU64::new(HOLDOUT.to_bits()) })
+    }
+
+    /// Change the holdout probability (0 = always show, 1 = always withhold).
+    pub fn set_holdout(&self, p: f64) {
+        self.holdout.store(p.clamp(0.0, 1.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn holdout(&self) -> f64 {
+        f64::from_bits(self.holdout.load(std::sync::atomic::Ordering::Relaxed))
     }
 
     fn coin(&self) -> f64 {
@@ -290,6 +306,9 @@ impl Knowledge {
 
     fn save(&self, st: &State) {
         let _ = std::fs::write(self.dir.join("lessons.json"), serde_json::to_string_pretty(&st.lessons).unwrap_or_default());
+        if !st.vault_notes.is_empty() || self.dir.join("vault_notes.json").exists() {
+            let _ = std::fs::write(self.dir.join("vault_notes.json"), serde_json::to_string_pretty(&st.vault_notes).unwrap_or_default());
+        }
         let _ = std::fs::write(self.dir.join("stats.json"), serde_json::to_string_pretty(&st.stats).unwrap_or_default());
         let _ = std::fs::write(self.dir.join("KNOWLEDGE.md"), render_markdown(&self.repo, st));
     }
@@ -352,7 +371,7 @@ impl Knowledge {
         let mut held = Vec::new();
         let mut lines = Vec::new();
         for (_, l) in ranked.into_iter().take(PER_TASK) {
-            if self.coin() < HOLDOUT {
+            if self.coin() < self.holdout() {
                 held.push(l.id.clone());
                 continue;
             }
@@ -409,6 +428,45 @@ impl Knowledge {
         Briefing { text, shown, held }
     }
 
+    /// Mirror decision for one retrieved vault note: skip it if it was
+    /// measured to hurt, otherwise show it or (with probability HOLDOUT)
+    /// withhold it so its effect can be measured. The id is `vault:<path>`.
+    pub fn vault_decide(&self, path: &str) -> VaultPick {
+        let id = format!("vault:{path}");
+        let hold = self.coin() < self.holdout();
+        let mut st = self.st.lock();
+        let e = st.vault_notes.entry(id.clone()).or_insert_with(|| Lesson { id: id.clone(), text: path.to_string(), source: id.clone(), created_ms: now_ms(), ..Default::default() });
+        if e.retired {
+            VaultPick::Skip
+        } else if hold {
+            VaultPick::Hold
+        } else {
+            VaultPick::Show
+        }
+    }
+
+    /// Vault notes with their measured effect, best first.
+    pub fn vault_report(&self) -> Vec<VaultNoteStat> {
+        let st = self.st.lock();
+        let mut v: Vec<VaultNoteStat> = st
+            .vault_notes
+            .values()
+            .map(|l| VaultNoteStat { path: l.text.clone(), shown: l.shown, shown_ok: l.shown_ok, held: l.held, held_ok: l.held_ok, effect: l.effect(), retired: l.retired })
+            .collect();
+        v.sort_by(|a, b| b.effect.partial_cmp(&a.effect).unwrap_or(std::cmp::Ordering::Equal).then(a.path.cmp(&b.path)));
+        v
+    }
+
+    /// Lessons the mirror has measured as helpful (enough agents, clear gain).
+    pub fn helpful_lessons(&self, min_n: u32, min_effect: f64) -> Vec<Lesson> {
+        self.st.lock().lessons.iter().filter(|l| !l.retired && l.shown + l.held >= min_n && l.shown >= 2 && l.held >= 1 && l.effect() >= min_effect).cloned().collect()
+    }
+
+    /// Lessons written by one agent run.
+    pub fn lessons_from(&self, source: &str) -> Vec<Lesson> {
+        self.st.lock().lessons.iter().filter(|l| l.source == source).cloned().collect()
+    }
+
     /// Record an agent's outcome: credit the lessons it saw or had withheld,
     /// and learn which files break which tests.
     pub fn record(&self, a: Attempt, b: &Briefing, flaky: &[String]) {
@@ -427,6 +485,18 @@ impl Knowledge {
                 l.held_ok += ok as u32;
             }
             // Retire lessons that measurably hurt once there is enough evidence.
+            if !l.retired && l.shown >= 6 && l.held >= 3 && l.effect() < -0.2 {
+                l.retired = true;
+            }
+        }
+        for (id, l) in st.vault_notes.iter_mut() {
+            if b.shown.contains(id) {
+                l.shown += 1;
+                l.shown_ok += ok as u32;
+            } else if b.held.contains(id) {
+                l.held += 1;
+                l.held_ok += ok as u32;
+            }
             if !l.retired && l.shown >= 6 && l.held >= 3 && l.effect() < -0.2 {
                 l.retired = true;
             }
@@ -591,6 +661,7 @@ impl Knowledge {
                 "id": l.id, "text": l.text, "source": l.source, "files": l.files, "retired": l.retired, "echoes": l.echoes,
                 "shown": l.shown, "shown_ok": l.shown_ok, "held": l.held, "held_ok": l.held_ok, "effect": l.effect(),
             })).collect::<Vec<_>>(),
+            "vault_notes": vault_notes_json(&st.vault_notes),
             "attempts": st.attempts.iter().rev().take(200).collect::<Vec<_>>(),
             "breaks": st.stats.breaks,
             "flaky": st.stats.flaky,
@@ -603,6 +674,34 @@ impl Knowledge {
         let _ = std::fs::remove_file(self.dir.join("attempts.jsonl"));
         self.save(&st);
     }
+}
+
+/// What the mirror decided for a retrieved vault note.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VaultPick {
+    Show,
+    Hold,
+    Skip,
+}
+
+/// One vault note's measured effect.
+#[derive(Clone, Debug, Serialize)]
+pub struct VaultNoteStat {
+    pub path: String,
+    pub shown: u32,
+    pub shown_ok: u32,
+    pub held: u32,
+    pub held_ok: u32,
+    pub effect: f64,
+    pub retired: bool,
+}
+
+fn vault_notes_json(m: &BTreeMap<String, Lesson>) -> Vec<serde_json::Value> {
+    let mut v: Vec<&Lesson> = m.values().collect();
+    v.sort_by(|a, b| b.effect().partial_cmp(&a.effect()).unwrap_or(std::cmp::Ordering::Equal).then(a.text.cmp(&b.text)));
+    v.iter()
+        .map(|l| serde_json::json!({"path": l.text, "source": l.source, "shown": l.shown, "shown_ok": l.shown_ok, "held": l.held, "held_ok": l.held_ok, "effect": l.effect(), "retired": l.retired, "measured": l.shown + l.held >= 4}))
+        .collect()
 }
 
 /// A lesson must point at something in this codebase (a path, an

@@ -32,6 +32,12 @@
 //! test_edits = "add-only"                # or "allow" / "locked": what agents may do to existing tests
 //! gate = ["test", "secrets"]          # profiles that must all pass (also clippy, semgrep, gitleaks, cargo-deny, npm-audit)
 //! mutation_gate = 0.6                   # hand-back also needs this mutation score on changed lines
+//!
+//! [vault]                               # USER config only; a repo's file cannot set it
+//! paths = ["C:/path/to/vault"]          # Obsidian vaults (also env THRONG_VAULT)
+//! write = false                         # true: write verified lessons into <vault>/<write_dir>
+//! write_dir = "throng"
+//! max_context_tokens = 1500
 //! ```
 //!
 //! API keys are never read from or written to config files: a provider
@@ -174,6 +180,24 @@ pub struct SessionSection {
     pub escalation: Option<String>,
 }
 
+/// `[vault]`: Obsidian vaults throng reads (and optionally writes lessons to).
+/// Only the USER config (or THRONG_VAULT) may set it: a repository's own
+/// `.throng/config.toml` must not make throng read arbitrary folders.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct VaultSection {
+    #[serde(default)]
+    pub paths: Vec<String>,
+    pub write: Option<bool>,
+    pub write_dir: Option<String>,
+    pub max_context_tokens: Option<usize>,
+}
+
+impl VaultSection {
+    pub fn is_empty(&self) -> bool {
+        *self == VaultSection::default()
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Config {
     /// `mutation_gate` may also be written at the top level of the file.
@@ -188,9 +212,14 @@ pub struct Config {
     pub providers: BTreeMap<String, ProviderSettings>,
     #[serde(default)]
     pub session: SessionSection,
+    #[serde(default, skip_serializing_if = "VaultSection::is_empty")]
+    pub vault: VaultSection,
     /// Files this config was read from, in order.
     #[serde(skip)]
     pub sources: Vec<PathBuf>,
+    /// One-line notices about settings that were ignored.
+    #[serde(skip)]
+    pub notices: Vec<String>,
 }
 
 /// The user's config file path.
@@ -225,11 +254,24 @@ impl Config {
 
     /// User config, then the repo's (repo values win).
     pub fn load(repo: &Path) -> Config {
+        Config::load_from(&user_config_path(), repo)
+    }
+
+    /// Like `load`, with an explicit user config file.
+    pub fn load_from(user: &Path, repo: &Path) -> Config {
         let mut c = Config::default();
-        for p in [user_config_path(), repo_config_path(repo)] {
+        let repo_cfg = repo_config_path(repo);
+        for p in [user.to_path_buf(), repo_cfg.clone()] {
             if let Ok(t) = std::fs::read_to_string(&p) {
                 match Config::parse(&t) {
-                    Ok(o) => {
+                    Ok(mut o) => {
+                        if p == repo_cfg && p != user && !o.vault.is_empty() {
+                            let n = format!("ignoring [vault] in {}: vault settings are only read from your user config ({}) or THRONG_VAULT", p.display(), user.display());
+                            eprintln!("throng: {n}");
+                            tracing::warn!("{n}");
+                            c.notices.push(n);
+                            o.vault = VaultSection::default();
+                        }
                         c.merge(&o);
                         c.sources.push(p);
                     }
@@ -277,6 +319,10 @@ impl Config {
         merge_opt(&mut self.test_edits, &o.test_edits);
         merge_opt(&mut self.mutation_gate, &o.mutation_gate);
         s.safe_commands.extend(os.safe_commands.iter().cloned());
+        self.vault.paths.extend(o.vault.paths.iter().cloned());
+        merge_opt(&mut self.vault.write, &o.vault.write);
+        merge_opt(&mut self.vault.write_dir, &o.vault.write_dir);
+        merge_opt(&mut self.vault.max_context_tokens, &o.vault.max_context_tokens);
     }
 
     /// Gate profiles: every one must pass for a change to be verified.

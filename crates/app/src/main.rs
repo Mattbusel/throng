@@ -78,6 +78,29 @@ struct Cli {
 }
 
 #[derive(Subcommand, Debug)]
+enum VaultCmd {
+    /// Vault paths, note count, index age, notes injected, helped/hurt counts, notes written.
+    Status {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Search the vault (top 10: path, title, best excerpt).
+    Search {
+        query: String,
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+    },
+    /// Print one note (redacted, size-capped).
+    Read {
+        path: String,
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+    },
+}
+
+#[derive(Subcommand, Debug)]
 enum CacheCmd {
     /// Serve a remote result cache (GET/PUT /v1/results/{key}), one file per key.
     Serve {
@@ -182,6 +205,20 @@ enum Cmd {
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
+    },
+    /// What swarms learned about a repo: lessons with their measured effect and,
+    /// when an Obsidian vault is configured, the vault notes that measurably help or hurt.
+    Knowledge {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Obsidian vaults: status, search, read. Configure with `[vault]` in your user config or THRONG_VAULT.
+    Vault {
+        #[command(subcommand)]
+        cmd: VaultCmd,
     },
     /// Export verified work as training data (JSON lines) for small local models.
     ExportTraces {
@@ -380,6 +417,12 @@ fn main() {
                     Cmd::Evolve(a) => evolve_cli::run(a, cli.data_dir.clone()).await,
                     Cmd::Models { cmd, all, json } => cli::models(cmd, all, json, cli.data_dir.clone()).await,
                     Cmd::Stats { repo, json } => cli::stats(repo, json, cli.data_dir.clone()),
+                    Cmd::Knowledge { repo, json } => cli::knowledge(repo, json, cli.data_dir.clone()),
+                    Cmd::Vault { cmd } => match cmd {
+                        VaultCmd::Status { repo, json } => cli::vault_status(repo, json, cli.data_dir.clone()),
+                        VaultCmd::Search { query, repo } => cli::vault_search(repo, &query, cli.data_dir.clone()),
+                        VaultCmd::Read { path, repo } => cli::vault_read(repo, &path, cli.data_dir.clone()),
+                    },
                     Cmd::Sandbox { repo, reset_labels } => {
                         use throng_engine::sandbox;
                         if reset_labels {

@@ -160,6 +160,9 @@ pub struct SwarmSpec {
     /// Read and write the project's knowledge base.
     #[serde(default = "yes")]
     pub learn: bool,
+    /// Obsidian vault to learn from (default: the user's `[vault]` config / THRONG_VAULT).
+    #[serde(default, skip)]
+    pub vault: Option<crate::vault::VaultSettings>,
     /// Make better: fix, grow, or both.
     #[serde(default)]
     pub ambition: Ambition,
@@ -247,6 +250,7 @@ impl SwarmSpec {
             time_limit_secs: None,
             round_secs: None,
             learn: true,
+            vault: None,
             item_list: vec![],
             planner: None,
             worker: None,
@@ -385,6 +389,8 @@ pub struct Swarm {
     pub knowledge: Arc<Knowledge>,
     /// Tools agents asked the user to install (shared by all swarms).
     pub requests: Arc<crate::requests::ToolRequests>,
+    /// The Obsidian vault agents read from, when one is configured.
+    pub vault: Option<Arc<crate::vault::Vault>>,
     briefs: Mutex<HashMap<String, Briefing>>,
     /// Failed verifications per task, and the model each agent ran on (cost ladder).
     rung_fails: Mutex<HashMap<String, usize>>,
@@ -528,6 +534,8 @@ impl Swarm {
         let guard = Arc::new(Guard::new(spec.guard.clone()));
         let snapshot =
             Arc::new(Mutex::new(SwarmSnapshot { id: id.clone(), goal: spec.goal.clone(), pattern: format!("{:?}", spec.pattern), status: "starting".into(), agents: vec![], started_ms: now_ms() }));
+        let vault_settings = spec.vault.clone().or_else(|| if spec.learn { crate::vault::VaultSettings::for_repo(&spec.repo) } else { None });
+        let vault = vault_settings.map(|vs| crate::vault::Vault::open(vs, &engine_data_dir));
         let s = Arc::new(Swarm {
             id,
             budget: Arc::new(BudgetState::new(spec.budget.clone())),
@@ -543,6 +551,7 @@ impl Swarm {
             final_state: Mutex::new(None),
             knowledge: Knowledge::open(&engine_data_dir, &repo_for_knowledge),
             requests: crate::requests::ToolRequests::open(&engine_data_dir),
+            vault,
             briefs: Mutex::new(HashMap::new()),
             rung_fails: Mutex::new(HashMap::new()),
             used: Mutex::new(HashMap::new()),
@@ -623,6 +632,7 @@ impl Swarm {
             speculate: self.spec.speculate,
             stream_tokens: self.spec.stream_tokens,
             requests: Some(self.requests.clone()),
+            vault: self.vault.clone(),
         }
     }
 
@@ -975,6 +985,7 @@ impl Swarm {
         } else {
             "no changes".to_string()
         };
+        self.vault_write_helpful();
         Ok(SwarmResult {
             id: self.id.clone(),
             status,
@@ -1308,6 +1319,7 @@ impl Swarm {
     /// Credit the lessons this agent saw, record its attempt, keep its lessons.
     fn learn_from(self: &Arc<Self>, r: &AgentResult, start: &WorkspaceState, task: &str) {
         let briefing = self.briefs.lock().remove(&r.id).unwrap_or_default();
+        let vault_from: Vec<String> = briefing.shown.iter().filter_map(|s| s.strip_prefix("vault:").map(String::from)).collect();
         let files = changed_between(start, &r.final_state);
         let (failing, flaky, check_line, tail) = match &r.check {
             Some(c) => {
@@ -1380,6 +1392,66 @@ impl Swarm {
         if !r.lessons.is_empty() {
             let added = self.knowledge.add_lessons(&r.lessons, &files, &r.id);
             self.emit(SwarmEvent::Learned { agent: r.id.clone(), lessons: r.lessons.clone(), added });
+            if outcome == "verified" {
+                self.vault_write_verified(r, &vault_from, &check_line);
+            }
+        }
+    }
+
+    fn repo_label(&self) -> String {
+        self.spec.repo.canonicalize().ok().as_deref().unwrap_or(&self.spec.repo).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "repo".into())
+    }
+
+    /// Vault write-back, engine evidence: the agent's run verified and the
+    /// lesson names files that were part of the change.
+    fn vault_write_verified(&self, r: &AgentResult, from_notes: &[String], check_line: &str) {
+        let Some(v) = self.vault.as_ref().filter(|v| v.settings.write) else { return };
+        let started = self.snapshot.lock().started_ms;
+        let repo = self.repo_label();
+        let mut batch = Vec::new();
+        for l in self.knowledge.lessons_from(&r.id).into_iter().filter(|l| l.created_ms >= started && !l.files.is_empty()) {
+            let key = format!("{repo}:{}", l.id);
+            if v.is_written(&key) {
+                continue;
+            }
+            let mut evidence = vec![format!("swarm run: {}", self.id), "verified by the engine: the run's check passed and the change touched the lesson's files".to_string()];
+            if !check_line.is_empty() {
+                evidence.push(format!("tests: {check_line}"));
+            }
+            batch.push(crate::vault::LessonNote { key, text: l.text.clone(), files: l.files.clone(), source_run: format!("{}/{}", self.id, r.id), score: l.effect(), evidence, from_notes: from_notes.to_vec() });
+        }
+        self.vault_write(v, &repo, &batch);
+    }
+
+    /// Vault write-back, measured: lessons the mirror scored as helpful.
+    fn vault_write_helpful(&self) {
+        let Some(v) = self.vault.as_ref().filter(|v| v.settings.write) else { return };
+        let repo = self.repo_label();
+        let batch: Vec<crate::vault::LessonNote> = self
+            .knowledge
+            .helpful_lessons(6, 0.15)
+            .into_iter()
+            .filter(|l| !v.is_written(&format!("{repo}:{}", l.id)))
+            .map(|l| crate::vault::LessonNote {
+                key: format!("{repo}:{}", l.id),
+                evidence: vec![format!("swarm run: {}", self.id), format!("mirror: agents shown it verified {}/{}, agents it was withheld from verified {}/{} ({:+.0}% effect)", l.shown_ok, l.shown, l.held_ok, l.held, l.effect() * 100.0)],
+                score: l.effect(),
+                text: l.text,
+                files: l.files,
+                source_run: self.id.clone(),
+                from_notes: vec![],
+            })
+            .collect();
+        self.vault_write(v, &repo, &batch);
+    }
+
+    fn vault_write(&self, v: &crate::vault::Vault, repo: &str, batch: &[crate::vault::LessonNote]) {
+        if batch.is_empty() {
+            return;
+        }
+        match v.write_lessons(repo, batch) {
+            Ok(rep) => self.log(format!("vault: wrote {} note(s), updated {}", rep.created.len(), rep.updated.len())),
+            Err(e) => self.log(format!("vault write-back failed: {e:#}")),
         }
     }
 
@@ -1521,9 +1593,22 @@ impl AgentSpec {
     /// Give a worker what the project's knowledge base says about its task.
     fn briefed(mut self, sw: &Swarm) -> AgentSpec {
         if sw.spec.learn && (self.role == Role::Worker || self.role == Role::Reviewer) {
-            let b = sw.knowledge.brief(&self.task, &self.scope);
+            let mut b = sw.knowledge.brief(&self.task, &self.scope);
             if !b.text.is_empty() {
                 self.notes = b.text.clone();
+            }
+            if let Some(v) = &sw.vault {
+                let k = &sw.knowledge;
+                let ctx = v.context_with(&self.task, &self.scope, v.settings.max_context_tokens, &mut |path| match k.vault_decide(path) {
+                    crate::knowledge::VaultPick::Show => crate::vault::Pick::Show,
+                    crate::knowledge::VaultPick::Hold => crate::vault::Pick::Hold,
+                    crate::knowledge::VaultPick::Skip => crate::vault::Pick::Skip,
+                });
+                b.shown.extend(ctx.shown.iter().map(|h| format!("vault:{}", h.path)));
+                b.held.extend(ctx.held.iter().map(|h| format!("vault:{}", h.path)));
+                if !ctx.text.is_empty() {
+                    self.notes = if self.notes.is_empty() { ctx.text } else { format!("{}\n\n{}", self.notes, ctx.text) };
+                }
             }
             let tools = sw.requests.brief();
             if !tools.is_empty() {

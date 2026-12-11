@@ -219,6 +219,107 @@ pub async fn check(repo: PathBuf, profile: Option<String>, data_dir: Option<Path
     Ok(if r.ok { 0 } else { 2 })
 }
 
+fn open_vault(repo: &std::path::Path, data_dir: &Option<PathBuf>) -> Option<(std::sync::Arc<throng_harness::vault::Vault>, PathBuf)> {
+    let dir = data_dir.clone().unwrap_or_else(throng_engine::default_data_dir);
+    let settings = throng_harness::vault::VaultSettings::for_repo(repo)?;
+    Some((throng_harness::vault::Vault::open(settings, &dir), dir))
+}
+
+const NO_VAULT: &str = "no vault configured: set [vault] paths = [\"C:/path/to/vault\"] in your user config, or THRONG_VAULT";
+
+/// `throng knowledge`: lessons and vault notes with their measured effect.
+pub fn knowledge(repo: PathBuf, json_out: bool, data_dir: Option<PathBuf>) -> anyhow::Result<i32> {
+    let dir = data_dir.unwrap_or_else(throng_engine::default_data_dir);
+    let k = throng_harness::knowledge::Knowledge::open(&dir, &repo);
+    let view = k.view();
+    if json_out {
+        println!("{}", serde_json::to_string_pretty(&view)?);
+        return Ok(0);
+    }
+    println!("repo {}", repo.display());
+    println!("agents {}  verified {}  cycles {}", view["agents"], view["verified"], view["cycles"]);
+    println!("\nlessons");
+    for l in view["lessons"].as_array().into_iter().flatten().take(30) {
+        let n = l["shown"].as_u64().unwrap_or(0) + l["held"].as_u64().unwrap_or(0);
+        let ev = if n >= 4 { format!("{:+.0}%", l["effect"].as_f64().unwrap_or(0.0) * 100.0) } else { "unmeasured".into() };
+        println!("  {ev:>10} (shown {}/{} ok, withheld {}/{} ok){} {}", l["shown_ok"], l["shown"], l["held_ok"], l["held"], if l["retired"] == true { " RETIRED" } else { "" }, l["text"].as_str().unwrap_or(""));
+    }
+    let notes = k.vault_report();
+    if !notes.is_empty() {
+        println!("\nvault notes (measured like lessons: shown or withheld at random)");
+        let measured = |n: &throng_harness::knowledge::VaultNoteStat| n.shown + n.held >= 4;
+        let helps: Vec<_> = notes.iter().filter(|n| measured(n) && n.effect >= 0.1 && !n.retired).collect();
+        let hurts: Vec<_> = notes.iter().filter(|n| n.retired || (measured(n) && n.effect <= -0.1)).collect();
+        println!("  help ({}):", helps.len());
+        for n in helps {
+            println!("    {:+.0}%  shown {}/{} ok, withheld {}/{} ok  {}", n.effect * 100.0, n.shown_ok, n.shown, n.held_ok, n.held, n.path);
+        }
+        println!("  hurt ({}; notes that hurt are no longer injected, never edited):", hurts.len());
+        for n in hurts {
+            println!("    {:+.0}%  shown {}/{} ok, withheld {}/{} ok  {}{}", n.effect * 100.0, n.shown_ok, n.shown, n.held_ok, n.held, n.path, if n.retired { "  (no longer injected)" } else { "" });
+        }
+        println!("  not yet measured: {}", notes.iter().filter(|n| !measured(n) && !n.retired).count());
+    }
+    Ok(0)
+}
+
+pub fn vault_status(repo: PathBuf, json_out: bool, data_dir: Option<PathBuf>) -> anyhow::Result<i32> {
+    let Some((v, dir)) = open_vault(&repo, &data_dir) else {
+        println!("{NO_VAULT}");
+        return Ok(1);
+    };
+    let k = throng_harness::knowledge::Knowledge::open(&dir, &repo);
+    let report = k.vault_report();
+    let injected: u32 = report.iter().map(|n| n.shown).sum();
+    let measured = |n: &&throng_harness::knowledge::VaultNoteStat| n.shown + n.held >= 4;
+    let helped = report.iter().filter(measured).filter(|n| n.effect >= 0.1 && !n.retired).count();
+    let hurt = report.iter().filter(|n| n.retired || (measured(&n) && n.effect <= -0.1)).count();
+    let written = v.written_count();
+    let paths: Vec<String> = v.settings.paths.iter().map(|p| p.display().to_string()).collect();
+    if json_out {
+        let j = serde_json::json!({
+            "paths": paths, "write": v.settings.write, "write_dir": v.settings.write_dir, "notes": v.note_count(),
+            "index_age_secs": v.index_age_secs(), "last_scan": v.scan, "injected": injected, "helped": helped, "hurt": hurt, "written": written,
+        });
+        println!("{}", serde_json::to_string_pretty(&j)?);
+        return Ok(0);
+    }
+    println!("vault paths     {}", paths.join(", "));
+    println!("write-back      {} (folder {})", if v.settings.write { "on" } else { "off" }, v.settings.write_dir);
+    println!("notes           {}  (last scan: {} parsed, {} from cache, {} skipped)", v.note_count(), v.scan.parsed, v.scan.cached, v.scan.skipped);
+    println!("index age       {} s since the index last changed", v.index_age_secs());
+    println!("notes injected  {injected} (times shown to agents, repo {})", repo.display());
+    println!("helped / hurt   {helped} / {hurt}");
+    println!("notes written   {written}");
+    Ok(0)
+}
+
+pub fn vault_search(repo: PathBuf, query: &str, data_dir: Option<PathBuf>) -> anyhow::Result<i32> {
+    let Some((v, _)) = open_vault(&repo, &data_dir) else {
+        println!("{NO_VAULT}");
+        return Ok(1);
+    };
+    println!("{}", v.tool_search(query));
+    Ok(0)
+}
+
+pub fn vault_read(repo: PathBuf, path: &str, data_dir: Option<PathBuf>) -> anyhow::Result<i32> {
+    let Some((v, _)) = open_vault(&repo, &data_dir) else {
+        println!("{NO_VAULT}");
+        return Ok(1);
+    };
+    match v.read(path) {
+        Ok(s) => {
+            println!("{s}");
+            Ok(0)
+        }
+        Err(e) => {
+            println!("{e}");
+            Ok(1)
+        }
+    }
+}
+
 /// `throng stats`: how the cost of verified changes on this repo trends.
 pub fn stats(repo: PathBuf, json_out: bool, data_dir: Option<PathBuf>) -> anyhow::Result<i32> {
     let dir = data_dir.unwrap_or_else(throng_engine::default_data_dir);

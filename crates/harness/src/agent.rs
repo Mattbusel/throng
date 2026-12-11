@@ -136,6 +136,8 @@ pub struct Runtime {
     pub speculate: bool,
     pub stream_tokens: bool,
     pub requests: Option<Arc<crate::requests::ToolRequests>>,
+    /// Obsidian vault: adds the read-only `vault_search` and `vault_read` tools.
+    pub vault: Option<Arc<crate::vault::Vault>>,
 }
 
 #[derive(Clone)]
@@ -187,7 +189,11 @@ fn system_prompt(spec: &AgentSpec, rt: &Runtime) -> String {
     if !rt.native_tools {
         s.push_str("\n");
         s.push_str(TEXT_PROTOCOL);
-        for t in tools::specs() {
+        let mut all = tools::specs();
+        if rt.vault.is_some() {
+            all.extend(tools::vault_specs());
+        }
+        for t in all {
             let props = t.parameters["properties"].as_object().map(|o| o.keys().cloned().collect::<Vec<_>>().join(", ")).unwrap_or_default();
             s.push_str(&format!("- {}({}): {}\n", t.name, props, t.description));
         }
@@ -404,7 +410,7 @@ fn parse_loose_calls(text: &str, start_id: usize) -> Vec<ToolCall> {
     static ATTR: OnceLock<Regex> = OnceLock::new();
     static FUNC: OnceLock<Regex> = OnceLock::new();
     static PARAM: OnceLock<Regex> = OnceLock::new();
-    let mut known: Vec<String> = tools::specs().into_iter().map(|t| t.name.to_string()).collect();
+    let mut known: Vec<String> = tools::specs().into_iter().chain(tools::vault_specs()).map(|t| t.name.to_string()).collect();
     known.extend(crate::session::tools::lead_specs(crate::session::Mode::Ask).into_iter().map(|t| t.name));
     let mut out = Vec::new();
     let push = |name: &str, args: Value, out: &mut Vec<ToolCall>| {
@@ -585,7 +591,15 @@ pub async fn run_agent(spec: AgentSpec, rt: Runtime) -> AgentResult {
         target: spec.target.clone(),
     };
     let mut msgs = initial_messages(&spec, &rt);
-    let tools = if rt.native_tools { tools::specs() } else { vec![] };
+    let tools = if rt.native_tools {
+        let mut t = tools::specs();
+        if rt.vault.is_some() {
+            t.extend(tools::vault_specs());
+        }
+        t
+    } else {
+        vec![]
+    };
     let mut steps = 0;
     let mut summary = String::new();
     let mut error = None;
@@ -696,6 +710,8 @@ pub async fn run_agent(spec: AgentSpec, rt: Runtime) -> AgentResult {
                     "Your arguments for {} were not valid JSON, so nothing ran. The usual cause is a quote inside a string value that is not escaped: write \\\" for every \" inside a value. You sent: {}",
                     c.name, raw
                 ))
+            } else if let (true, Some(v)) = (tools::is_vault_tool(&c.name), rt.vault.as_ref()) {
+                tools::vault_tool(v, c)
             } else {
                 ctx.execute(c).await
             };

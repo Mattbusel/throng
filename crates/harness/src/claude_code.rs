@@ -116,7 +116,7 @@ pub fn read_back(start: &WorkspaceState, dir: &Path) -> std::io::Result<Workspac
     Ok(st)
 }
 
-fn prompt(spec: &AgentSpec, baseline: Option<&Path>) -> String {
+fn prompt(spec: &AgentSpec, baseline: Option<&Path>, vault_enabled: bool) -> String {
     let grade = match baseline {
         Some(b) => format!("throng grade --repo . --baseline \"{}\"", b.display()),
         None => "throng grade --repo .".to_string(),
@@ -125,8 +125,11 @@ fn prompt(spec: &AgentSpec, baseline: Option<&Path>) -> String {
         if spec.writable.is_empty() { String::new() } else { format!("Only change files under {}; everything else is read-only and changes there are discarded. ", spec.writable.join(", ")) };
     let forged = crate::forge::brief();
     let forged = if forged.is_empty() { String::new() } else { format!("\n\n{forged}") };
+    // Per-agent notes (lessons, "From your notes" vault excerpts) come after the task.
+    let notes = if spec.notes.trim().is_empty() { String::new() } else { format!("\n\n{}", spec.notes.trim()) };
+    let vault_tools = if vault_enabled { "\n\nThe user's Obsidian notes are searchable: `throng vault search \"<query>\"` lists matching notes, `throng vault read \"<path>\"` prints one (read-only)." } else { "" };
     format!(
-        "{task}\n\nYou are one agent in a throng swarm, working in your own private copy of the repository (the current directory). Other agents work on other parts in parallel. {writable}\n\nMeasure your work with this command, and only this one, to build and test:\n    {grade}\nIt builds and runs the whole test suite through throng's shared verification engine (results are cached by content, so re-running it is cheap) and prints SCORE, a PROGRESS line, and the remaining failures grouped by cause. Your work is kept only if PROGRESS says yes: more tests pass than when you started, and no test that passed before fails. Iterate until PROGRESS is yes and you cannot easily make more of your assigned tests pass, then stop and reply with a short summary of what you changed. Do not use the internet.{forged}",
+        "{task}{notes}{vault_tools}\n\nYou are one agent in a throng swarm, working in your own private copy of the repository (the current directory). Other agents work on other parts in parallel. {writable}\n\nMeasure your work with this command, and only this one, to build and test:\n    {grade}\nIt builds and runs the whole test suite through throng's shared verification engine (results are cached by content, so re-running it is cheap) and prints SCORE, a PROGRESS line, and the remaining failures grouped by cause. Your work is kept only if PROGRESS says yes: more tests pass than when you started, and no test that passed before fails. Iterate until PROGRESS is yes and you cannot easily make more of your assigned tests pass, then stop and reply with a short summary of what you changed. Do not use the internet.{forged}",
         task = spec.task
     )
 }
@@ -156,10 +159,14 @@ pub async fn run(spec: AgentSpec, rt: Runtime, work_root: &Path) -> AgentResult 
         (Err(e), _) => error = Some(format!("could not prepare the working copy: {e}")),
         (_, None) => error = Some("Claude Code (claude.exe) was not found; install it or set THRONG_CLAUDE".into()),
         (Ok(()), Some(exe)) => {
-            let text = prompt(&spec, baseline.as_deref());
+            let text = prompt(&spec, baseline.as_deref(), rt.vault.is_some());
             // Forged tools: on PATH, and allowed like `throng grade`.
             let forged = crate::forge::ready();
             let mut allowed: Vec<String> = ["Read", "Write", "Edit", "Glob", "Grep", "Bash(throng grade:*)"].iter().map(|s| s.to_string()).collect();
+            if rt.vault.is_some() {
+                allowed.push("Bash(throng vault search:*)".to_string());
+                allowed.push("Bash(throng vault read:*)".to_string());
+            }
             allowed.extend(forged.iter().map(|t| format!("Bash({}:*)", t.name)));
             let path = std::env::join_paths(std::iter::once(crate::forge::bin_dir()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()))).unwrap_or_default();
             let mut cmd = tokio::process::Command::new(exe);

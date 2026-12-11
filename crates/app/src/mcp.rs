@@ -70,6 +70,16 @@ fn tools() -> Value {
             "inputSchema": {"type": "object", "required": ["repo"], "properties": {"repo": repo, "attempts": {"type": "integer", "description": "How many recent attempts to include (default 15)."}}}
         },
         {
+            "name": "throng_vault_search",
+            "description": "Search the user's Obsidian vault (configured in the user config [vault] or THRONG_VAULT). Returns the top 10 notes: path, title and best excerpt, redacted. Read-only.",
+            "inputSchema": {"type": "object", "required": ["query"], "properties": {"query": {"type": "string"}, "repo": {"type": "string", "description": "Optional repository folder (default: current directory)."}}}
+        },
+        {
+            "name": "throng_vault_read",
+            "description": "Read one note from the user's Obsidian vault by the path throng_vault_search returned (redacted, size-capped). Read-only.",
+            "inputSchema": {"type": "object", "required": ["path"], "properties": {"path": {"type": "string"}, "repo": {"type": "string", "description": "Optional repository folder (default: current directory)."}}}
+        },
+        {
             "name": "throng_forge",
             "description": "Forge a new command-line tool. Describe it and give examples (arguments, optional stdin, the exact expected stdout and exit code); the examples become acceptance tests the swarm cannot edit. throng scaffolds a Rust crate in ~/throng-tools/<name>, runs a swarm (Claude Code agents by default) until every acceptance test passes, then builds it and installs it in ~/throng-tools/bin, where later swarms and Claude Code can use it. The tool's git history records every round. Returns the swarm id; follow with throng_status, then throng_forged.",
             "inputSchema": {"type": "object", "required": ["name", "description", "usage", "examples"], "properties": {
@@ -265,6 +275,15 @@ async fn call(core: &Arc<Core>, name: &str, a: &Value) -> Result<Value> {
                 arr.truncate(n);
             }
             Ok(text(serde_json::to_string_pretty(&v)?))
+        }
+        "throng_vault_search" | "throng_vault_read" => {
+            let repo = PathBuf::from(s("repo").unwrap_or_else(|| ".".into()));
+            let Some(v) = core.vault(&repo) else { return Ok(text("no vault configured: set [vault] paths in the user config or THRONG_VAULT")) };
+            if name == "throng_vault_search" {
+                Ok(text(v.tool_search(&s("query").ok_or_else(|| anyhow!("query is required"))?)))
+            } else {
+                Ok(text(v.tool_read(&s("path").ok_or_else(|| anyhow!("path is required"))?)))
+            }
         }
         "throng_status" => {
             let wait = a.get("wait_seconds").and_then(|v| v.as_u64()).unwrap_or(0).min(600);

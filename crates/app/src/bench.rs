@@ -224,6 +224,7 @@ pub async fn runtime(a: RuntimeArgs, data_dir: Option<PathBuf>) -> anyhow::Resul
         sched.add_lane("s", prov.clone(), n.max(1), None);
         let rt = Runtime {
             requests: None,
+            vault: None,
             sched,
             lane: "s".into(),
             model: "scripted".into(),

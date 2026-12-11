@@ -831,6 +831,12 @@ impl Core {
         throng_harness::requests::ToolRequests::open(&self.engine.config().data_dir)
     }
 
+    /// The Obsidian vault configured in the user's config / THRONG_VAULT, if any.
+    pub fn vault(&self, repo: &std::path::Path) -> Option<Arc<throng_harness::vault::Vault>> {
+        let settings = throng_harness::vault::VaultSettings::for_repo(repo)?;
+        Some(throng_harness::vault::Vault::open(settings, &self.engine.config().data_dir))
+    }
+
     /// The knowledge base for a repository (what swarms have learned about it).
     pub fn knowledge(&self, repo: &std::path::Path) -> Arc<throng_harness::knowledge::Knowledge> {
         throng_harness::knowledge::Knowledge::open(&self.engine.config().data_dir, repo)
