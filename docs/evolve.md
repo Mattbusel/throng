@@ -86,3 +86,7 @@ cleanly: children in flight finish first. Candidate text is normalized to LF.
 
 The summary prints the best score, how many samples it took to reach it, the
 cost and a per-model table; `throng evolve status <run>` prints it again.
+
+## Models on a Claude subscription
+
+`--models claude-code/haiku,claude-code/sonnet` runs mutations through your own Claude Code login (one headless `claude -p` call per child, tools off). Costs are reported at API list prices so runs are comparable; on a subscription no extra money is charged per call. Local models (`ollama/qwen3.5:9b`) mix with them in the same run, and the bandit learns which one improves the score per dollar.

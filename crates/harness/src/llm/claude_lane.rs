@@ -1,0 +1,183 @@
+//! The `claude-code` model lane: one plain model call per request, made by a
+//! headless Claude Code process on the user's own login (subscription or API
+//! key, whatever `claude` is signed in with). Workers of claude-code swarms
+//! are still full Claude Code sessions (crate::claude_code); this lane is for
+//! everything that needs a single answer from a model: evolve mutations,
+//! planners, reflectors, explorers, compaction summaries, calibration.
+//!
+//! Each call runs `claude -p --output-format json --tools ""` with the
+//! request's system text as `--system-prompt` and the conversation on stdin,
+//! in an empty folder, with the user's CLAUDE.md, memory, plugins, MCP
+//! servers and background tasks switched off, and reads the text and the
+//! token counts from the JSON result.
+
+use super::{pricing, ChatRequest, ChatResponse, Delta, Provider, ProviderError, Role, Usage};
+use serde_json::Value;
+use std::time::{Duration, Instant};
+use tokio::io::AsyncWriteExt;
+
+/// Seconds one call may take (`THRONG_CLAUDE_CALL_TIMEOUT`, default 600).
+fn call_timeout() -> Duration {
+    Duration::from_secs(std::env::var("THRONG_CLAUDE_CALL_TIMEOUT").ok().and_then(|v| v.trim().parse().ok()).filter(|n| *n > 0).unwrap_or(600))
+}
+
+/// Claude Code's model aliases mapped to the model ids they stand for, so
+/// costs can be priced. Unknown names pass through unchanged.
+pub fn canonical_model(model: &str) -> String {
+    match model.trim() {
+        "haiku" => "claude-haiku-5-5".into(),
+        "sonnet" => "claude-sonnet-5-5".into(),
+        "opus" => "claude-opus-5-5".into(),
+        "fable" => "claude-fable-5-2".into(),
+        m => m.to_string(),
+    }
+}
+
+/// The request as (system prompt, stdin text). System messages are joined;
+/// a single user message is sent as it is; a longer conversation is written
+/// out turn by turn, ending with the last message, so text-protocol agents
+/// (tool calls described in the prompt) work through this lane too.
+pub fn render(req: &ChatRequest) -> (String, String) {
+    let system: Vec<&str> = req.messages.iter().filter(|m| m.role == Role::System).map(|m| m.content.as_str()).collect();
+    let rest: Vec<_> = req.messages.iter().filter(|m| m.role != Role::System).collect();
+    let body = if rest.len() == 1 && rest[0].role == Role::User {
+        rest[0].content.clone()
+    } else {
+        let mut s = String::from("The conversation so far is below. Reply as the assistant to the last message.\n");
+        for m in rest {
+            let who = match m.role {
+                Role::User => "User",
+                Role::Assistant => "Assistant",
+                Role::Tool => "Tool result",
+                Role::System => "System",
+            };
+            s.push_str(&format!("\n[{who}]\n{}\n", m.content));
+        }
+        s
+    };
+    (system.join("\n\n"), body)
+}
+
+/// Parse the JSON object `claude -p --output-format json` prints.
+pub fn parse_result(stdout: &str) -> Result<(String, Usage), ProviderError> {
+    let line = stdout.lines().rev().find(|l| l.trim_start().starts_with('{')).unwrap_or("").trim();
+    let v: Value = serde_json::from_str(line).map_err(|e| fatal(format!("could not read Claude Code's output ({e}): {}", tail(stdout))))?;
+    let text = v.get("result").and_then(Value::as_str).unwrap_or("").to_string();
+    if v.get("is_error").and_then(Value::as_bool).unwrap_or(false) || v.get("subtype").and_then(Value::as_str).is_some_and(|s| s != "success") {
+        return Err(classify(if text.is_empty() { v.get("subtype").and_then(Value::as_str).unwrap_or("error") } else { &text }));
+    }
+    let u = v.get("usage").cloned().unwrap_or(Value::Null);
+    let n = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
+    let usage = Usage { input_tokens: n("input_tokens"), output_tokens: n("output_tokens"), cache_read_tokens: n("cache_read_input_tokens"), cache_write_tokens: n("cache_creation_input_tokens") };
+    Ok((text, usage))
+}
+
+/// Usage and plan limits are not worth retrying; overload and rate errors are.
+pub fn classify(msg: &str) -> ProviderError {
+    let l = msg.to_lowercase();
+    let transient = l.contains("overloaded") || l.contains("rate limit") || l.contains("rate_limit") || l.contains("529") || l.contains("timed out") || l.contains("econnreset");
+    let quota = l.contains("usage limit") || l.contains("limit reached") || l.contains("out of extra usage") || l.contains("credit balance");
+    let auth = l.contains("not logged in") || l.contains("invalid api key") || l.contains("/login") || l.contains("authentication");
+    ProviderError { status: None, retryable: transient && !quota, retry_after_ms: if transient && !quota { Some(5_000) } else { None }, auth, message: format!("Claude Code: {}", msg.trim()) }
+}
+
+fn fatal(message: String) -> ProviderError {
+    ProviderError { status: None, retryable: false, retry_after_ms: None, auth: false, message }
+}
+
+fn tail(s: &str) -> String {
+    let t: String = s.chars().rev().take(400).collect();
+    t.chars().rev().collect()
+}
+
+/// An empty folder for one call, removed when the call ends.
+struct CallDir(std::path::PathBuf);
+
+impl CallDir {
+    fn new() -> std::io::Result<CallDir> {
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let p = std::env::temp_dir().join(format!("throng-claude-call-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&p)?;
+        Ok(CallDir(p))
+    }
+}
+
+impl Drop for CallDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub struct ClaudeCodeLane;
+
+#[async_trait::async_trait]
+impl Provider for ClaudeCodeLane {
+    fn id(&self) -> &str {
+        "claude-code"
+    }
+    fn kind(&self) -> &str {
+        "claude-code"
+    }
+    /// API list price of the model behind the alias: what the call would cost
+    /// on the API. On a subscription the user pays nothing extra per call;
+    /// benchmarks report this number so runs are comparable.
+    fn price(&self, model: &str) -> Option<(f64, f64)> {
+        self.model_price(model).map(|p| (p.input, p.output))
+    }
+    fn model_price(&self, model: &str) -> Option<pricing::ModelPrice> {
+        pricing::price_for("anthropic", &canonical_model(model))
+    }
+    async fn chat(&self, req: &ChatRequest, on_delta: Delta<'_>) -> Result<ChatResponse, ProviderError> {
+        let Some(exe) = crate::claude_code::claude_exe() else {
+            return Err(fatal("Claude Code (claude) was not found; install it or set THRONG_CLAUDE".into()));
+        };
+        let (system, body) = render(req);
+        // An empty folder, so nothing from the user's projects is read.
+        let dir = CallDir::new().map_err(|e| fatal(format!("temp folder: {e}")))?;
+        let mut cmd = tokio::process::Command::new(exe);
+        cmd.current_dir(&dir.0)
+            .arg("-p")
+            .args(["--output-format", "json"])
+            .args(["--model", &req.model])
+            .args(["--tools", ""])
+            .args(["--max-turns", "1"])
+            .args(["--no-session-persistence", "--strict-mcp-config", "--disable-slash-commands"])
+            .args(["--settings", &crate::claude_code::worker_settings(&crate::claude_code::load_user_settings()).to_string()])
+            .env("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1")
+            .env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")
+            .env("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        if !system.is_empty() {
+            cmd.args(["--system-prompt", &system]);
+        }
+        cmd.args(crate::claude_code::extra_args());
+        #[cfg(windows)]
+        {
+            cmd.creation_flags(0x0800_0000);
+        }
+        let t0 = Instant::now();
+        let mut child = cmd.spawn().map_err(|e| fatal(format!("could not start Claude Code: {e}")))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(body.as_bytes()).await.map_err(|e| fatal(format!("could not send the prompt to Claude Code: {e}")))?;
+            drop(stdin);
+        }
+        let out = match tokio::time::timeout(call_timeout(), child.wait_with_output()).await {
+            Ok(Ok(o)) => o,
+            Ok(Err(e)) => return Err(fatal(format!("Claude Code failed: {e}"))),
+            Err(_) => return Err(classify("call timed out")),
+        };
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        if stdout.trim().is_empty() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            return Err(classify(&format!("exited with {} and no output: {}", out.status, tail(&err))));
+        }
+        let (text, usage) = parse_result(&stdout)?;
+        on_delta(&text);
+        let ms = t0.elapsed().as_millis() as u64;
+        Ok(ChatResponse { text, usage, stop: "end_turn".into(), total_ms: ms, ttft_ms: ms, ..Default::default() })
+    }
+}

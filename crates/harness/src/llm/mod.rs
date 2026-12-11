@@ -2,6 +2,7 @@
 
 pub mod anthropic;
 pub mod batch;
+pub mod claude_lane;
 pub mod gemini;
 pub mod ollama;
 pub mod openai;
@@ -263,7 +264,7 @@ pub fn build_provider(cfg: &ProviderConfig) -> Result<Arc<dyn Provider>> {
         "openai" => Arc::new(openai::OpenAi::new(cfg.base_url.clone(), cfg.api_key.clone(), cfg.price_in.zip(cfg.price_out))?),
         "anthropic" => Arc::new(anthropic::Anthropic::new(cfg.base_url.clone(), cfg.api_key.clone())?),
         "gemini" => Arc::new(gemini::Gemini::new(cfg.base_url.clone(), cfg.api_key.clone())?),
-        "claude-code" => Arc::new(ClaudeCodeLane),
+        "claude-code" => Arc::new(claude_lane::ClaudeCodeLane),
         k if presets::preset(k).is_some() => {
             let p = presets::preset(k).unwrap();
             let key = p.resolve_key(cfg.api_key.as_deref(), &|e| std::env::var(e).ok());
@@ -368,7 +369,7 @@ mod tests {
 
     #[test]
     fn default_model_price_has_no_cache_rates() {
-        let p = ClaudeCodeLane.model_price("x");
+        let p = claude_lane::ClaudeCodeLane.model_price("x");
         assert!(p.is_none());
         struct Fixed;
         #[async_trait::async_trait]
@@ -390,23 +391,4 @@ mod tests {
     }
 }
 
-/// Placeholder lane for `claude-code` swarms: those agents are Claude Code
-/// processes that talk to Claude themselves (see crate::claude_code), so
-/// nothing is ever sent through this lane.
-struct ClaudeCodeLane;
 
-#[async_trait::async_trait]
-impl Provider for ClaudeCodeLane {
-    fn id(&self) -> &str {
-        "claude-code"
-    }
-    fn kind(&self) -> &str {
-        "claude-code"
-    }
-    fn price(&self, _model: &str) -> Option<(f64, f64)> {
-        None
-    }
-    async fn chat(&self, _req: &ChatRequest, _on_delta: Delta<'_>) -> std::result::Result<ChatResponse, ProviderError> {
-        Err(ProviderError { status: None, retryable: false, retry_after_ms: None, auth: false, message: "claude-code agents run as Claude Code processes, not through a model lane".into() })
-    }
-}
