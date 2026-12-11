@@ -1,0 +1,40 @@
+[package]
+name = "throng-fix"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Throng Fix: a GitHub App that repairs failing PR checks with parallel Throng attempts, gated on the repo's own tests."
+authors.workspace = true
+repository.workspace = true
+# Not for crates.io: this is a hosted service.
+publish = false
+
+[[bin]]
+name = "throng-fix"
+path = "src/main.rs"
+
+[dependencies]
+throng-engine = { path = "../engine" }
+throng-harness = { path = "../harness" }
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+parking_lot.workspace = true
+tempfile.workspace = true
+regex.workspace = true
+async-trait = "0.1"
+axum = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+hmac = "0.12"
+sha2 = "0.10"
+hex = "0.4"
+base64 = "0.22"
+jsonwebtoken = "9"
+toml = "0.8"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"

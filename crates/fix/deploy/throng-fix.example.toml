@@ -1,0 +1,35 @@
+# Throng Fix service config. No secret goes in this file: each is named by
+# the environment variable (or mounted file) that holds it.
+
+bind = "127.0.0.1:8787"
+data_dir = "/var/lib/throng-fix"
+# Keep true until the App is installed on a test repository you own.
+dry_run = true
+# admin_token_env = "THRONG_FIX_ADMIN_TOKEN"   # enables GET /usage
+
+[github]
+app_id = 0                                      # from the App's settings page
+private_key_path = "/run/secrets/throng-fix.pem"
+webhook_secret_env = "THRONG_FIX_WEBHOOK_SECRET"
+
+[fix]
+attempts = 3                # parallel Throng attempts per failure
+max_steps = 30
+time_limit_secs = 1200
+test_timeout_secs = 900
+max_attempts_per_pr = 3
+max_concurrent_jobs = 1
+test_edits = "add-only"     # attempts may add tests, never weaken existing ones
+# default_test_command = "make test"
+
+[model]
+kind = "anthropic"
+model = "claude-sonnet-5-5"
+api_key_env = "ANTHROPIC_API_KEY"
+
+[billing]
+mode = "off"                # off | log | stripe (stripe is a stub: builds, never sends)
+# stripe_key_env = "STRIPE_SECRET_KEY"
+# meter_event_name = "throng_fix_passing_fix"
+# [billing.customers]
+# "12345678" = "cus_..."   # installation id -> Stripe customer
