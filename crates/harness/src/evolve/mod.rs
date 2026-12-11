@@ -193,7 +193,7 @@ pub fn apply_reply(parent: &Files, reply: &str) -> std::result::Result<Files, St
             let mut search = vec![];
             let mut closed = false;
             while i < lines.len() {
-                if lines[i].trim() == "=======" {
+                if is_divider(lines[i]) {
                     closed = true;
                     i += 1;
                     break;
@@ -223,12 +223,7 @@ pub fn apply_reply(parent: &Files, reply: &str) -> std::result::Result<Files, St
                 return Err("empty SEARCH block".into());
             }
             let content = out.get(&file).ok_or_else(|| format!("unknown file {file}"))?;
-            match content.matches(search.as_str()).count() {
-                0 => return Err(format!("SEARCH text not found in {file}")),
-                1 => {}
-                n => return Err(format!("SEARCH text matches {n} places in {file}; it must be unique")),
-            }
-            let replaced = content.replacen(search.as_str(), &rep.join("\n"), 1);
+            let replaced = replace_unique(content, &search, &rep.join("\n")).map_err(|e| format!("{e} in {file}"))?;
             out.insert(file, replaced);
             blocks += 1;
             continue;
@@ -274,10 +269,121 @@ pub fn apply_reply(parent: &Files, reply: &str) -> std::result::Result<Files, St
         i += 1;
     }
     if blocks == 0 {
+        // A single-file candidate answered with one bare fenced program (no
+        // FILE: line): take it as the whole file when it is plausibly the
+        // program, not a snippet.
+        if parent.len() == 1 {
+            let (p, old) = parent.iter().next().unwrap();
+            if let Some(body) = largest_fence(&lines) {
+                let (n_old, n_new) = (old.lines().count(), body.lines().count());
+                if n_old < FULL_FILE_LINES && n_new * 2 >= n_old && n_new > 0 {
+                    let mut text = body;
+                    if old.ends_with('\n') && !text.ends_with('\n') {
+                        text.push('\n');
+                    }
+                    if old.contains("\r\n") {
+                        text = text.replace("\r\n", "\n").replace('\n', "\r\n");
+                    }
+                    out.insert(p.clone(), text);
+                    return Ok(out);
+                }
+            }
+        }
         return Err("no SEARCH/REPLACE block or whole file found in the reply".into());
     }
     Ok(out)
 }
+
+/// `=======` and the usual model variants (a run of 5 or more `=`).
+fn is_divider(line: &str) -> bool {
+    let t = line.trim();
+    t.len() >= 5 && t.chars().all(|c| c == '=')
+}
+
+/// The biggest ```-fenced block in a reply, without its fence lines.
+fn largest_fence(lines: &[&str]) -> Option<String> {
+    let mut best: Option<Vec<&str>> = None;
+    let mut i = 0;
+    while i < lines.len() {
+        if lines[i].trim_start().starts_with("```") {
+            let mut body = vec![];
+            let mut k = i + 1;
+            while k < lines.len() && lines[k].trim() != "```" {
+                body.push(lines[k]);
+                k += 1;
+            }
+            if k < lines.len() && best.as_ref().map_or(true, |b| body.len() > b.len()) {
+                best = Some(body);
+            }
+            i = k + 1;
+            continue;
+        }
+        i += 1;
+    }
+    best.map(|b| b.join("\n"))
+}
+
+fn indent_of(l: &str) -> &str {
+    &l[..l.len() - l.trim_start().len()]
+}
+
+/// Replace the one place `search` occurs in `content`. Matching tries, in
+/// order: exact text; the same lines ignoring line endings and trailing
+/// spaces; the same lines ignoring indentation (the replacement is then
+/// re-indented by the difference). A search that matches nowhere or in more
+/// than one place is an error. The file keeps its line ending style.
+pub fn replace_unique(content: &str, search: &str, replacement: &str) -> std::result::Result<String, String> {
+    let crlf = content.contains("\r\n");
+    let body = content.replace("\r\n", "\n");
+    let search = search.replace("\r\n", "\n");
+    let replacement = replacement.replace("\r\n", "\n");
+    let restore = |s: String| if crlf { s.replace('\n', "\r\n") } else { s };
+    match body.matches(search.as_str()).count() {
+        1 => return Ok(restore(body.replacen(search.as_str(), &replacement, 1))),
+        n if n > 1 => return Err(format!("SEARCH text matches {n} places; it must be unique")),
+        _ => {}
+    }
+    let file: Vec<&str> = body.split('\n').collect();
+    let mut want: Vec<&str> = search.split('\n').collect();
+    while want.first().is_some_and(|l| l.trim().is_empty()) {
+        want.remove(0);
+    }
+    while want.last().is_some_and(|l| l.trim().is_empty()) {
+        want.pop();
+    }
+    if want.is_empty() || want.len() > file.len() {
+        return Err("SEARCH text not found".into());
+    }
+    for loose in [false, true] {
+        let same = |a: &str, b: &str| if loose { a.trim() == b.trim() } else { a.trim_end() == b.trim_end() };
+        let hits: Vec<usize> = (0..=file.len() - want.len()).filter(|&s| want.iter().enumerate().all(|(k, w)| same(file[s + k], w))).collect();
+        match hits.len() {
+            0 => continue,
+            1 => {}
+            n => return Err(format!("SEARCH text matches {n} places; it must be unique")),
+        }
+        let s = hits[0];
+        let mut rep: Vec<String> = replacement.split('\n').map(String::from).collect();
+        if loose {
+            // Shift the replacement by the indentation difference of the first non-blank line.
+            if let Some(k) = want.iter().position(|l| !l.trim().is_empty()) {
+                let (have, had) = (indent_of(file[s + k]), indent_of(want[k]));
+                if have != had {
+                    rep = rep
+                        .into_iter()
+                        .map(|l| if l.trim().is_empty() { l } else if let Some(rest) = l.strip_prefix(had) { format!("{have}{rest}") } else { format!("{have}{}", l.trim_start()) })
+                        .collect();
+                }
+            }
+        }
+        let mut lines: Vec<String> = file[..s].iter().map(|l| l.to_string()).collect();
+        lines.extend(rep);
+        lines.extend(file[s + want.len()..].iter().map(|l| l.to_string()));
+        return Ok(restore(lines.join("\n")));
+    }
+    Err("SEARCH text not found".into())
+}
+
 
 // ---------------------------------------------------------------- prompts
 
