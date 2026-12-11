@@ -18,7 +18,9 @@
 //! Set it with `THRONG_SANDBOX=off|standard|strict`, or `sandbox = "strict"`
 //! at the top of `.throng/config.toml` or the user config
 //! (`~/.config/throng/config.toml`, Windows `%APPDATA%\throng\config.toml`).
-//! The environment wins, then the repo file, then the user file.
+//! The environment, else the user file, sets the baseline (default standard).
+//! A repo's file may only tighten it (off < standard < strict); a looser ask
+//! is ignored with a one-line notice.
 //!
 //! | | Linux | macOS | Windows |
 //! | --- | --- | --- | --- |
@@ -48,7 +50,7 @@ pub(crate) mod windows;
 /// Environment variable that sets the level for every repo.
 pub const ENV_LEVEL: &str = "THRONG_SANDBOX";
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Level {
     Off,
@@ -77,25 +79,51 @@ impl Level {
 
     /// The level for jobs on `repo`: `THRONG_SANDBOX`, else `sandbox` in the
     /// repo's `.throng/config.toml`, else in the user config, else standard.
+    ///
+    /// The baseline is set by the person running throng (env, else user
+    /// config, else standard). A repo's file may only tighten it.
     pub fn resolve(repo: Option<&Path>) -> Level {
-        if let Ok(v) = std::env::var(ENV_LEVEL) {
-            if !v.trim().is_empty() {
+        let env = std::env::var(ENV_LEVEL).ok();
+        let (level, notice) = Level::resolve_with(repo, &crate::remote_cache::user_config_path(), env.as_deref());
+        if let Some(n) = notice {
+            eprintln!("throng: {n}");
+            warn_once("repo-loosens-sandbox", || n);
+        }
+        level
+    }
+
+    /// `resolve` with explicit inputs; returns the level and, when the repo
+    /// asked for a looser level than the baseline, the one-line notice.
+    pub fn resolve_with(repo: Option<&Path>, user_file: &Path, env: Option<&str>) -> (Level, Option<String>) {
+        let mut base = None;
+        if let Some(v) = env.filter(|v| !v.trim().is_empty()) {
+            match Level::parse(v) {
+                Some(l) => base = Some(l),
+                None => warn_once("bad-env-level", || format!("{ENV_LEVEL}={v:?} is not off, standard or strict; using standard")),
+            }
+        }
+        if base.is_none() {
+            if let Some(v) = read_level(user_file) {
                 match Level::parse(&v) {
-                    Some(l) => return l,
-                    None => warn_once("bad-env-level", || format!("{ENV_LEVEL}={v:?} is not off, standard or strict; using standard")),
+                    Some(l) => base = Some(l),
+                    None => warn_once("bad-file-level", || format!("sandbox = {v:?} in {} is not off, standard or strict; ignored", user_file.display())),
                 }
             }
         }
-        let files = repo.map(|r| r.join(".throng").join("config.toml")).into_iter().chain(std::iter::once(crate::remote_cache::user_config_path()));
-        for f in files {
+        let base = base.unwrap_or_default();
+        let repo_file = repo.map(|r| r.join(".throng").join("config.toml"));
+        // The user's own file is the same file: it is the baseline, not a repo ask.
+        if let Some(f) = repo_file.filter(|f| f != user_file) {
             if let Some(v) = read_level(&f) {
                 match Level::parse(&v) {
-                    Some(l) => return l,
+                    Some(l) if l > base => return (l, None),
+                    Some(l) if l < base => return (base, Some(format!("this repo asked for sandbox {}; keeping {}", l.as_str(), base.as_str()))),
+                    Some(_) => {}
                     None => warn_once("bad-file-level", || format!("sandbox = {v:?} in {} is not off, standard or strict; ignored", f.display())),
                 }
             }
         }
-        Level::Standard
+        (base, None)
     }
 }
 

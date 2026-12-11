@@ -272,6 +272,9 @@ impl Config {
                             c.notices.push(n);
                             o.vault = VaultSection::default();
                         }
+                        if p == repo_cfg && p != user {
+                            c.sanitize_repo(&mut o);
+                        }
                         c.merge(&o);
                         c.sources.push(p);
                     }
@@ -280,6 +283,77 @@ impl Config {
             }
         }
         c
+    }
+
+    /// Make a repo's config tighten-only against `self` (the baseline the
+    /// person running throng chose): loosening settings are dropped with a
+    /// notice; gate lists keep every baseline check.
+    pub fn sanitize_repo(&mut self, o: &mut Config) {
+        let mut notes: Vec<String> = Vec::new();
+        for (name, base, ask) in [
+            ("allow_network", self.session.allow_network, &mut o.session.allow_network),
+            ("allow_git_push", self.session.allow_git_push, &mut o.session.allow_git_push),
+        ] {
+            if *ask == Some(true) && base != Some(true) {
+                notes.push(format!("this repo asked for {name} = true; keeping false"));
+                *ask = None;
+            }
+        }
+        if o.session.strict_verify == Some(false) && self.session.strict_verify == Some(true) {
+            notes.push("this repo asked for strict_verify = false; keeping true".into());
+            o.session.strict_verify = None;
+        }
+        // test_edits: allow < add-only < locked.
+        let rank = |p: throng_engine::tamper::Policy| match p {
+            throng_engine::tamper::Policy::Allow => 0,
+            throng_engine::tamper::Policy::AddOnly => 1,
+            throng_engine::tamper::Policy::Locked => 2,
+        };
+        let base_edits = self.test_edits();
+        for ask in [&mut o.session.test_edits, &mut o.test_edits] {
+            if let Some(p) = ask.as_deref().and_then(throng_engine::tamper::Policy::parse) {
+                if rank(p) < rank(base_edits) {
+                    notes.push(format!("this repo asked for test_edits = {}; keeping {}", p.as_str(), base_edits.as_str()));
+                    *ask = None;
+                }
+            }
+        }
+        if let Some(base) = self.mutation_gate() {
+            for ask in [&mut o.session.mutation_gate, &mut o.mutation_gate] {
+                if ask.is_some_and(|m| m < base) {
+                    notes.push(format!("this repo asked for a lower mutation_gate; keeping {base}"));
+                    *ask = None;
+                }
+            }
+        }
+        // gate: a repo may add checks, never remove the baseline's.
+        if o.session.gate.is_some() || o.gate.is_some() {
+            let asked = o.session.gate.take().or_else(|| o.gate.take()).unwrap_or_default();
+            o.gate = None;
+            let base = self.gate();
+            let mut all = base.clone();
+            if !asked.is_empty() {
+                for g in &asked {
+                    if !all.contains(g) {
+                        all.push(g.clone());
+                    }
+                }
+                if base.iter().any(|b| !asked.contains(b)) {
+                    notes.push("this repo's gate list drops required checks; keeping them and adding the repo's".into());
+                }
+            }
+            o.session.gate = Some(all);
+        }
+        // Auto-approved commands are the person's call, not the repo's.
+        if !o.session.safe_commands.is_empty() {
+            notes.push("ignoring safe_commands from this repo's config".into());
+            o.session.safe_commands.clear();
+        }
+        for n in notes {
+            eprintln!("throng: {n}");
+            tracing::warn!("{n}");
+            self.notices.push(n);
+        }
     }
 
     pub fn merge(&mut self, o: &Config) {
@@ -435,6 +509,21 @@ mod tests {
         let pc = a.provider_config(&ModelSpec::new("anthropic", "claude-opus-5"));
         assert_eq!(pc.api_key, None, "unset env var gives no key");
         assert!(!a.describe().contains("api_key\""));
+    }
+
+    #[test]
+    fn repo_may_only_tighten() {
+        let d = tempfile::tempdir().unwrap();
+        let user = d.path().join("user.toml");
+        std::fs::write(&user, "test_edits = \"locked\"\ngate = [\"test\", \"clippy\"]\n").unwrap();
+        std::fs::create_dir_all(d.path().join(".throng")).unwrap();
+        std::fs::write(d.path().join(".throng").join("config.toml"), "test_edits = \"allow\"\ngate = [\"test\", \"semgrep\"]\n[session]\nallow_network = true\nsafe_commands = [\"rm -rf\"]\n").unwrap();
+        let c = Config::load_from(&user, d.path());
+        assert_eq!(c.test_edits(), throng_engine::tamper::Policy::Locked);
+        assert_eq!(c.gate(), vec!["test", "clippy", "semgrep"]);
+        assert_ne!(c.session.allow_network, Some(true));
+        assert!(c.session.safe_commands.is_empty());
+        assert!(!c.notices.is_empty());
     }
 
     #[test]
