@@ -112,3 +112,23 @@ venv\Scripts\python bench\swebench\export.py --run v2                  # SWE-ben
 ## Engine benchmark (earlier, same repo)
 
 `docs/bench/engine-5.json` vs `docs/bench/naive-5.json`: 5 agents checking one Rust workspace (1,770 tests) for 4 rounds. Shared engine: 171 s wall, 1,730 s CPU. Five separate worktrees: 1,037 s wall, 7,659 s CPU. 6.0x less wall time, 4.4x less CPU.
+
+## Evolve
+
+`bench/evolve/` holds reproducible `throng evolve` benchmarks on public AlphaEvolve problems. The first is `circle_packing/`: pack n = 26 or n = 32 circles in the unit square to maximize the sum of radii. Each problem directory has a statement (`problem.md`), a stdlib-only seed (`program.py`), a pure-Python evaluator (`evaluator.py`) and `BASELINES.md` with the published numbers.
+
+Reproduce (one run per call; needs Python 3 and a configured model):
+
+```
+bench/evolve/run.sh circle_packing 26 anthropic/claude-sonnet-4-5,ollama/qwen3.5:9b 200 1
+bench\evolve\run.ps1 circle_packing 32 anthropic/claude-sonnet-4-5 200 1
+```
+
+Arguments: problem, n, models, sample cap, seed (passed to `--rng-seed`). Each run writes `bench/evolve/results/<problem>-<n>-<date>.json` with best score, validity, samples to best, total samples, cost, per-model table, wall-clock, throng version, git sha and the path of the best program (copied next to it).
+
+How the comparison is scored:
+
+- Same validity rule for everyone: n circles, all inside the square and no overlap, tolerance 1e-9. The evaluator's difference to the published OpenEvolve and ShinkaEvolve evaluators, if any, is noted in `bench/evolve/circle_packing/BASELINES.md`; read it before comparing.
+- Report samples and cost next to the score. A score without its sample count and dollar cost is not comparable.
+- Report every run. Never publish only the best of several runs: put all result files (different seeds included) in the table, with the mean and the spread.
+- Published baselines are marked unverified in `BASELINES.md` until checked against their source.

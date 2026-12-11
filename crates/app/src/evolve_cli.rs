@@ -79,6 +79,9 @@ pub struct RunOpts {
     /// Dollars charged per call of a local model, so it is not free.
     #[arg(long)]
     pub local_epsilon: Option<f64>,
+    /// Seed of the search's random number generator (for reproducible runs).
+    #[arg(long)]
+    pub rng_seed: Option<u64>,
     /// Continue this run.
     #[arg(long)]
     pub resume: Option<String>,
@@ -157,6 +160,7 @@ async fn start(o: RunOpts, data_dir: Option<PathBuf>) -> Result<i32> {
         cfg.max_samples = o.max_samples;
         cfg.max_usd = o.max_usd;
         cfg.generations = o.generations;
+        cfg.rng_seed = o.rng_seed;
         evolve::run_new(&o.repo, cfg, o.name.as_deref(), engine, sched, knowledge).await?
     };
     if o.json {
