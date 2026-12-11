@@ -88,8 +88,193 @@ pub fn rank(rows: &[Row]) -> Vec<usize> {
     idx
 }
 
+/// What a failed test-first attempt hands to the fallback flow.
+struct Wave1 {
+    /// Text for later agents' tasks: its diff, its test and the failing output.
+    context: String,
+    /// Test files that proved a reproduction on the base state.
+    kept: Vec<(String, Vec<u8>)>,
+}
+
+type Outcome = (WorkspaceState, Option<String>, usize, String);
+
+fn clip(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        s.to_string()
+    } else {
+        format!("{}...", s.chars().take(n).collect::<String>())
+    }
+}
+
 impl Swarm {
-    pub(crate) async fn solve(self: &Arc<Self>, project: &Arc<throng_engine::Project>, base: &WorkspaceState, tree: &str) -> Result<(WorkspaceState, Option<String>, usize, String)> {
+    /// Solve: one test-first agent that the engine proves alone; the
+    /// reproduction + patch flow runs only when that fails.
+    pub(crate) async fn solve(self: &Arc<Self>, project: &Arc<throng_engine::Project>, base: &WorkspaceState, tree: &str) -> Result<Outcome> {
+        let profile = project.default_profile().to_string();
+        let base_grade = {
+            let r = self.engine.check(project, base, &profile, "solve-base", Priority::Speculative, false).await?;
+            (grade_of(&r, &|_| false), r)
+        };
+        let mut report = crate::swarm::SolveReport::default();
+        let mut w1: Option<Wave1> = None;
+        if self.spec.solve_test_first.unwrap_or(true) && !self.cancel.is_cancelled() {
+            let (tok0, cost0) = (self.budget.tokens(), self.budget.cost_usd());
+            let task = format!(
+                "{}\n\nIn this one attempt: add or extend a test under tests/ that fails on the current code because of an assertion about the bug (not a compile error), and fix the code so it passes. Existing tests must keep passing.",
+                self.spec.goal
+            );
+            let idx = self.snapshot.lock().agents.len();
+            let mut spec = self.spec_for(idx, Role::Worker, task, base.clone(), vec![], tree.to_string());
+            spec.id = "testfirst-0".into();
+            spec.strategy = crate::strategy::by_name("test-first");
+            let r = self.run_one(spec, project.clone(), self.cancel.clone()).await;
+            let (proved, ctx) = self.prove_test_first(project, base, &profile, &base_grade, &r).await;
+            let (tokens, cost_usd) = (self.budget.tokens().saturating_sub(tok0), (self.budget.cost_usd() - cost0).max(0.0));
+            report.agents_started = 1;
+            report.waves_used = 1;
+            report.phases.push(crate::swarm::PhaseReport { phase: "test-first".into(), agents: 1, tokens, cost_usd });
+            self.log(format!("solve: test-first wave {} ({tokens} tokens, ${cost_usd:.4})", if proved.is_some() { "proved the fix" } else { "did not prove the fix" }));
+            if let Some(summary) = proved {
+                report.wave1_proved = true;
+                *self.solve_report.lock() = Some(report);
+                let s = format!("solve: the test-first agent alone proved the fix (1 agent, 1 wave)\n{summary}\n{}", self.solve_text());
+                return Ok((r.final_state.clone(), Some(r.id.clone()), 1, s));
+            }
+            w1 = Some(ctx);
+        }
+        *self.solve_report.lock() = Some(report);
+        let out = self.solve_flow(project, base, tree, &base_grade, w1).await;
+        // Fold the patch waves into the report.
+        let waves = self.waves.lock().clone();
+        if let Some(rep) = self.solve_report.lock().as_mut() {
+            for w in &waves {
+                rep.agents_started += w.workers;
+                rep.waves_used += 1;
+                rep.phases.push(crate::swarm::PhaseReport { phase: format!("patch-wave-{}", w.wave), agents: w.workers, tokens: w.tokens, cost_usd: w.cost_usd });
+            }
+        }
+        let (st, win, n, summary) = out?;
+        Ok((st, win, n, format!("{summary}{}", self.solve_text())))
+    }
+
+    fn solve_text(&self) -> String {
+        let g = self.solve_report.lock();
+        let Some(r) = g.as_ref() else { return String::new() };
+        let mut t = format!("solve report: {} wave(s), {} agent(s) started, wave 1 alone proved it: {}\n", r.waves_used, r.agents_started, if r.wave1_proved { "yes" } else { "no" });
+        for p in &r.phases {
+            t.push_str(&format!("  {}: {} agent(s), {} tokens, ${:.4}\n", p.phase, p.agents, p.tokens, p.cost_usd));
+        }
+        t
+    }
+
+    /// The model for reproduction-only agents: the planner (explorer) role's
+    /// when set, else the cheapest ladder rung, else the worker's.
+    fn repro_pc(&self) -> Option<ProviderConfig> {
+        self.spec.planner.clone().or_else(|| self.spec.ladder.first().cloned())
+    }
+
+    /// Prove a test-first attempt. Ok(summary) when proven; otherwise the
+    /// context for the fallback flow.
+    async fn prove_test_first(&self, project: &Arc<throng_engine::Project>, base: &WorkspaceState, profile: &str, base_grade: &(Grade, CheckResult), r: &AgentResult) -> (Option<String>, Wave1) {
+        let fin = &r.final_state;
+        let changed = changed_between(base, fin);
+        let tests: Vec<(String, String, Vec<u8>)> = changed
+            .iter()
+            .filter_map(|p| {
+                let name = p.strip_prefix("tests/")?.strip_suffix(".rs")?;
+                if name.contains('/') {
+                    return None;
+                }
+                Some((p.clone(), name.to_string(), fin.read(p).ok()?))
+            })
+            .collect();
+        let mut diff: Vec<String> = diff_lines(base, fin).into_iter().collect();
+        let n_diff = diff.len();
+        diff.truncate(40);
+        let mut ctx = format!("Earlier test-first attempt {} changed {} ({n_diff} added/removed lines):\n{}", r.id, if changed.is_empty() { "nothing".to_string() } else { changed.join(", ") }, diff.join("\n"));
+        let mut kept: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut reason = String::new();
+        let non_test = changed.iter().any(|p| !tests.iter().any(|t| &t.0 == p));
+        let mut proven_units: Vec<String> = Vec::new();
+        if changed.is_empty() {
+            reason = "it changed nothing".into();
+        } else if tests.is_empty() {
+            reason = "it added or changed no test file under tests/".into();
+        } else if !non_test {
+            reason = "it changed only tests, no code was fixed".into();
+        } else {
+            // The new/changed tests on the BASE code: must fail on an assertion.
+            let mut st = base.clone();
+            for (p, _, c) in &tests {
+                st = st.with_file(p, c.clone());
+            }
+            match self.engine.check(project, &st, profile, "solve-proof", Priority::Speculative, false).await {
+                Err(e) => reason = format!("the tests could not be run on the base: {e:#}"),
+                Ok(chk) => {
+                    for (p, name, c) in &tests {
+                        let Some(u) = chk.units.iter().find(|u| unit_matches(&u.unit, name)) else {
+                            reason.push_str(&format!("{p}: no test target found. "));
+                            continue;
+                        };
+                        let asserts = u.counts.as_ref().map(|c| c.failed > 0).unwrap_or(false) && !u.failing.is_empty();
+                        if asserts {
+                            proven_units.push(name.clone());
+                            if !base.exists(p) {
+                                kept.push((p.clone(), c.clone()));
+                            }
+                        } else if u.ok {
+                            reason.push_str(&format!("{p}: passes on the untouched code, so it does not reproduce the bug. "));
+                        } else {
+                            reason.push_str(&format!("{p}: fails to build or run on the base ({}), not an assertion failure. ", clip(&crate::swarm::failure_gist(&u.output), 300)));
+                        }
+                    }
+                    if proven_units.is_empty() {
+                        if reason.is_empty() {
+                            reason = "no test reproduces the bug".into();
+                        }
+                    } else {
+                        // The candidate: new tests and the whole suite must pass.
+                        match self.engine.check(project, fin, profile, "solve-proof", Priority::Speculative, false).await {
+                            Err(e) => reason = format!("the candidate could not be checked: {e:#}"),
+                            Ok(c) => {
+                                let g = grade_of(&c, &|_| false);
+                                let new_fail: Vec<&String> = g.failing.iter().filter(|t| !base_grade.0.failing.contains(*t)).collect();
+                                let base_ok: HashSet<&str> = base_grade.1.units.iter().filter(|u| u.ok).map(|u| u.unit.as_str()).collect();
+                                let broke: Vec<&str> = c.units.iter().filter(|u| base_ok.contains(u.unit.as_str()) && !u.ok).map(|u| u.unit.as_str()).collect();
+                                let repro_bad: Vec<&str> = c.units.iter().filter(|u| proven_units.iter().any(|n| unit_matches(&u.unit, n)) && !u.ok).map(|u| u.unit.as_str()).collect();
+                                if !g.ran {
+                                    reason = "the suite did not run on the candidate".into();
+                                } else if !new_fail.is_empty() || !broke.is_empty() || !repro_bad.is_empty() {
+                                    let gist = c.units.iter().find(|u| !u.ok).map(|u| format!("{}: {}", u.unit, clip(&crate::swarm::failure_gist(&u.output), 400))).unwrap_or_default();
+                                    reason = format!(
+                                        "on the candidate these fail: {} {}; {gist}",
+                                        new_fail.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "),
+                                        broke.iter().chain(repro_bad.iter()).copied().collect::<Vec<_>>().join(", ")
+                                    );
+                                } else {
+                                    let policy = self.spec.test_policy();
+                                    let findings = throng_engine::tamper::check(base, fin, &base_grade.0.failing, policy);
+                                    if policy.blocks() && !findings.is_empty() {
+                                        reason = format!("test tampering: {}", throng_engine::tamper::summary(&findings));
+                                    } else {
+                                        let names = tests.iter().map(|t| t.0.as_str()).collect::<Vec<_>>().join(", ");
+                                        return (Some(format!("proof: {names} fails on the base and passes on the candidate; the existing suite passes with no newly failing tests")), Wave1 { context: ctx, kept });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (p, _, c) in tests.iter().take(2) {
+            ctx.push_str(&format!("\nIts test {p}:\n{}", clip(&String::from_utf8_lossy(c), 1500)));
+        }
+        ctx.push_str(&format!("\nWhy the engine rejected it: {}", clip(reason.trim(), 800)));
+        (None, Wave1 { context: ctx, kept })
+    }
+
+    async fn solve_flow(self: &Arc<Self>, project: &Arc<throng_engine::Project>, base: &WorkspaceState, tree: &str, base_grade: &(Grade, CheckResult), w1: Option<Wave1>) -> Result<Outcome> {
         let profile = project.default_profile().to_string();
         let k_r = self.spec.solve_repro.unwrap_or(2);
         let k_p = self.spec.solve_patch.unwrap_or(4).max(1);
@@ -97,17 +282,30 @@ impl Swarm {
         // Phase 1: reproduce.
         let mut repro_files: Vec<(String, Vec<u8>)> = Vec::new();
         let mut notes: Vec<String> = Vec::new();
+        let w1_ctx = w1.as_ref().map(|w| w.context.clone()).unwrap_or_default();
+        if let Some(w) = &w1 {
+            for (p, c) in &w.kept {
+                notes.push(format!("{p}: kept from the test-first attempt (fails on base)"));
+                repro_files.push((p.clone(), c.clone()));
+            }
+        }
         if k_r > 0 {
+            let (rtok0, rcost0) = (self.budget.tokens(), self.budget.cost_usd());
+            let roff = self.snapshot.lock().agents.len();
             self.log(format!("solve: {k_r} agent(s) writing reproduction tests"));
             let mut set = tokio::task::JoinSet::new();
             for i in 0..k_r {
                 let task = format!(
-                    "Write a reproduction test for this issue: add ONE new Rust integration test file tests/repro_{i}.rs whose #[test] functions FAIL on the current code because an assertion about the buggy behaviour fails (not because of a compile or import error). Use only the crate's public API. Do not change any other file and do not fix the bug.\n\nIssue: {}",
-                    self.spec.goal
+                    "Write a reproduction test for this issue: add ONE new Rust integration test file tests/repro_{i}.rs whose #[test] functions FAIL on the current code because an assertion about the buggy behaviour fails (not because of a compile or import error). Use only the crate's public API. Do not change any other file and do not fix the bug.\n\nIssue: {}{}",
+                    self.spec.goal,
+                    if w1_ctx.is_empty() { String::new() } else { format!("\n\n{w1_ctx}") }
                 );
-                let mut spec = self.spec_for(i, Role::Worker, task, base.clone(), vec![], tree.to_string());
+                let mut spec = self.spec_for(roff + i, Role::Worker, task, base.clone(), vec![], tree.to_string());
                 spec.id = format!("repro-{i}");
                 spec.verify = false;
+                if let Some(pc) = self.repro_pc() {
+                    self.forced_pc.lock().insert(spec.id.clone(), pc);
+                }
                 let (me, p, c) = (self.clone(), project.clone(), self.cancel.clone());
                 set.spawn(async move { me.run_one(spec, p, c).await });
             }
@@ -118,6 +316,11 @@ impl Swarm {
                 }
             }
             results.sort_by(|a, b| a.id.cmp(&b.id));
+            if let Some(rep) = self.solve_report.lock().as_mut() {
+                rep.agents_started += k_r;
+                rep.waves_used += 1;
+                rep.phases.push(crate::swarm::PhaseReport { phase: "reproduce".into(), agents: k_r, tokens: self.budget.tokens().saturating_sub(rtok0), cost_usd: (self.budget.cost_usd() - rcost0).max(0.0) });
+            }
             for r in &results {
                 for p in changed_between(base, &r.final_state) {
                     let Some(name) = p.strip_prefix("tests/").and_then(|x| x.strip_suffix(".rs")) else { continue };
@@ -173,15 +376,11 @@ impl Swarm {
             ));
         }
         let off = self.snapshot.lock().agents.len();
-        let base_grade = {
-            let r = self.engine.check(project, base, &profile, "solve-base", Priority::Speculative, false).await?;
-            (grade_of(&r, &|_| false), r)
-        };
         let esc = self.spec.escalation;
         let sizes = crate::swarm::wave_sizes(k_p, esc);
         let mut cands: Vec<AgentResult> = Vec::new();
         let mut next = 0usize;
-        let mut note = String::new();
+        let mut note = if w1_ctx.is_empty() { String::new() } else { format!("\n\nAn earlier attempt failed this way; do not repeat it.\n{w1_ctx}") };
         let mut sel: Option<(Vec<(String, WorkspaceState, BTreeSet<String>)>, Vec<Row>, Vec<String>, Vec<String>)> = None;
         for (w, size) in sizes.iter().enumerate() {
             if w > 0 && (self.cancel.is_cancelled() || self.budget.stopped().is_some()) {

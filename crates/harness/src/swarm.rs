@@ -115,6 +115,25 @@ pub struct WaveReport {
     pub verified: bool,
 }
 
+/// Cost of one phase of a solve run.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct PhaseReport {
+    pub phase: String,
+    pub agents: usize,
+    pub tokens: u64,
+    pub cost_usd: f64,
+}
+
+/// Solve run report: waves, agents, per-phase cost, and whether the test-first
+/// wave alone proved the fix.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct SolveReport {
+    pub waves_used: usize,
+    pub agents_started: usize,
+    pub wave1_proved: bool,
+    pub phases: Vec<PhaseReport>,
+}
+
 /// Wave sizes for `total` workers: 1, then 2, then the rest (adaptive), or one wave.
 pub fn wave_sizes(total: usize, esc: Escalation) -> Vec<usize> {
     let total = total.max(1);
@@ -208,6 +227,10 @@ pub struct SwarmSpec {
     pub solve_repro: Option<usize>,
     #[serde(default)]
     pub solve_patch: Option<usize>,
+    /// Solve: wave 1 is one test-first agent that the engine proves alone
+    /// (default on); the reproduction + patch flow runs only if it fails.
+    #[serde(default)]
+    pub solve_test_first: Option<bool>,
     /// Fan-out and solve: start one worker and add waves only on failure
     /// (adaptive, default), or start every worker at once.
     #[serde(default)]
@@ -268,6 +291,7 @@ impl SwarmSpec {
             batch: false,
             solve_repro: None,
             solve_patch: None,
+            solve_test_first: None,
             escalation: Escalation::Adaptive,
             test_edits: None,
             gate: None,
@@ -388,6 +412,9 @@ pub struct SwarmResult {
     /// The brief came from the cache instead of an explorer run.
     #[serde(default)]
     pub brief_cached: bool,
+    /// Solve: waves used, agents started, cost per phase, wave-1 proof.
+    #[serde(default)]
+    pub solve: Option<SolveReport>,
 }
 
 pub struct Swarm {
@@ -417,6 +444,7 @@ pub struct Swarm {
     /// Escalation: the model a given agent id must run on, and the waves so far.
     forced_pc: Mutex<HashMap<String, ProviderConfig>>,
     pub(crate) waves: Mutex<Vec<WaveReport>>,
+    pub(crate) solve_report: Mutex<Option<SolveReport>>,
     repo_maps: Mutex<HashMap<String, Arc<str>>>,
     cycle: std::sync::atomic::AtomicUsize,
     lane: String,
@@ -586,6 +614,7 @@ impl Swarm {
             used: Mutex::new(HashMap::new()),
             forced_pc: Mutex::new(HashMap::new()),
             waves: Mutex::new(Vec::new()),
+            solve_report: Mutex::new(None),
             repo_maps: Mutex::new(HashMap::new()),
             cycle: std::sync::atomic::AtomicUsize::new(0),
             lane,
@@ -816,6 +845,7 @@ impl Swarm {
                 explorer_tokens: explorer.0,
                 explorer_cost_usd: explorer.1,
                 brief_cached: explorer.2,
+                solve: self.solve_report.lock().clone(),
             },
         };
         self.emit(SwarmEvent::Metrics {
@@ -1060,6 +1090,7 @@ impl Swarm {
             explorer_tokens: explorer.0,
             explorer_cost_usd: explorer.1,
             brief_cached: explorer.2,
+            solve: self.solve_report.lock().clone(),
         })
     }
 
