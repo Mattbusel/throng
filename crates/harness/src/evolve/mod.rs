@@ -547,16 +547,9 @@ impl Ctx {
             None => String::new(),
         };
         // Shared prefix first (system + problem), per-child text last.
-        let req = ChatRequest {
-            model: lane.cfg.model.clone(),
-            messages: vec![Message::system(SYSTEM_PROMPT), Message::user(self.problem_msg.clone()).cached(), Message::user(child_prompt(&p.parent, p.top.as_deref(), p.diverse.as_deref(), &lessons))],
-            tools: vec![],
-            native_tools: false,
-            temperature: Some(0.8),
-            seed: None,
-            max_tokens: self.cfg.max_tokens,
-            num_ctx: None,
-        };
+        let messages = vec![Message::system(SYSTEM_PROMPT), Message::user(self.problem_msg.clone()).cached(), Message::user(child_prompt(&p.parent, p.top.as_deref(), p.diverse.as_deref(), &lessons))];
+        let num_ctx = Some(context_for(&messages, self.cfg.max_tokens));
+        let req = ChatRequest { model: lane.cfg.model.clone(), messages, tools: vec![], native_tools: false, temperature: Some(0.8), seed: None, max_tokens: self.cfg.max_tokens, num_ctx };
         let agent = format!("evolve-{}", p.id);
         let resp = match self.sched.chat(&lane.lane, &req, &agent, &self.budget, &|_s: &str| {}).await {
             Ok(r) => r,
@@ -570,6 +563,11 @@ impl Ctx {
         let files = match apply_reply(&p.parent.files, &resp.text) {
             Ok(f) => f,
             Err(e) => {
+                // Keep the reply so format failures can be studied and fixed.
+                let dir = self.run_dir.join("rejects");
+                let _ = std::fs::create_dir_all(&dir);
+                let text: String = resp.text.chars().take(200_000).collect();
+                let _ = std::fs::write(dir.join(format!("{}.txt", p.id)), format!("model: {}\nerror: {e}\n\n{text}", lane.label));
                 d.status = status::MALFORMED;
                 d.note = e;
                 return d;
@@ -645,6 +643,16 @@ impl Ctx {
         };
         let _ = ledger::append(&self.run_dir, &line);
     }
+}
+
+/// Context window to ask local models for: the prompt (about 3 characters a
+/// token) plus the reply budget and headroom, in 2k steps, between 8k and 64k.
+/// Ollama's default window is far smaller than evolve's prompts, and a prompt
+/// that does not fit is rejected outright. Hosted providers ignore it.
+pub fn context_for(messages: &[Message], max_tokens: u32) -> u32 {
+    let chars: usize = messages.iter().map(|m| m.content.len()).sum();
+    let want = (chars / 3) as u32 + max_tokens + 1024;
+    want.div_ceil(2048).saturating_mul(2048).clamp(8192, 65536)
 }
 
 fn write_best(run_dir: &Path, c: &Candidate) {

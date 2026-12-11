@@ -55,3 +55,14 @@ fn ambiguous_and_missing_still_fail() {
     assert!(replace_unique("  x = 1\n    x = 1\n", "x = 1", "y").unwrap_err().contains("unique"));
     assert!(replace_unique("x = 1\n", "z = 9", "y").unwrap_err().contains("not found"));
 }
+
+#[test]
+fn local_context_window_fits_the_prompt() {
+    use throng_harness::evolve::context_for;
+    use throng_harness::llm::Message;
+    assert_eq!(context_for(&[Message::user("hi")], 1024), 8192);
+    let big = "x".repeat(60_000); // ~20k tokens
+    let n = context_for(&[Message::system("s"), Message::user(big)], 4096);
+    assert!(n >= 20_000 + 4096 && n % 2048 == 0 && n <= 65536, "{n}");
+    assert_eq!(context_for(&[Message::user("y".repeat(1_000_000))], 4096), 65536);
+}
