@@ -174,6 +174,10 @@ struct StartArgs {
     /// Gate profiles, comma separated (default from config: test,secrets).
     #[serde(default)]
     gate: Option<String>,
+    #[serde(default)]
+    explorer_model: Option<String>,
+    #[serde(default)]
+    no_brief: bool,
 }
 
 fn d_pattern() -> String {
@@ -529,6 +533,12 @@ impl Core {
             }
         }
         spec.batch = a.batch;
+        spec.shared_brief = !a.no_brief;
+        if let Some(m) = a.explorer_model.clone().filter(|m| !m.is_empty()) {
+            let mut pc = spec.provider.clone();
+            pc.model = m;
+            spec.explorer = Some(pc);
+        }
         {
             let cfg = throng_harness::session::config::Config::load(&PathBuf::from(&a.repo));
             let policy = match a.test_edits.clone().filter(|e| !e.is_empty()) {

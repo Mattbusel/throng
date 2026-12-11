@@ -22,6 +22,8 @@ pub enum Role {
     Planner,
     Reflector,
     Reviewer,
+    /// Reads the goal and the repo once and writes the shared localization brief.
+    Explorer,
 }
 
 impl Role {
@@ -31,6 +33,7 @@ impl Role {
             Role::Planner => "planner",
             Role::Reviewer => "reviewer",
             Role::Reflector => "reflector",
+            Role::Explorer => "explorer",
         }
     }
 }
@@ -66,6 +69,8 @@ pub struct AgentSpec {
     pub repo_map: Option<Arc<str>>,
     /// The approach this worker is told to take (per-agent part of the prompt).
     pub strategy: Option<crate::strategy::Strategy>,
+    /// The shared localization brief (rendered); sent right after the shared prefix.
+    pub brief: Option<Arc<str>>,
 }
 
 /// A test-suite score: how many tests pass and which fail.
@@ -173,6 +178,7 @@ fn system_prompt(spec: &AgentSpec, rt: &Runtime) -> String {
         Role::Worker => "You are a focused software engineer agent. Complete your task with small, correct edits.",
         Role::Planner => "You are the planner. Read enough of the repository to split the goal into independent work items that different agents can do in parallel without editing the same files. Do not edit files. Call finish with `summary` set to a JSON array of work items, each a short self-contained instruction naming the file(s) it touches.",
         Role::Reflector => "You are the reflector. You read what the agents of the last round tried, what the verification engine said, and the code, and you write down durable lessons that will make the next round's agents succeed more often: where things live, conventions the code follows, traps that made agents fail and how to avoid them. Do not edit files. Each lesson must be a specific, checkable fact about this repository, not general advice. Call finish with `summary` set to a JSON array of lesson strings.",
+        Role::Explorer => "You are the explorer. Localize the goal for the workers that follow: read the repository map in your task, search and read only what you need, and do not edit files. Finish by calling finish with `summary` set to ONLY a JSON object {\"files\":[{\"path\",\"why\"}],\"symbols\":[{\"path\",\"name\",\"line\"}],\"root_cause\":\"...\",\"plan\":\"...\",\"tests_to_run\":[...]} (at most ~800 tokens; real paths and line numbers only).",
         Role::Reviewer => "You are the reviewer. The workers' changes are already applied to your workspace. Run `check`, read the diffs of changed files, fix any problems with small edits, and make sure the check passes before you finish.",
     };
     // Workers of one swarm share this prompt byte for byte (their id, task and
@@ -230,7 +236,12 @@ pub fn initial_messages(spec: &AgentSpec, rt: &Runtime) -> Vec<Message> {
     if !spec.notes.trim().is_empty() {
         own.push_str(&format!("\n\n{}", spec.notes.trim()));
     }
-    vec![Message::system(system_prompt(spec, rt)), Message::user(format!("Goal of the swarm: {}", spec.goal)).cached(), Message::user(own)]
+    let mut v = vec![Message::system(system_prompt(spec, rt)), Message::user(format!("Goal of the swarm: {}", spec.goal)).cached()];
+    if let Some(b) = &spec.brief {
+        v.push(Message::user(b.to_string()));
+    }
+    v.push(Message::user(own));
+    v
 }
 
 /// A short repository map for a system prompt, focused on the task: the
@@ -621,7 +632,7 @@ pub async fn run_agent(spec: AgentSpec, rt: Runtime) -> AgentResult {
         set_state(AgentState::Thinking, &format!("step {steps}"));
         // Planners and reflectors answer in finish.summary; make sure they do
         // before their steps run out instead of exploring to the end.
-        if steps == spec.max_steps && steps > 1 && matches!(spec.role, Role::Planner | Role::Reflector) && !finished {
+        if steps == spec.max_steps && steps > 1 && matches!(spec.role, Role::Planner | Role::Reflector | Role::Explorer) && !finished {
             msgs.push(Message::user("This is your last step. Stop exploring and call finish now, with summary set to the JSON array you have so far."));
         }
         // Keep the transcript inside the model's window: past ~80% of the
@@ -790,7 +801,7 @@ pub async fn run_agent(spec: AgentSpec, rt: Runtime) -> AgentResult {
     }
     // Verification: every claim is backed by a real, cached engine run.
     let mut check = None;
-    let state = if spec.verify && error.as_deref() != Some("stopped") && spec.role != Role::Planner && spec.role != Role::Reflector {
+    let state = if spec.verify && error.as_deref() != Some("stopped") && !matches!(spec.role, Role::Planner | Role::Reflector | Role::Explorer) {
         set_state(AgentState::Checking, "final verification");
         match rt.engine.check_accept(&rt.project, &final_state, rt.project.default_profile(), &id, Priority::Blocking).await {
             Ok(r) => {

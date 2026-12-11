@@ -109,6 +109,13 @@ pub struct RunArgs {
     /// (default test,secrets; also clippy, semgrep, gitleaks, cargo-deny, npm-audit).
     #[arg(long)]
     pub gate: Option<String>,
+    /// Model for the explorer that writes the shared localization brief
+    /// (default: the cheapest ladder model, haiku for claude-code).
+    #[arg(long)]
+    pub explorer_model: Option<String>,
+    /// Do not run the explorer; workers explore on their own.
+    #[arg(long)]
+    pub no_brief: bool,
 }
 
 fn stamp(t0: Instant) -> String {
@@ -129,7 +136,7 @@ pub async fn run(a: RunArgs, data_dir: Option<PathBuf>) -> anyhow::Result<i32> {
         "worker_model": a.worker_model, "worker_provider": a.worker_provider,
         "reviewer_model": a.reviewer_model, "reviewer_provider": a.reviewer_provider,
         "reflector_model": a.reflector_model, "reflector_provider": a.reflector_provider,
-        "batch": a.batch, "ladder": a.ladder, "escalation": a.escalation, "gate": a.gate,
+        "batch": a.batch, "ladder": a.ladder, "escalation": a.escalation, "gate": a.gate, "explorer_model": a.explorer_model, "no_brief": a.no_brief,
     });
     let id = core.start(args).await?;
     let swarm = core.swarm(Some(&id)).expect("swarm");

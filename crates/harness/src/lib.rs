@@ -11,6 +11,7 @@
 //! * `repomap` ranked outline of a repository's important symbols
 
 pub mod agent;
+pub mod brief;
 pub mod bus;
 pub mod claude_code;
 pub mod compact;

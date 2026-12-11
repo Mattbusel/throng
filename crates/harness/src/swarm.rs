@@ -219,6 +219,14 @@ pub struct SwarmSpec {
     /// Verification gate profiles; every one must pass. Default ["test", "secrets"].
     #[serde(default)]
     pub gate: Option<Vec<String>>,
+    /// Fan-out and solve: run one explorer first and give every worker its
+    /// localization brief (default off here; the CLI turns it on).
+    #[serde(default)]
+    pub shared_brief: bool,
+    /// The explorer's model; default: the cheapest ladder rung, haiku for
+    /// claude-code, else the main model.
+    #[serde(default)]
+    pub explorer: Option<ProviderConfig>,
 }
 
 fn yes() -> bool {
@@ -263,6 +271,8 @@ impl SwarmSpec {
             escalation: Escalation::Adaptive,
             test_edits: None,
             gate: None,
+            shared_brief: false,
+            explorer: None,
         }
     }
 
@@ -278,6 +288,7 @@ impl SwarmSpec {
             Role::Worker => self.worker.as_ref(),
             Role::Reviewer => self.reviewer.as_ref(),
             Role::Reflector => self.reflector.as_ref(),
+            Role::Explorer => self.explorer.as_ref(),
         }
         .unwrap_or(&self.provider)
     }
@@ -369,6 +380,14 @@ pub struct SwarmResult {
     /// Waves of workers (fan-out, solve): workers started, tokens and cost per wave.
     #[serde(default)]
     pub waves: Vec<WaveReport>,
+    /// The explorer's share of `tokens` and `cost_usd` (0 when it did not run).
+    #[serde(default)]
+    pub explorer_tokens: u64,
+    #[serde(default)]
+    pub explorer_cost_usd: f64,
+    /// The brief came from the cache instead of an explorer run.
+    #[serde(default)]
+    pub brief_cached: bool,
 }
 
 pub struct Swarm {
@@ -405,6 +424,9 @@ pub struct Swarm {
     /// the repo (a session's workspace with unapplied edits). The result is
     /// handed back in `final_state` only: no branch, no apply.
     start_from: Mutex<Option<(Arc<throng_engine::Project>, WorkspaceState)>>,
+    /// The shared localization brief for this run, and what the explorer cost.
+    brief: Mutex<Option<Arc<str>>>,
+    explorer_usage: Mutex<(u64, f64, bool)>,
 }
 
 fn now_ms() -> u64 {
@@ -522,8 +544,15 @@ impl Swarm {
         }
         let id = format!("s{}", now_ms() % 100_000_000);
         spec.ladder = crate::session::routing::ladder_pc(&spec.ladder);
+        if spec.shared_brief && spec.explorer.is_none() {
+            spec.explorer = Some(match spec.ladder.first() {
+                Some(p) => p.clone(),
+                None if spec.provider.kind == "claude-code" => ProviderConfig { model: "haiku".into(), ..spec.provider.clone() },
+                None => spec.provider.clone(),
+            });
+        }
         let lane = ensure_lane(&sched, &spec.provider, spec.batch)?;
-        for p in [&spec.planner, &spec.worker, &spec.reviewer, &spec.reflector].into_iter().flatten().chain(spec.ladder.iter()) {
+        for p in [&spec.planner, &spec.worker, &spec.reviewer, &spec.reflector, &spec.explorer].into_iter().flatten().chain(spec.ladder.iter()) {
             ensure_lane(&sched, p, spec.batch)?;
         }
         let run_dir = engine.config().data_dir.join("runs").join(&id);
@@ -561,6 +590,8 @@ impl Swarm {
             cycle: std::sync::atomic::AtomicUsize::new(0),
             lane,
             start_from: Mutex::new(None),
+            brief: Mutex::new(None),
+            explorer_usage: Mutex::new((0, 0.0, false)),
         });
         let s2 = s.clone();
         s.guard.on_event(move |e| s2.emit(SwarmEvent::Guard { event: e.clone() }));
@@ -678,6 +709,7 @@ impl Swarm {
             notes: String::new(),
             repo_map: None,
             strategy: None,
+            brief: if worker { self.brief.lock().clone() } else { None },
         }
         .briefed(self)
     }
@@ -697,7 +729,7 @@ impl Swarm {
         let strategy = spec.strategy.map(|s| s.name.to_string());
         let mut r = if pc.kind == "claude-code" { crate::claude_code::run(spec, rt, &self.run_dir.join("work")).await } else { run_agent(spec, rt).await };
         r.strategy = strategy;
-        if self.spec.learn && role != Role::Planner && role != Role::Reflector {
+        if self.spec.learn && !matches!(role, Role::Planner | Role::Reflector | Role::Explorer) {
             self.learn_from(&r, &start, &task);
         }
         let path = self.run_dir.join(format!("{}.json", r.id));
@@ -758,6 +790,8 @@ impl Swarm {
         });
         self.snapshot.lock().status = "running".into();
         let res = self.run_inner(t0).await;
+        // One read: each `.lock()` in a struct literal lives to the end of the statement (deadlock).
+        let explorer = *self.explorer_usage.lock();
         let result = match res {
             Ok(r) => r,
             Err(e) => SwarmResult {
@@ -779,6 +813,9 @@ impl Swarm {
                 summary: String::new(),
                 run_dir: self.run_dir.display().to_string(),
                 waves: self.waves.lock().clone(),
+                explorer_tokens: explorer.0,
+                explorer_cost_usd: explorer.1,
+                brief_cached: explorer.2,
             },
         };
         self.emit(SwarmEvent::Metrics {
@@ -819,6 +856,9 @@ impl Swarm {
             }
         };
         let tree = repo::tree_summary(&base, 80);
+        if self.spec.shared_brief && matches!(self.spec.pattern, Pattern::FanOut | Pattern::Solve) {
+            self.localize(&project, &base).await;
+        }
         let (final_state, winner, verified_agents, mut summary) = match self.spec.pattern {
             Pattern::FanOut => self.fan_out(&project, &base, &tree).await?,
             Pattern::Map => {
@@ -997,6 +1037,7 @@ impl Swarm {
             "no changes".to_string()
         };
         self.vault_write_helpful();
+        let explorer = *self.explorer_usage.lock();
         Ok(SwarmResult {
             id: self.id.clone(),
             status,
@@ -1005,7 +1046,7 @@ impl Swarm {
             patch,
             applied,
             verified,
-            agents: self.snapshot.lock().agents.len(),
+            agents: self.snapshot.lock().agents.iter().filter(|a| a.role != "explorer").count(),
             verified_agents,
             wall_ms: t0.elapsed().as_millis() as u64,
             tokens: self.budget.tokens(),
@@ -1016,6 +1057,9 @@ impl Swarm {
             summary,
             run_dir: self.run_dir.display().to_string(),
             waves: self.waves.lock().clone(),
+            explorer_tokens: explorer.0,
+            explorer_cost_usd: explorer.1,
+            brief_cached: explorer.2,
         })
     }
 
@@ -1167,6 +1211,52 @@ impl Swarm {
                 Ok((st, None, 0, format!("no agent produced a verified change ({} agents ran)\n{}", done.len(), waves).trim_end().to_string()))
             }
         }
+    }
+
+    /// Build the shared localization brief once per swarm: from the cache if
+    /// this (repo state, goal) was explored before, else with one explorer.
+    /// Skipped when the goal already names files.
+    async fn localize(self: &Arc<Self>, project: &Arc<throng_engine::Project>, base: &WorkspaceState) {
+        let goal = &self.spec.goal;
+        if crate::brief::goal_names_files(goal, base) {
+            self.log("shared brief: the goal names its files; skipping the explorer");
+            return;
+        }
+        let dir = self.engine.config().data_dir.clone();
+        if let Some(b) = crate::brief::cache_load(&dir, base, goal).filter(|b| !b.is_empty()) {
+            self.log("shared brief: reused from cache");
+            self.explorer_usage.lock().2 = true;
+            *self.brief.lock() = Some(Arc::from(b.render()));
+            return;
+        }
+        self.log("shared brief: exploring once for all workers");
+        let map = self.shared_repo_map(base, goal);
+        let task = format!(
+            "Localize this goal for the workers: {goal}\n\nFind where the change belongs, the root cause, a short plan and the tests to run. Use search and read_file sparingly. Finish with finish(summary=<the JSON object only>).\n{map}"
+        );
+        let mut spec = self.spec_for(0, Role::Explorer, task, base.clone(), vec![], String::new());
+        spec.verify = false;
+        spec.max_steps = spec.max_steps.min(12);
+        let (tok0, cost0) = (self.budget.tokens(), self.budget.cost_usd());
+        let r = self.run_one(spec, project.clone(), self.cancel.clone()).await;
+        {
+            let mut u = self.explorer_usage.lock();
+            u.0 = self.budget.tokens().saturating_sub(tok0);
+            u.1 = (self.budget.cost_usd() - cost0).max(0.0);
+        }
+        let Some(mut b) = crate::brief::Brief::parse(&r.summary) else {
+            self.log("shared brief: the explorer did not return a JSON brief; workers explore on their own");
+            return;
+        };
+        let dropped = b.validate(base);
+        if dropped > 0 {
+            self.log(format!("shared brief: dropped {dropped} entr{} pointing at missing files or lines", if dropped == 1 { "y" } else { "ies" }));
+        }
+        if b.is_empty() {
+            return;
+        }
+        crate::brief::cache_store(&dir, base, goal, &b);
+        *self.brief.lock() = Some(Arc::from(b.render()));
     }
 
     /// A child cancel token that fires when either the swarm or `other` is cancelled.

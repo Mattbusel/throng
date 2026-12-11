@@ -125,11 +125,12 @@ fn prompt(spec: &AgentSpec, baseline: Option<&Path>, vault_enabled: bool) -> Str
         if spec.writable.is_empty() { String::new() } else { format!("Only change files under {}; everything else is read-only and changes there are discarded. ", spec.writable.join(", ")) };
     let forged = crate::forge::brief();
     let forged = if forged.is_empty() { String::new() } else { format!("\n\n{forged}") };
+    let brief = spec.brief.as_ref().map(|b| format!("\n\n{b}")).unwrap_or_default();
     // Per-agent notes (lessons, "From your notes" vault excerpts) come after the task.
     let notes = if spec.notes.trim().is_empty() { String::new() } else { format!("\n\n{}", spec.notes.trim()) };
     let vault_tools = if vault_enabled { "\n\nThe user's Obsidian notes are searchable: `throng vault search \"<query>\"` lists matching notes, `throng vault read \"<path>\"` prints one (read-only)." } else { "" };
     format!(
-        "{task}{notes}{vault_tools}\n\nYou are one agent in a throng swarm, working in your own private copy of the repository (the current directory). Other agents work on other parts in parallel. {writable}\n\nMeasure your work with this command, and only this one, to build and test:\n    {grade}\nIt builds and runs the whole test suite through throng's shared verification engine (results are cached by content, so re-running it is cheap) and prints SCORE, a PROGRESS line, and the remaining failures grouped by cause. Your work is kept only if PROGRESS says yes: more tests pass than when you started, and no test that passed before fails. Iterate until PROGRESS is yes and you cannot easily make more of your assigned tests pass, then stop and reply with a short summary of what you changed. Do not use the internet.{forged}",
+        "{task}{brief}{notes}{vault_tools}\n\nYou are one agent in a throng swarm, working in your own private copy of the repository (the current directory). Other agents work on other parts in parallel. {writable}\n\nMeasure your work with this command, and only this one, to build and test:\n    {grade}\nIt builds and runs the whole test suite through throng's shared verification engine (results are cached by content, so re-running it is cheap) and prints SCORE, a PROGRESS line, and the remaining failures grouped by cause. Your work is kept only if PROGRESS says yes: more tests pass than when you started, and no test that passed before fails. Iterate until PROGRESS is yes and you cannot easily make more of your assigned tests pass, then stop and reply with a short summary of what you changed. Do not use the internet.{forged}",
         task = spec.task
     )
 }
@@ -344,7 +345,7 @@ pub async fn run(spec: AgentSpec, rt: Runtime, work_root: &Path) -> AgentResult 
     // has built so far counts if it is real progress.
     let state = if error.as_deref() == Some("stopped") && spec.target.is_none() {
         AgentState::Stopped
-    } else if spec.verify && spec.role != Role::Planner && spec.role != Role::Reflector {
+    } else if spec.verify && !matches!(spec.role, Role::Planner | Role::Reflector | Role::Explorer) {
         set_state(AgentState::Checking, "final verification");
         match rt.engine.check_accept(&rt.project, &final_state, rt.project.default_profile(), &id, Priority::Blocking).await {
             Ok(r) => {
