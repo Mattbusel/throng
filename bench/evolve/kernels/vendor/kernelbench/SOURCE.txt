@@ -1,0 +1,1 @@
+KernelBench commit 423217d9fda91e0c2d67e4a43bf62f96f6d104f1 (2026-03-05), MIT, https://github.com/ScalingIntelligence/KernelBench
