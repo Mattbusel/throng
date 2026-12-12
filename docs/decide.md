@@ -60,15 +60,20 @@ counted in the record and change no statistic.
 
 * bernoulli metric: Beta(1 + successes, 1 + failures). Continuous metric:
   Bayesian bootstrap of the mean.
-* **Paired lift (engine `decide-2`).** Evidence rows carry task ids. The lift
+* **Paired lift (engine `decide-3`).** Evidence rows carry task ids. The lift
   of an arm over the incumbent is computed on the tasks both measured, so task
   difficulty cannot leak into it (a task measured several times is averaged first, and counts only when
   both arms have the same number of rows for it). Per task the difference d = utility(arm) - utility(incumbent)
-  of the task's mean metrics. With only bernoulli metrics, b = tasks with d > 0
-  and c = tasks with d < 0; ties carry no information and
+  of the task's mean metrics. b = tasks with d > 0
+  and c = tasks with d < 0. When the utility is exactly one bernoulli metric (or
+  an affine increasing function of one), other metrics (cost, latency) only
+  matter as constraints; ties carry no information and
   P(lift) = P(theta > 0.5) under Beta(1 + b, 1 + c), computed exactly
-  (b=3, c=0 gives 0.9375). With a continuous metric, P(lift) is P(mean d > 0)
-  under a Bayesian bootstrap of the per-task differences. `min_trials` counts
+  (b=3, c=0 gives 0.9375). For any other utility (continuous or compound), P(lift) is P(mean d > 0)
+  under a Bayesian bootstrap of the per-task differences with a weak symmetric
+  prior: two pseudo-observations at +max|d| and -max|d| (+-1 when all d are 0),
+  weight 1 each. The bootstrap only supports observed values, so without the
+  prior all-non-negative differences would give P = 1 at any n. `min_trials` counts
   paired tasks. For P(best) a paired arm's utility is the incumbent's draw plus
   the bootstrap mean of d, so arms are compared through the tasks they share
   with the incumbent. Each arm's stats say which path was used (`lift_path`:
@@ -105,9 +110,9 @@ exits 3:
 | `evidence` | the evidence prefix is shorter, edited or unchained |
 | `replay` | recomputing from the stored spec, candidates and params differs, or the engine version changed |
 
-Engine change and old records: `ENGINE_VERSION` is `decide-2`. A record made by
-`decide-1` is not recomputed: `replay` and the gate fail with `record was made
-by engine decide-1, this is decide-2` (check `replay`). The record stays
+Engine change and old records: `ENGINE_VERSION` is `decide-3`. A record made by
+`decide-1` or `decide-2` is not recomputed: `replay` and the gate fail with `record was made
+by engine decide-1, this is decide-3` (check `replay`). The record stays
 readable and hash-valid. Running `decide run` again on the same slug writes a
 new record under the new engine (its id differs because the engine version and
 the new per-arm fields are part of the content), and the gate then checks that

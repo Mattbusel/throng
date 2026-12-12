@@ -8,13 +8,23 @@ use throng_harness::discover;
 const SLUG: &str = "p";
 
 fn setup(inc: &str, arm: &str) -> tempfile::TempDir {
+    setup_with(inc, arm, "pass", true)
+}
+
+fn setup_with(inc: &str, arm: &str, utility: &str, with_cost: bool) -> tempfile::TempDir {
     let t = tempfile::tempdir().unwrap();
     std::fs::write(t.path().join("source.txt"), "measured\n").unwrap();
     let spec = Spec {
         objective: "pass more".into(),
-        utility: "pass".into(),
+        utility: utility.into(),
         incumbent: inc.into(),
-        metrics: vec![Metric { name: "pass".into(), kind: MetricKind::Bernoulli }],
+        metrics: {
+            let mut m = vec![Metric { name: "pass".into(), kind: MetricKind::Bernoulli }];
+            if with_cost {
+                m.push(Metric { name: "cost_usd".into(), kind: MetricKind::Continuous });
+            }
+            m
+        },
         constraints: vec![],
         params: Params { mc_samples: 4000, ..Params::default() },
     };
@@ -176,4 +186,43 @@ fn discover_new_tasks_come_with_the_other_arms_matching_action() {
         let k = w.pair.as_ref().unwrap().new_tasks;
         assert!(ms.iter().any(|a| a.arm.as_deref() == Some("without") && a.pair.as_ref().is_some_and(|p| p.new_tasks == k && p.with_arm == "with")), "{ms:?}");
     }
+}
+
+#[test]
+fn a_continuous_cost_metric_does_not_change_the_bernoulli_p_lift() {
+    let t = setup_with("without", "with", "pass", true);
+    let without: Vec<(usize, bool)> = (0..15).map(|i| (i, i < 7)).collect();
+    let with: Vec<(usize, bool)> = (0..15).map(|i| (i, i < 10)).collect();
+    put(t.path(), "without", &without);
+    put(t.path(), "with", &with);
+    let r = decide::run(t.path(), SLUG).unwrap();
+    let s = stats(&r, "with");
+    assert_eq!((s.b, s.c, s.n_paired), (3, 0, 15));
+    assert!((s.p_lift.unwrap() - 0.9375).abs() < 1e-6, "{:?}", s.p_lift);
+}
+
+#[test]
+fn a_clear_paired_win_adopts_with_a_cost_metric_present() {
+    let t = setup_with("A", "B", "pass", true);
+    let a: Vec<(usize, bool)> = (0..20).map(|i| (i, i >= 12)).collect();
+    let b: Vec<(usize, bool)> = (0..20).map(|i| (i, i < 12 || i >= 13)).collect();
+    put(t.path(), "A", &a);
+    put(t.path(), "B", &b);
+    let r = decide::run(t.path(), SLUG).unwrap();
+    assert_eq!((stats(&r, "B").b, stats(&r, "B").c), (12, 1));
+    assert_eq!(r.result.action, "adopt");
+}
+
+#[test]
+fn a_continuous_utility_with_only_positive_differences_is_below_one() {
+    let t = setup_with("A", "B", "pass - cost_usd", true);
+    // Same cost; B passes on 5 tasks where A fails, so every difference is +1 or 0.
+    let a: Vec<(usize, bool)> = (0..5).map(|i| (i, false)).collect();
+    let b: Vec<(usize, bool)> = (0..5).map(|i| (i, true)).collect();
+    put(t.path(), "A", &a);
+    put(t.path(), "B", &b);
+    let r = decide::run(t.path(), SLUG).unwrap();
+    let s = stats(&r, "B");
+    assert_eq!((s.b, s.c, s.n_paired), (5, 0, 5));
+    assert!(s.p_lift.unwrap() < 1.0, "{:?}", s.p_lift);
 }

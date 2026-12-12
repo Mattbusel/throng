@@ -9,7 +9,7 @@ use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const ENGINE_VERSION: &str = "decide-2";
+pub const ENGINE_VERSION: &str = "decide-3";
 
 /// xoshiro256** seeded by SplitMix64.
 pub struct Rng([u64; 4]);
@@ -138,6 +138,11 @@ pub(crate) struct Paired {
     pub(crate) tasks: Vec<String>,
     /// Per-task utility difference (arm minus incumbent), in task order.
     pub(crate) deltas: Vec<f64>,
+    /// `deltas` plus the weak symmetric prior (+-max|d|, or +-1 when all are 0).
+    /// The Bayesian bootstrap only supports observed values, so without it a
+    /// sample of all non-negative differences would give P(mean d > 0) = 1
+    /// whatever n is.
+    pub(crate) prior_deltas: Vec<f64>,
 }
 
 pub(crate) struct Arm {
@@ -176,6 +181,21 @@ pub(crate) fn p_theta_above_half(b: u64, c: u64) -> f64 {
     }
     let ln2 = std::f64::consts::LN_2;
     (0..=b as usize).map(|k| (ln_fact[n as usize] - ln_fact[k] - ln_fact[n as usize - k] - n as f64 * ln2).exp()).sum::<f64>().min(1.0)
+}
+
+/// True when the utility is an affine increasing function of exactly one
+/// bernoulli metric (so the sign of a task's utility difference is the sign of
+/// that metric's difference).
+fn utility_is_affine_in_one_bernoulli(spec: &Spec, utility: &Expr) -> bool {
+    let vars = utility.vars();
+    let [v] = vars.iter().collect::<Vec<_>>()[..] else { return false };
+    if !spec.metrics.iter().any(|m| &m.name == v && m.kind == MetricKind::Bernoulli) {
+        return false;
+    }
+    let at = |x: f64| utility.eval(&|n: &str| if n == v { x } else { f64::NAN });
+    let (u0, uh, u1) = (at(0.0), at(0.5), at(1.0));
+    let tol = 1e-9 * (1.0 + u0.abs() + u1.abs());
+    u0.is_finite() && uh.is_finite() && u1.is_finite() && u1 > u0 && (uh - (u0 + u1) / 2.0).abs() <= tol
 }
 
 pub(crate) struct Model<'a> {
@@ -288,7 +308,11 @@ pub(crate) fn build<'a>(spec: &'a Spec, candidates: &[Candidate], rows: &[Row]) 
                     }
                 }
                 if !tasks.is_empty() {
-                    arms[i].paired = Some(Paired { b, c, tasks, deltas });
+                    let m = deltas.iter().fold(0.0f64, |m, d| m.max(d.abs()));
+                    let m = if m > 0.0 { m } else { 1.0 };
+                    let mut prior_deltas = deltas.clone();
+                    prior_deltas.extend([m, -m]);
+                    arms[i].paired = Some(Paired { b, c, tasks, deltas, prior_deltas });
                 }
             }
         }
@@ -321,7 +345,7 @@ pub fn decide(spec: &Spec, candidates: &[Candidate], rows: &[Row]) -> Result<Out
             };
             if let (Some(pr), Some(base)) = (&a.paired, inc_draw) {
                 // Paired: the incumbent's draw plus the mean difference on shared tasks.
-                let delta = boot_mean(&pr.deltas, &mut rng);
+                let delta = boot_mean(&pr.prior_deltas, &mut rng);
                 paired_lifts[i] += (delta > 0.0) as u64;
                 d.2 = base.2 + delta;
             }
@@ -339,7 +363,7 @@ pub fn decide(spec: &Spec, candidates: &[Candidate], rows: &[Row]) -> Result<Out
             }
         }
     }
-    let all_bernoulli = spec.metrics.iter().all(|m| m.kind == MetricKind::Bernoulli);
+    let single_bernoulli = utility_is_affine_in_one_bernoulli(spec, &model.utility);
     let samples = p.mc_samples as f64;
     let per_arm: Vec<ArmStats> = arms
         .iter()
@@ -351,7 +375,7 @@ pub fn decide(spec: &Spec, candidates: &[Candidate], rows: &[Row]) -> Result<Out
             let q = |f: f64| has.then(|| round(u[((u.len() - 1) as f64 * f).round() as usize]));
             let frac = |c: u64| has.then(|| round(c as f64 / samples));
             let p_lift = match (&a.paired, inc.is_some()) {
-                (Some(pr), _) if all_bernoulli => Some(p_theta_above_half(pr.b, pr.c)),
+                (Some(pr), _) if single_bernoulli => Some(p_theta_above_half(pr.b, pr.c)),
                 (Some(_), _) => frac(paired_lifts[i]),
                 (None, true) => frac(lifts[i]),
                 _ => None,
