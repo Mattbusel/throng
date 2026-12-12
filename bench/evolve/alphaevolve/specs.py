@@ -886,3 +886,82 @@ OTHER_NOTEBOOKS = [
         ("turan_hypergraph", "turan_tetrahedron"),
     )
 ]
+
+
+# ---------------------------------------------------------------- stated values
+# What AlphaEvolve is said to have achieved, read from three places: the notebook's
+# markdown, stored values and cell titles; the problem page's comments table (rows sourced to
+# Georgiev-Gomez-Serrano-Tao-Wagner, arXiv:2511.02864); and the repository's status.json
+# (a class per page, never a number). "all" lists every value found, verbatim, with where it
+# stands; "reported"/"where" is the one that the notebook's final program is compared with,
+# and "pick" says why. "kind" is "bound" when the source states a one-sided bound (">= 1.668"):
+# the score reproduces it when it is at least as good in the objective direction. Otherwise
+# the score has to equal the stated value to the precision it is stated with.
+PAGE = "problem page %d comments table, Georgiev-Gomez-Serrano-Tao-Wagner row dated %s"
+STATED = {
+    "autocorrelation_sidon": dict(
+        kind="bound", reported="1.5032", where="notebook cell 60 title; problem page 2 comments table (20 Dec 2025)",
+        all=[("1.5053", "notebook cell 27 text (C_1 <= 1.5053) and cell 46 title; " + PAGE % (2, "14 May 2025")),
+             ("1.5040", "notebook cell 48 text and cell 49 title (second experiment)"),
+             ("1.5036", "notebook cell 52 title"), ("1.5035", "notebook cells 54 and 56 titles"), ("1.5033", "notebook cell 58 title"),
+             ("1.5032", "notebook cell 60 title; " + PAGE % (2, "20 Dec 2025"))],
+        pick="1.5032: alphaevolve_best.py holds the data of notebook cell 60, the last and best construction of the chain; the earlier values belong to earlier constructions"),
+    "autocorrelation_l2": dict(
+        kind="bound", reported="0.961", where="notebook cell 90 text: a step function with 50,000 equal intervals gives 0.961 <= C",
+        all=[("0.8962", PAGE % (3, "14 May 2025")),
+             ("0.961", "notebook cell 90 text (50,000 equally-spaced intervals on [-1/4, 1/4])")],
+        pick="0.961: the notebook states it for the step function that alphaevolve_best.py contains (heights_sequence_2); the page's 0.8962 is a different, lower value",
+        mismatch_reason="Two stated values. The notebook says 0.961 for this construction and its verification code scores it 0.96102, so the notebook is reproduced. The problem page lists a lower value, 0.8962 (14 May 2025), as the Georgiev-Gomez-Serrano-Tao-Wagner bound, and the construction scores above that too. The earlier 0.8962 vs 0.961 'mismatch' came from comparing with the page value only. Not resolved by this check: 0.961 is above the page's later human bound 0.901564 (Boyer-Li), and status.json calls the problem former_record, so the 0.961 in the notebook is probably superseded; the evaluator is the notebook's own code, unchanged."),
+    "uncertainty_principle": dict(
+        kind="bound", reported="0.321591", where=PAGE % (11, "14 May 2025"),
+        all=[("0.321591", PAGE % (11, "14 May 2025")),
+             ("none", "the notebook states no value")],
+        pick="0.321591: the only stated value",
+        mismatch_reason="The only stated value is the page's upper bound 0.321591 (14 May 2025). The notebook states none; its stored constructions (cell 13) with 6, 7, 8, 9 and 10 roots score 0.328271, 0.328001, 0.327920, 0.327863 and 0.327850 under the notebook's evaluation (cell 11, score = r / 2 pi, the same normalisation as the page's A(f) A(f^)). The score falls with more roots but stays above 0.321591, so the page's value comes from a construction that is not in the notebook (more roots or a longer search). Same direction and normalisation; no evaluator error found."),
+    "packing_circles_26": dict(reported="2.635", where="notebook cell 1 text: AlphaEvolve improved the state of the art 2.634 to 2.635", all=[("2.635", "notebook cell 1 text (n = 26, SOTA was 2.634)")], pick="the only stated value"),
+    "packing_circles_32": dict(
+        reported="2.937", where="notebook cell 1 text: AlphaEvolve improved the state of the art 2.936 to 2.937", all=[("2.937", "notebook cell 1 text (n = 32, SOTA was 2.936)")], pick="the only stated value",
+        mismatch_reason="The notebook's text says 2.937 for n = 32, but its own data (cell 6) under its own verification function (cell 2) sums to 2.93957, which is 0.0026 higher and would round to 2.940. No other value is stated in the notebook, the page (which only notes later slight improvements by others) or status.json (former_record). The evaluator is the notebook's check_construction, unchanged, so this is a stale number in the notebook text, not an evaluator error."),
+    "packing_circles_rectangle_21": dict(reported="2.365", where="notebook cell 12 text: AlphaEvolve improved the state of the art 2.364 to 2.365", all=[("2.365", "notebook cell 12 text (n = 21, SOTA was 2.364)")], pick="the only stated value"),
+    "equidistant_points": dict(
+        reported="-0.48898477500990667", where="notebook cell 7 printed output (score of myarr4 under calculate_polygon_score_new)",
+        all=[("-0.48898477500990667", "notebook cell 7 printed output")], pick="the only stated value",
+        mismatch_reason="Not an evaluator error: the printed value belongs to a different cluster size. Cell 7's output comes from a calculate_vertex_error that takes the best 3 equidistant distances (the version that cell 8 defines); cell 6, which the evaluator uses and which matches the prompt, takes the best 4. On the notebook's myarr4 the 3-distance version gives exactly -0.48898477500990667 and the 4-distance version -0.49011716212553574 (the evaluator's score). Same direction (maximise, 0 = counterexample) and normalisation (worst error / (min side^2 / diameter)). Nothing was changed."),
+    "arithmetic_kakeya": dict(
+        kind="bound", reported="1.668", where="notebook cell 5 text, 'What AlphaEvolve found': C({0,1,2,infinity}; -1) >= 1.668, up from 1.61226",
+        all=[("1.668", "notebook cell 5 text: the 4-slope case C({0,1,2,\\infty};-1) >= 1.668, up from the previously known 1.61226"),
+             ("(no number)", "notebook cell 5 text: for the 3-slope case C({0,1,\\infty};-1) the lower bound improved only in the eighth decimal")],
+        pick="1.668: the only number the notebook states",
+        mismatch_reason="The stated 1.668 is for the 4-slope set {0,1,2,infinity}; the notebook's verification function (cell 1) avoids three slopes, (0,1), (1,0) and the tuple the program is called with, here (1,2), and the 3-slope improvement has no stated number. The program scores 1.1124 on that call, well under 1.668. An evaluator variant with a fourth avoided slope (1,1) gave the same 1.1124 for this program, so the cause is not established beyond: the stated value is for a different slope set than the one this evaluator calls. Nothing was changed."),
+    "beat_the_average_game": dict(
+        reported="0.3889526195239618", where="notebook cell 4, stored best_score_found_20000",
+        all=[("0.389", "notebook cell 5 text: C >= 0.389"), ("0.3889526195239618", "notebook cell 4, stored best_score_found_20000")],
+        pick="0.3889526195239618: the stored value of the program's own run; the text's 0.389 is the same rounded"),
+    "factoring_n_factorial": dict(
+        all=[("C(180) >= 54 (was 51); C(200) >= 59 (was 56); C(310) >= 93 (was 91)", "notebook cell 4 text, 'What AlphaEvolve found'")],
+        pick="no program in the notebook to score; values recorded for the record"),
+    "sum_difference_2": dict(
+        all=[("around 1.21", "notebook cell 4 text: without hints AlphaEvolve only found lower bounds of around 1.21 (known: 1.2715)")],
+        pick="no program in the notebook to score"),
+    "erdos_discrepancy": dict(
+        all=[("sign pattern of length 200, discrepancy 2; length 380 with the multiplicative hint", "notebook cell 4 text (known optimum 1160)")],
+        pick="no program in the notebook to score"),
+    "de_bruijn_sharma": dict(
+        all=[("x-intercept (n^3 - 2n^2 + 3n - 14) / (n (n^2 + 3)) for odd n; y-intercept ((n-2)^4 + n - 2) / (n^2 (n-1)^2) for n >= 4", "notebook cell 1 text")],
+        pick="no program in the notebook to score"),
+    "logic_puzzles": dict(
+        all=[("83 dollars on average (perfect strategy: 110)", "notebook cell 5 text")], pick="needs an LLM oracle; not scored"),
+    "moving_sofa_3d": dict(
+        reported="1.7560956478118896", where="notebook cell 26, stored variable best_score_found_iqhd (point_survival_score_iqhd = 1.8298194408416748)",
+        all=[("1.7560956478118896", "notebook cell 26, stored variable best_score_found_iqhd")], pick="the stored best score; not scored here (needs jax)"),
+    "no_isosceles_triangles": dict(
+        all=[("size 108 (normalized 1.6875) for n = 64; normalized 1.6 for n = 100", "notebook cell 4: constructions listed as 'previous constructions' inside the evolved program's prompt, not a claim about the final data (sol_64 in cell 1 has 112 points)")],
+        pick="not a stated AlphaEvolve result, so none is used"),
+}
+# Values on pages of problems that have no notebook.
+PAGE_VALUES = {"erdos_minimum_overlap": [("0.380924", PAGE % (5, "14 May 2025"))]}
+
+for _s in SPECS:
+    _s.update(STATED.get(_s["name"], {}))
+    if _s.get("reported") is not None and not _s.get("all"):
+        _s["all"] = [(_s["reported"], _s.get("where"))]

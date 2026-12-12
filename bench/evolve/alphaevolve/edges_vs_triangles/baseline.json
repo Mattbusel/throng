@@ -2,7 +2,10 @@
   "alphaevolve_score": -0.7124938782214396,
   "alphaevolve_reported": null,
   "reported_where": null,
-  "reproduces": null,
+  "reported_kind": null,
+  "alphaevolve_reported_all": [],
+  "reported_pick_reason": null,
+  "status_json_class": "matched_optimal",
   "seed_score": -9.82176150717967,
   "seed_valid": true,
   "seed_origin": "seed written by throng: the notebook has no initial program",
@@ -10,5 +13,6 @@
   "direction": "max",
   "prior_human_best": null,
   "n": 20,
-  "modifications": []
+  "modifications": [],
+  "reproduces": null
 }

@@ -2,7 +2,15 @@
   "alphaevolve_score": 82.0,
   "alphaevolve_reported": "82",
   "reported_where": "notebook cell 22, stored variable best_score_p5_d3_iqhd = -81.99990588967684 (size 82)",
-  "reproduces": true,
+  "reported_kind": "exact",
+  "alphaevolve_reported_all": [
+    {
+      "value": "82",
+      "where": "notebook cell 22, stored variable best_score_p5_d3_iqhd = -81.99990588967684 (size 82)"
+    }
+  ],
+  "reported_pick_reason": null,
+  "status_json_class": "world_record",
   "seed_score": 70.0,
   "seed_valid": true,
   "seed_origin": "notebook initial program",
@@ -12,5 +20,6 @@
   "n": 5,
   "modifications": [
     "n = p = 5: the stored program's sets fail the notebook's own Nikodym check for p = 11, 13 and 17"
-  ]
+  ],
+  "reproduces": true
 }

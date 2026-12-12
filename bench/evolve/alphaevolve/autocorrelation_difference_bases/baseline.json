@@ -2,7 +2,10 @@
   "alphaevolve_score": null,
   "alphaevolve_reported": null,
   "reported_where": null,
-  "reproduces": null,
+  "reported_kind": null,
+  "alphaevolve_reported_all": [],
+  "reported_pick_reason": null,
+  "status_json_class": "worse_than_record",
   "seed_score": null,
   "seed_valid": false,
   "seed_origin": "notebook initial program",
@@ -12,5 +15,6 @@
   "n": 0,
   "modifications": [
     "seed not scored: the notebook's numerical integration takes hours for the 8 initial functions"
-  ]
+  ],
+  "reproduces": null
 }

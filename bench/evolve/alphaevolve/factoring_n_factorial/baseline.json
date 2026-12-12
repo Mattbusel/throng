@@ -2,7 +2,15 @@
   "alphaevolve_score": null,
   "alphaevolve_reported": null,
   "reported_where": null,
-  "reproduces": null,
+  "reported_kind": null,
+  "alphaevolve_reported_all": [
+    {
+      "value": "C(180) >= 54 (was 51); C(200) >= 59 (was 56); C(310) >= 93 (was 91)",
+      "where": "notebook cell 4 text, 'What AlphaEvolve found'"
+    }
+  ],
+  "reported_pick_reason": "no program in the notebook to score; values recorded for the record",
+  "status_json_class": "former_record",
   "seed_score": 29.0,
   "seed_valid": true,
   "seed_origin": "notebook initial program",
@@ -12,5 +20,6 @@
   "n": 100,
   "modifications": [
     "seed: internal search time budgets cut to 10 s"
-  ]
+  ],
+  "reproduces": null
 }

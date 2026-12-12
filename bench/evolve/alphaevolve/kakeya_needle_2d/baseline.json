@@ -2,7 +2,10 @@
   "alphaevolve_score": 0.121735177166418,
   "alphaevolve_reported": null,
   "reported_where": null,
-  "reproduces": null,
+  "reported_kind": null,
+  "alphaevolve_reported_all": [],
+  "reported_pick_reason": null,
+  "status_json_class": "world_record",
   "seed_score": 0.25390625,
   "seed_valid": true,
   "seed_origin": "seed written by throng (the notebook gives its initial program only inside the prompt)",
@@ -10,5 +13,6 @@
   "direction": "min",
   "prior_human_best": null,
   "n": 64,
-  "modifications": []
+  "modifications": [],
+  "reproduces": null
 }

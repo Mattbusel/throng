@@ -1,8 +1,21 @@
 {
   "alphaevolve_score": 0.32784991969517135,
   "alphaevolve_reported": "0.321591",
-  "reported_where": "problem page 11 comments table",
-  "reproduces": false,
+  "reported_where": "problem page 11 comments table, Georgiev-Gomez-Serrano-Tao-Wagner row dated 14 May 2025",
+  "reported_kind": "bound",
+  "alphaevolve_reported_all": [
+    {
+      "value": "0.321591",
+      "where": "problem page 11 comments table, Georgiev-Gomez-Serrano-Tao-Wagner row dated 14 May 2025"
+    },
+    {
+      "value": "none",
+      "where": "the notebook states no value"
+    }
+  ],
+  "reported_pick_reason": "0.321591: the only stated value",
+  "status_json_class": "worse_than_record",
+  "mismatch_reason": "The only stated value is the page's upper bound 0.321591 (14 May 2025). The notebook states none; its stored constructions (cell 13) with 6, 7, 8, 9 and 10 roots score 0.328271, 0.328001, 0.327920, 0.327863 and 0.327850 under the notebook's evaluation (cell 11, score = r / 2 pi, the same normalisation as the page's A(f) A(f^)). The score falls with more roots but stays above 0.321591, so the page's value comes from a construction that is not in the notebook (more roots or a longer search). Same direction and normalisation; no evaluator error found.",
   "seed_score": null,
   "seed_valid": false,
   "seed_origin": "notebook initial program",
@@ -14,5 +27,6 @@
     "seed: internal search time budgets cut to 10 s",
     "score is the square of the notebook's get_score, which returns -sqrt(r / 2 pi)"
   ],
-  "seed_feedback": "UFuncTypeError: Cannot cast ufunc 'add' output from dtype('float64') to dtype('int64') with casting rule 'same_kind'\ncent call last):\n  File \"C:\\Users\\Matthew\\AppData\\Local\\throng\\runs\\s78878951\\work\\w-0\\bench\\evolve\\alphaevolve\\uncertainty_principle\\evaluator.py\", line 222, in _child\n    result = c"
+  "seed_feedback": "UFuncTypeError: Cannot cast ufunc 'add' output from dtype('float64') to dtype('int64') with casting rule 'same_kind'\ncent call last):\n  File \"C:\\Users\\Matthew\\AppData\\Local\\throng\\runs\\s78878951\\work\\w-0\\bench\\evolve\\alphaevolve\\uncertainty_principle\\evaluator.py\", line 222, in _child\n    result = c",
+  "reproduces": false
 }

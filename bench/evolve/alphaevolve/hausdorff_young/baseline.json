@@ -2,7 +2,10 @@
   "alphaevolve_score": 0.953183631064733,
   "alphaevolve_reported": null,
   "reported_where": null,
-  "reproduces": null,
+  "reported_kind": null,
+  "alphaevolve_reported_all": [],
+  "reported_pick_reason": null,
+  "status_json_class": "matched_optimal",
   "seed_score": 0.8434651200512793,
   "seed_valid": true,
   "seed_origin": "notebook initial program",
@@ -12,5 +15,6 @@
   "n": 0,
   "modifications": [
     "verify: 'return float((f_hat_lpp_norm / f_lp_norm))' -> 'return float(np.asarray(f_hat_lpp_norm / f_lp_norm).item())'"
-  ]
+  ],
+  "reproduces": null
 }

@@ -2,7 +2,15 @@
   "alphaevolve_score": null,
   "alphaevolve_reported": null,
   "reported_where": null,
-  "reproduces": null,
+  "reported_kind": null,
+  "alphaevolve_reported_all": [
+    {
+      "value": "sign pattern of length 200, discrepancy 2; length 380 with the multiplicative hint",
+      "where": "notebook cell 4 text (known optimum 1160)"
+    }
+  ],
+  "reported_pick_reason": "no program in the notebook to score",
+  "status_json_class": "worse_than_record",
   "seed_score": 63.0,
   "seed_valid": true,
   "seed_origin": "notebook initial program",
@@ -12,5 +20,6 @@
   "n": 0,
   "modifications": [
     "seed: internal search time budgets cut to 10 s"
-  ]
+  ],
+  "reproduces": null
 }

@@ -2,7 +2,10 @@
   "alphaevolve_score": 1.1190475684692773,
   "alphaevolve_reported": null,
   "reported_where": null,
-  "reproduces": null,
+  "reported_kind": null,
+  "alphaevolve_reported_all": [],
+  "reported_pick_reason": null,
+  "status_json_class": "world_record",
   "seed_score": 0.9928982782305419,
   "seed_valid": true,
   "seed_origin": "notebook initial program",
@@ -12,5 +15,6 @@
   "n": 15,
   "modifications": [
     "seed: internal search time budgets cut to 10 s"
-  ]
+  ],
+  "reproduces": null
 }

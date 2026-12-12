@@ -1,8 +1,36 @@
 {
   "alphaevolve_score": 1.5031635546815607,
   "alphaevolve_reported": "1.5032",
-  "reported_where": "problem page 2 comments table; notebook cell 60 title",
-  "reproduces": true,
+  "reported_where": "notebook cell 60 title; problem page 2 comments table (20 Dec 2025)",
+  "reported_kind": "bound",
+  "alphaevolve_reported_all": [
+    {
+      "value": "1.5053",
+      "where": "notebook cell 27 text (C_1 <= 1.5053) and cell 46 title; problem page 2 comments table, Georgiev-Gomez-Serrano-Tao-Wagner row dated 14 May 2025"
+    },
+    {
+      "value": "1.5040",
+      "where": "notebook cell 48 text and cell 49 title (second experiment)"
+    },
+    {
+      "value": "1.5036",
+      "where": "notebook cell 52 title"
+    },
+    {
+      "value": "1.5035",
+      "where": "notebook cells 54 and 56 titles"
+    },
+    {
+      "value": "1.5033",
+      "where": "notebook cell 58 title"
+    },
+    {
+      "value": "1.5032",
+      "where": "notebook cell 60 title; problem page 2 comments table, Georgiev-Gomez-Serrano-Tao-Wagner row dated 20 Dec 2025"
+    }
+  ],
+  "reported_pick_reason": "1.5032: alphaevolve_best.py holds the data of notebook cell 60, the last and best construction of the chain; the earlier values belong to earlier constructions",
+  "status_json_class": "world_record",
   "seed_score": 1.999812758593239,
   "seed_valid": true,
   "seed_origin": "notebook initial program",
@@ -12,5 +40,6 @@
   "n": 0,
   "modifications": [
     "seed: internal search time budgets cut to 10 s"
-  ]
+  ],
+  "reproduces": true
 }

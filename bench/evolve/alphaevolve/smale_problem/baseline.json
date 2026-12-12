@@ -2,7 +2,15 @@
   "alphaevolve_score": 0.8999999999999977,
   "alphaevolve_reported": "1 - 1/n",
   "reported_where": "notebook cell 4: the z^n - nz optimizer gives C(n) >= 1 - 1/n (n = 10)",
-  "reproduces": true,
+  "reported_kind": "exact",
+  "alphaevolve_reported_all": [
+    {
+      "value": "1 - 1/n",
+      "where": "notebook cell 4: the z^n - nz optimizer gives C(n) >= 1 - 1/n (n = 10)"
+    }
+  ],
+  "reported_pick_reason": null,
+  "status_json_class": null,
   "seed_score": 0.7180433175018036,
   "seed_valid": true,
   "seed_origin": "notebook initial program",
@@ -12,5 +20,6 @@
   "n": 0,
   "modifications": [
     "seed: internal search time budgets cut to 10 s"
-  ]
+  ],
+  "reproduces": true
 }

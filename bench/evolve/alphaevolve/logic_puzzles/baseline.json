@@ -2,7 +2,15 @@
   "alphaevolve_score": null,
   "alphaevolve_reported": null,
   "reported_where": null,
-  "reproduces": null,
+  "reported_kind": null,
+  "alphaevolve_reported_all": [
+    {
+      "value": "83 dollars on average (perfect strategy: 110)",
+      "where": "notebook cell 5 text"
+    }
+  ],
+  "reported_pick_reason": "needs an LLM oracle; not scored",
+  "status_json_class": "matched_optimal",
   "seed_score": null,
   "seed_valid": false,
   "seed_origin": "notebook initial program",
@@ -12,5 +20,6 @@
   "n": 0,
   "modifications": [],
   "alphaevolve_feedback": "needs dependency: llm_guards",
-  "seed_feedback": "needs dependency: llm_guards"
+  "seed_feedback": "needs dependency: llm_guards",
+  "reproduces": null
 }

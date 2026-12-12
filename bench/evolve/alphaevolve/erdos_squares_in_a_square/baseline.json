@@ -2,7 +2,10 @@
   "alphaevolve_score": null,
   "alphaevolve_reported": null,
   "reported_where": null,
-  "reproduces": null,
+  "reported_kind": null,
+  "alphaevolve_reported_all": [],
+  "reported_pick_reason": null,
+  "status_json_class": null,
   "seed_score": 2.042517314296561,
   "seed_valid": true,
   "seed_origin": "notebook initial program",
@@ -12,5 +15,6 @@
   "n": 10,
   "modifications": [
     "seed: internal search time budgets cut to 10 s"
-  ]
+  ],
+  "reproduces": null
 }

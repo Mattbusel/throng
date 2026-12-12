@@ -2,7 +2,15 @@
   "alphaevolve_score": 697.0,
   "alphaevolve_reported": "697",
   "reported_where": "notebook cell 4, stored variable best_score_p13_d3_iqhd = -696.9994685376179 (size 697)",
-  "reproduces": true,
+  "reported_kind": "exact",
+  "alphaevolve_reported_all": [
+    {
+      "value": "697",
+      "where": "notebook cell 4, stored variable best_score_p13_d3_iqhd = -696.9994685376179 (size 697)"
+    }
+  ],
+  "reported_pick_reason": null,
+  "status_json_class": "world_record",
   "seed_score": null,
   "seed_valid": false,
   "seed_origin": "notebook initial program",
@@ -11,5 +19,6 @@
   "prior_human_best": null,
   "n": 13,
   "modifications": [],
-  "seed_feedback": "not a Kakeya set: some direction has no line inside the set"
+  "seed_feedback": "not a Kakeya set: some direction has no line inside the set",
+  "reproduces": true
 }

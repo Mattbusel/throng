@@ -2,7 +2,10 @@
   "alphaevolve_score": null,
   "alphaevolve_reported": null,
   "reported_where": null,
-  "reproduces": null,
+  "reported_kind": null,
+  "alphaevolve_reported_all": [],
+  "reported_pick_reason": null,
+  "status_json_class": null,
   "seed_score": null,
   "seed_valid": false,
   "seed_origin": "notebook initial program",
@@ -13,5 +16,6 @@
   "modifications": [
     "seed: internal search time budgets cut to 10 s"
   ],
-  "seed_feedback": "needs dependency: llm_oracle"
+  "seed_feedback": "needs dependency: llm_oracle",
+  "reproduces": null
 }

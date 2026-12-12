@@ -2,7 +2,15 @@
   "alphaevolve_score": 112.0,
   "alphaevolve_reported": null,
   "reported_where": null,
-  "reproduces": null,
+  "reported_kind": null,
+  "alphaevolve_reported_all": [
+    {
+      "value": "size 108 (normalized 1.6875) for n = 64; normalized 1.6 for n = 100",
+      "where": "notebook cell 4: constructions listed as 'previous constructions' inside the evolved program's prompt, not a claim about the final data (sol_64 in cell 1 has 112 points)"
+    }
+  ],
+  "reported_pick_reason": "not a stated AlphaEvolve result, so none is used",
+  "status_json_class": "world_record",
   "seed_score": null,
   "seed_valid": false,
   "seed_origin": "notebook initial program",
@@ -13,5 +21,6 @@
   "modifications": [
     "the no-isosceles check is re-implemented (the notebook's data cell: no point has two others at equal distance)"
   ],
-  "seed_feedback": "isosceles triangle with apex (0, 0)"
+  "seed_feedback": "isosceles triangle with apex (0, 0)",
+  "reproduces": null
 }

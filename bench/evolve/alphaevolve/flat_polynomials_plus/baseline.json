@@ -2,7 +2,15 @@
   "alphaevolve_score": 1.383087209032708,
   "alphaevolve_reported": "1.3830871948448369",
   "reported_where": "notebook cell 4, c_plus_results[62] (stored value)",
-  "reproduces": true,
+  "reported_kind": "exact",
+  "alphaevolve_reported_all": [
+    {
+      "value": "1.3830871948448369",
+      "where": "notebook cell 4, c_plus_results[62] (stored value)"
+    }
+  ],
+  "reported_pick_reason": null,
+  "status_json_class": "worse_than_record",
   "seed_score": 2.5714514039870258,
   "seed_valid": true,
   "seed_origin": "notebook initial program",
@@ -12,5 +20,6 @@
   "n": 62,
   "modifications": [
     "seed: internal search time budgets cut to 10 s"
-  ]
+  ],
+  "reproduces": true
 }

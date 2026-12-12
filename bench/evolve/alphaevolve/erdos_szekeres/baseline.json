@@ -2,7 +2,10 @@
   "alphaevolve_score": 1.0,
   "alphaevolve_reported": null,
   "reported_where": null,
-  "reproduces": null,
+  "reported_kind": null,
+  "alphaevolve_reported_all": [],
+  "reported_pick_reason": null,
+  "status_json_class": null,
   "seed_score": null,
   "seed_valid": false,
   "seed_origin": "notebook initial program",
@@ -14,5 +17,6 @@
     "seed: 'def get_random_points(' -> 'def get_points('",
     "best: 'points_7 = placed_points_7 = ' -> 'points_7 = '"
   ],
-  "seed_feedback": "expected 33 points in the plane"
+  "seed_feedback": "expected 33 points in the plane",
+  "reproduces": null
 }

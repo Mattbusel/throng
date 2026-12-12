@@ -1,8 +1,21 @@
 {
   "alphaevolve_score": 0.961021077784054,
-  "alphaevolve_reported": "0.8962",
-  "reported_where": "problem page 3 comments table",
-  "reproduces": false,
+  "alphaevolve_reported": "0.961",
+  "reported_where": "notebook cell 90 text: a step function with 50,000 equal intervals gives 0.961 <= C",
+  "reported_kind": "bound",
+  "alphaevolve_reported_all": [
+    {
+      "value": "0.8962",
+      "where": "problem page 3 comments table, Georgiev-Gomez-Serrano-Tao-Wagner row dated 14 May 2025"
+    },
+    {
+      "value": "0.961",
+      "where": "notebook cell 90 text (50,000 equally-spaced intervals on [-1/4, 1/4])"
+    }
+  ],
+  "reported_pick_reason": "0.961: the notebook states it for the step function that alphaevolve_best.py contains (heights_sequence_2); the page's 0.8962 is a different, lower value",
+  "status_json_class": "former_record",
+  "mismatch_reason": "Two stated values. The notebook says 0.961 for this construction and its verification code scores it 0.96102, so the notebook is reproduced. The problem page lists a lower value, 0.8962 (14 May 2025), as the Georgiev-Gomez-Serrano-Tao-Wagner bound, and the construction scores above that too. The earlier 0.8962 vs 0.961 'mismatch' came from comparing with the page value only. Not resolved by this check: 0.961 is above the page's later human bound 0.901564 (Boyer-Li), and status.json calls the problem former_record, so the 0.961 in the notebook is probably superseded; the evaluator is the notebook's own code, unchanged.",
   "seed_score": 0.666666666666667,
   "seed_valid": true,
   "seed_origin": "seed written by throng: the notebook has no initial program",
@@ -12,5 +25,6 @@
   "n": 0,
   "modifications": [
     "cell 92's top-level verification statements are wrapped in verify()"
-  ]
+  ],
+  "reproduces": true
 }

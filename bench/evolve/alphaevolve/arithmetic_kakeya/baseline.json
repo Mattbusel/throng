@@ -1,8 +1,21 @@
 {
   "alphaevolve_score": 1.1123630896136938,
-  "alphaevolve_reported": null,
-  "reported_where": null,
-  "reproduces": null,
+  "alphaevolve_reported": "1.668",
+  "reported_where": "notebook cell 5 text, 'What AlphaEvolve found': C({0,1,2,infinity}; -1) >= 1.668, up from 1.61226",
+  "reported_kind": "bound",
+  "alphaevolve_reported_all": [
+    {
+      "value": "1.668",
+      "where": "notebook cell 5 text: the 4-slope case C({0,1,2,\\infty};-1) >= 1.668, up from the previously known 1.61226"
+    },
+    {
+      "value": "(no number)",
+      "where": "notebook cell 5 text: for the 3-slope case C({0,1,\\infty};-1) the lower bound improved only in the eighth decimal"
+    }
+  ],
+  "reported_pick_reason": "1.668: the only number the notebook states",
+  "status_json_class": "world_record",
+  "mismatch_reason": "The stated 1.668 is for the 4-slope set {0,1,2,infinity}; the notebook's verification function (cell 1) avoids three slopes, (0,1), (1,0) and the tuple the program is called with, here (1,2), and the 3-slope improvement has no stated number. The program scores 1.1124 on that call, well under 1.668. An evaluator variant with a fourth avoided slope (1,1) gave the same 1.1124 for this program, so the cause is not established beyond: the stated value is for a different slope set than the one this evaluator calls. Nothing was changed.",
   "seed_score": 1.2835994874425145,
   "seed_valid": true,
   "seed_origin": "notebook initial program",
@@ -13,5 +26,6 @@
   "modifications": [
     "seed: internal search time budgets cut to 30 s",
     "best: is_positive_definite_2x2, which the notebook uses but never defines, is added"
-  ]
+  ],
+  "reproduces": false
 }

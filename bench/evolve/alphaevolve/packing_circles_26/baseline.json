@@ -1,8 +1,16 @@
 {
   "alphaevolve_score": 2.6359830849176076,
   "alphaevolve_reported": "2.635",
-  "reported_where": "notebook cell 1",
-  "reproduces": true,
+  "reported_where": "notebook cell 1 text: AlphaEvolve improved the state of the art 2.634 to 2.635",
+  "reported_kind": "exact",
+  "alphaevolve_reported_all": [
+    {
+      "value": "2.635",
+      "where": "notebook cell 1 text (n = 26, SOTA was 2.634)"
+    }
+  ],
+  "reported_pick_reason": "the only stated value",
+  "status_json_class": "former_record",
   "seed_score": 0.0010074982364150268,
   "seed_valid": true,
   "seed_origin": "notebook initial program",
@@ -12,5 +20,6 @@
   "n": 26,
   "modifications": [
     "seed: internal search time budgets cut to 10 s"
-  ]
+  ],
+  "reproduces": true
 }

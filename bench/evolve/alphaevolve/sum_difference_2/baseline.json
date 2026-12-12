@@ -2,7 +2,15 @@
   "alphaevolve_score": null,
   "alphaevolve_reported": null,
   "reported_where": null,
-  "reproduces": null,
+  "reported_kind": null,
+  "alphaevolve_reported_all": [
+    {
+      "value": "around 1.21",
+      "where": "notebook cell 4 text: without hints AlphaEvolve only found lower bounds of around 1.21 (known: 1.2715)"
+    }
+  ],
+  "reported_pick_reason": "no program in the notebook to score",
+  "status_json_class": "worse_than_record",
   "seed_score": 1.1362564394126402,
   "seed_valid": true,
   "seed_origin": "notebook initial program",
@@ -13,5 +21,6 @@
   "modifications": [
     "verify: 'except ValueError:' -> 'except Exception:'",
     "seed: internal search time budgets cut to 10 s"
-  ]
+  ],
+  "reproduces": null
 }

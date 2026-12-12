@@ -1,8 +1,17 @@
 {
   "alphaevolve_score": 2.9395727712063233,
   "alphaevolve_reported": "2.937",
-  "reported_where": "notebook cell 1",
-  "reproduces": false,
+  "reported_where": "notebook cell 1 text: AlphaEvolve improved the state of the art 2.936 to 2.937",
+  "reported_kind": "exact",
+  "alphaevolve_reported_all": [
+    {
+      "value": "2.937",
+      "where": "notebook cell 1 text (n = 32, SOTA was 2.936)"
+    }
+  ],
+  "reported_pick_reason": "the only stated value",
+  "status_json_class": "former_record",
+  "mismatch_reason": "The notebook's text says 2.937 for n = 32, but its own data (cell 6) under its own verification function (cell 2) sums to 2.93957, which is 0.0026 higher and would round to 2.940. No other value is stated in the notebook, the page (which only notes later slight improvements by others) or status.json (former_record). The evaluator is the notebook's check_construction, unchanged, so this is a stale number in the notebook text, not an evaluator error.",
   "seed_score": 0.0014180405859043168,
   "seed_valid": true,
   "seed_origin": "notebook initial program",
@@ -12,5 +21,6 @@
   "n": 32,
   "modifications": [
     "seed: internal search time budgets cut to 10 s"
-  ]
+  ],
+  "reproduces": false
 }

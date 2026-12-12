@@ -2,7 +2,15 @@
   "alphaevolve_score": 0.04,
   "alphaevolve_reported": "C(N) \\geq \\lceil (N-7)/25 \\rceil",
   "reported_where": "notebook cell 4: the residue class 7 mod 25 (density 1/25)",
-  "reproduces": true,
+  "reported_kind": "exact",
+  "alphaevolve_reported_all": [
+    {
+      "value": "C(N) \\geq \\lceil (N-7)/25 \\rceil",
+      "where": "notebook cell 4: the residue class 7 mod 25 (density 1/25)"
+    }
+  ],
+  "reported_pick_reason": null,
+  "status_json_class": null,
   "seed_score": 0.0016,
   "seed_valid": true,
   "seed_origin": "notebook initial program",
@@ -12,5 +20,6 @@
   "n": 0,
   "modifications": [
     "seed: internal search time budgets cut to 10 s"
-  ]
+  ],
+  "reproduces": true
 }

@@ -2,7 +2,10 @@
   "alphaevolve_score": 4396705.0,
   "alphaevolve_reported": null,
   "reported_where": null,
-  "reproduces": null,
+  "reported_kind": null,
+  "alphaevolve_reported_all": [],
+  "reported_pick_reason": null,
+  "status_json_class": null,
   "seed_score": 216742518.0,
   "seed_valid": true,
   "seed_origin": "notebook initial program",
@@ -10,5 +13,6 @@
   "direction": "min",
   "prior_human_best": null,
   "n": 1000000009,
-  "modifications": []
+  "modifications": [],
+  "reproduces": null
 }

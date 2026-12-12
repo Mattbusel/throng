@@ -2,7 +2,10 @@
   "alphaevolve_score": null,
   "alphaevolve_reported": null,
   "reported_where": null,
-  "reproduces": null,
+  "reported_kind": null,
+  "alphaevolve_reported_all": [],
+  "reported_pick_reason": null,
+  "status_json_class": null,
   "seed_score": 0.5,
   "seed_valid": true,
   "seed_origin": "seed written by throng (the notebook's initial program needs DeepMind-internal mathopt)",
@@ -10,5 +13,6 @@
   "direction": "max",
   "prior_human_best": null,
   "n": 0,
-  "modifications": []
+  "modifications": [],
+  "reproduces": null
 }

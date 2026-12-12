@@ -2,7 +2,15 @@
   "alphaevolve_score": 4.175064738376477e-10,
   "alphaevolve_reported": "< 1e-8",
   "reported_where": "notebook cell 2: design score accepted when < 1e-8",
-  "reproduces": true,
+  "reported_kind": "exact",
+  "alphaevolve_reported_all": [
+    {
+      "value": "< 1e-8",
+      "where": "notebook cell 2: design score accepted when < 1e-8"
+    }
+  ],
+  "reported_pick_reason": null,
+  "status_json_class": "world_record",
   "seed_score": -70479.97809538581,
   "seed_valid": true,
   "seed_origin": "seed written by throng: the notebook has no initial program",
@@ -10,5 +18,6 @@
   "direction": "max",
   "prior_human_best": null,
   "n": 0,
-  "modifications": []
+  "modifications": [],
+  "reproduces": true
 }

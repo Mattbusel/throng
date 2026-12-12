@@ -2,7 +2,15 @@
   "alphaevolve_score": null,
   "alphaevolve_reported": null,
   "reported_where": null,
-  "reproduces": null,
+  "reported_kind": null,
+  "alphaevolve_reported_all": [
+    {
+      "value": "x-intercept (n^3 - 2n^2 + 3n - 14) / (n (n^2 + 3)) for odd n; y-intercept ((n-2)^4 + n - 2) / (n^2 (n-1)^2) for n >= 4",
+      "where": "notebook cell 1 text"
+    }
+  ],
+  "reported_pick_reason": "no program in the notebook to score",
+  "status_json_class": null,
   "seed_score": -0.9604857274060647,
   "seed_valid": true,
   "seed_origin": "notebook initial program",
@@ -12,5 +20,6 @@
   "n": 5,
   "modifications": [
     "seed: internal search time budgets cut to 10 s"
-  ]
+  ],
+  "reproduces": null
 }

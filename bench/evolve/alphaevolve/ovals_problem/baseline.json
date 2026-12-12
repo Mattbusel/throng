@@ -2,7 +2,10 @@
   "alphaevolve_score": null,
   "alphaevolve_reported": null,
   "reported_where": null,
-  "reproduces": null,
+  "reported_kind": null,
+  "alphaevolve_reported_all": [],
+  "reported_pick_reason": null,
+  "status_json_class": "matched_optimal",
   "seed_score": null,
   "seed_valid": false,
   "seed_origin": "notebook initial program",
@@ -16,5 +19,6 @@
     "the initial program is verbatim and has a syntax error in the notebook (a lost '<')"
   ],
   "alphaevolve_feedback": "needs dependency: jax",
-  "seed_feedback": "needs dependency: jax"
+  "seed_feedback": "needs dependency: jax",
+  "reproduces": null
 }

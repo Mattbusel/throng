@@ -1,8 +1,16 @@
 {
   "alphaevolve_score": null,
-  "alphaevolve_reported": null,
-  "reported_where": null,
-  "reproduces": null,
+  "alphaevolve_reported": "1.7560956478118896",
+  "reported_where": "notebook cell 26, stored variable best_score_found_iqhd (point_survival_score_iqhd = 1.8298194408416748)",
+  "reported_kind": "exact",
+  "alphaevolve_reported_all": [
+    {
+      "value": "1.7560956478118896",
+      "where": "notebook cell 26, stored variable best_score_found_iqhd"
+    }
+  ],
+  "reported_pick_reason": "the stored best score; not scored here (needs jax)",
+  "status_json_class": "world_record",
   "seed_score": null,
   "seed_valid": false,
   "seed_origin": "notebook initial program",
@@ -14,5 +22,6 @@
     "seed: internal search time budgets cut to 10 s"
   ],
   "alphaevolve_feedback": "needs dependency: jax",
-  "seed_feedback": "needs dependency: jax"
+  "seed_feedback": "needs dependency: jax",
+  "reproduces": null
 }

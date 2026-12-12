@@ -2,6 +2,7 @@
 
     python build.py <clone> [name ...]          write <name>/{problem.md,evaluator.py,seed.py,alphaevolve_best.py}
     python build.py <clone> --score [name ...]  also run the evaluators, write baseline.json and index.json
+    python build.py <clone> --reconcile         keep the scores in each baseline.json, redo stated values, statuses and index.json
 
 Notebooks are read as JSON. Only definitions, imports and constant assignments
 are taken out of them (with `ast`); no notebook cell is executed here.
@@ -28,6 +29,17 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 COMMIT = "8f447457957deac61e28bf1676746f0753b3b2f8"
 REPO = "https://github.com/google-deepmind/alphaevolve_repository_of_problems"
 DROP_IMPORTS = ("matplotlib", "plotly", "google3", "IPython", "mpl_toolkits", "trimesh", "PIL", "cma_unused")
+
+
+def status_classes(root):
+    """Page number -> class from the repository's status.json (world_record, former_record, ...)."""
+    with open(os.path.join(root, "status.json"), encoding="utf-8") as f:
+        return {page: cls for cls, pages in json.load(f).items() for page in pages}
+
+
+def class_of(classes, pages):
+    found = sorted({classes[p] for p in pages if p in classes})
+    return found[0] if len(found) == 1 else (found or None)
 
 
 class Clone:
@@ -225,7 +237,11 @@ def run_eval(folder, program, timeout):
 
 
 def matches(score, spec):
-    """Does the score equal the stated value to the precision it is stated with?"""
+    """Does the score equal the stated value to the precision it is stated with?
+    A stated one-sided bound (kind "bound") is reproduced by a score at least as good."""
+    if spec.get("kind") == "bound":
+        value = float(spec["reported"])
+        return score >= value if spec["direction"] == "max" else score <= value
     if spec.get("target") is not None:
         value, places = spec["target"], spec.get("places")
     else:
@@ -251,13 +267,29 @@ def status_of(spec, best, seed):
     if not best["valid"]:
         return "failed (evaluator rejects alphaevolve_best.py: %s)" % best["feedback"][:200].replace("\n", " "), False
     if spec.get("reported") is None:
-        return "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)", None
+        return "failed (no AlphaEvolve value is stated in the notebook's text or outputs, the problem page's table or status.json (which gives a class only), so reproduction cannot be checked; the evaluator accepts the construction)", None
     if matches(best["score"], spec):
-        return "ok", True
+        # "ok" is AlphaEvolve's own program reproducing AlphaEvolve's stated value.
+        return ("ok-reconstructed" if spec.get("best_origin") else "ok"), True
     return "evaluator-mismatch", False
 
 
-def score(spec):
+def stated_fields(spec, classes):
+    """The stated values and where they stand, shared by --score and --reconcile."""
+    fields = {
+        "alphaevolve_reported": spec.get("reported"),
+        "reported_where": spec.get("where"),
+        "reported_kind": (spec.get("kind") or "exact") if spec.get("reported") is not None else None,
+        "alphaevolve_reported_all": [{"value": v, "where": w} for v, w in spec.get("all", [])],
+        "reported_pick_reason": spec.get("pick"),
+        "status_json_class": class_of(classes, spec["pages"]),
+    }
+    if spec.get("mismatch_reason"):
+        fields["mismatch_reason"] = spec["mismatch_reason"]
+    return fields
+
+
+def score(spec, classes=None):
     folder = os.path.join(HERE, spec["name"])
     timeout = spec.get("timeout", 30)
     best = run_eval(folder, "alphaevolve_best.py", timeout)
@@ -265,8 +297,7 @@ def score(spec):
     status, reproduces = status_of(spec, best, seed)
     base = {
         "alphaevolve_score": best["score"] if best and best["valid"] else None,
-        "alphaevolve_reported": spec.get("reported"),
-        "reported_where": spec.get("where"),
+        **stated_fields(spec, classes or {}),
         "reproduces": reproduces,
         "seed_score": seed["score"] if seed and seed["valid"] else None,
         "seed_valid": bool(seed and seed["valid"]),
@@ -287,7 +318,59 @@ def score(spec):
     return status
 
 
-def write_index(statuses):
+STATUS_MEANINGS = {
+    "ok": "AlphaEvolve's own program from the notebook reproduces AlphaEvolve's stated value",
+    "ok-reconstructed": "a program throng reconstructed from the notebook's text (the notebook has none) reproduces the stated value",
+    "evaluator-mismatch": "the notebook's program scores differently from the stated value; baseline.json has mismatch_reason",
+    "failed": "no program, no stated value, or the evaluator rejects the program (the reason follows in brackets)",
+    "needs-dependency": "the evaluator needs a package or an LLM that is not available",
+    "no-notebook": "the problem page links no usable notebook",
+}
+
+
+def category(status):
+    return status.split(" (")[0]
+
+
+def summary(problems):
+    by_status, by_class = {}, {}
+    for p in problems:
+        by_status[category(p["status"])] = by_status.get(category(p["status"]), 0) + 1
+        key = p["status_json_class"] or "unclassified"
+        by_class[key] = by_class.get(key, 0) + 1
+    return {"total": len(problems), "by_status": dict(sorted(by_status.items())), "by_status_json_class": dict(sorted(by_class.items()))}
+
+
+def reconcile(classes):
+    """Recompute statuses and stated values from the scores already in each baseline.json,
+    without running the evaluators (--score does that)."""
+    statuses = {}
+    for spec in specs.SPECS:
+        path = os.path.join(HERE, spec["name"], "baseline.json")
+        with open(path, encoding="utf-8") as f:
+            old = json.load(f)
+        have = old.get("alphaevolve_score") is not None
+        best = {"score": old["alphaevolve_score"], "valid": True, "feedback": ""} if have else None
+        if best is None and old.get("alphaevolve_feedback"):
+            best = {"score": 0.0, "valid": False, "feedback": old["alphaevolve_feedback"]}
+        if old.get("best_origin") is None and best is None:
+            best = None
+        status, reproduces = status_of(spec, best, None)
+        new = {}
+        for key, value in old.items():
+            new[key] = value
+            if key == "alphaevolve_score":
+                new.update(stated_fields(spec, classes))
+        new.pop("reproduces", None)
+        new["reproduces"] = reproduces
+        for key in ("alphaevolve_reported", "reported_where"):
+            new[key] = stated_fields(spec, classes)[key]
+        write(path, json.dumps(new, indent=2, ensure_ascii=False) + "\n")
+        statuses[spec["name"]] = status
+    return statuses
+
+
+def write_index(statuses, classes):
     path = os.path.join(HERE, "index.json")
     problems = []
     for spec in specs.SPECS:
@@ -298,17 +381,23 @@ def write_index(statuses):
                 "pages": spec["pages"],
                 "notebook": "experiments/%s" % spec["nb"],
                 "status": statuses[name],
+                "status_json_class": class_of(classes, spec["pages"]),
                 "split": split_of(name),
                 "direction": spec["direction"],
                 "eval_timeout": int(spec.get("timeout", 30)) + 600,
             }
         )
     for name, pages, note in specs.NO_NOTEBOOK:
-        problems.append({"name": name, "pages": pages, "notebook": None, "status": "no-notebook", "split": split_of(name), "note": note})
+        entry = {"name": name, "pages": pages, "notebook": None, "status": "no-notebook", "status_json_class": class_of(classes, pages), "split": split_of(name), "note": note}
+        if name in specs.PAGE_VALUES:
+            entry["page_values"] = [{"value": v, "where": w} for v, w in specs.PAGE_VALUES[name]]
+        problems.append(entry)
     index = {
         "source": REPO,
         "commit": COMMIT,
         "split_rule": "sha256(name) even = dev, odd = test",
+        "status_meanings": STATUS_MEANINGS,
+        "summary": summary(problems),
         "problems": problems,
         "other_notebooks": specs.OTHER_NOTEBOOKS,
     }
@@ -316,10 +405,15 @@ def write_index(statuses):
 
 
 def main():
-    args = [a for a in sys.argv[1:] if a != "--score"]
+    args = [a for a in sys.argv[1:] if a not in ("--score", "--reconcile")]
     do_score = "--score" in sys.argv
+    do_reconcile = "--reconcile" in sys.argv
     clone = Clone(args[0])
+    classes = status_classes(args[0])
     wanted = args[1:]
+    if do_reconcile:
+        write_index(reconcile(classes), classes)
+        return
     index_path = os.path.join(HERE, "index.json")
     statuses = {}
     if os.path.exists(index_path):
@@ -351,10 +445,10 @@ def main():
         built.append(spec)
     if do_score:
         with concurrent.futures.ThreadPoolExecutor(4) as pool:
-            for spec, status in zip(built, pool.map(score, built)):
+            for spec, status in zip(built, pool.map(lambda s: score(s, classes), built)):
                 statuses[spec["name"]] = status
     if do_score and all(s["name"] in statuses for s in specs.SPECS):
-        write_index(statuses)
+        write_index(statuses, classes)
 
 
 if __name__ == "__main__":

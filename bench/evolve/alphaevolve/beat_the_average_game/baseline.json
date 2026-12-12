@@ -1,8 +1,20 @@
 {
   "alphaevolve_score": 0.3889526195239619,
   "alphaevolve_reported": "0.3889526195239618",
-  "reported_where": "notebook cell 4, best_score_found_20000",
-  "reproduces": true,
+  "reported_where": "notebook cell 4, stored best_score_found_20000",
+  "reported_kind": "exact",
+  "alphaevolve_reported_all": [
+    {
+      "value": "0.389",
+      "where": "notebook cell 5 text: C >= 0.389"
+    },
+    {
+      "value": "0.3889526195239618",
+      "where": "notebook cell 4, stored best_score_found_20000"
+    }
+  ],
+  "reported_pick_reason": "0.3889526195239618: the stored value of the program's own run; the text's 0.389 is the same rounded",
+  "status_json_class": "worse_than_record",
   "seed_score": 0.27151520864937095,
   "seed_valid": true,
   "seed_origin": "notebook initial program",
@@ -12,5 +24,6 @@
   "n": 20000,
   "modifications": [
     "seed: internal search time budgets cut to 10 s"
-  ]
+  ],
+  "reproduces": true
 }

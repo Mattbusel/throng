@@ -2,6 +2,32 @@
   "source": "https://github.com/google-deepmind/alphaevolve_repository_of_problems",
   "commit": "8f447457957deac61e28bf1676746f0753b3b2f8",
   "split_rule": "sha256(name) even = dev, odd = test",
+  "status_meanings": {
+    "ok": "AlphaEvolve's own program from the notebook reproduces AlphaEvolve's stated value",
+    "ok-reconstructed": "a program throng reconstructed from the notebook's text (the notebook has none) reproduces the stated value",
+    "evaluator-mismatch": "the notebook's program scores differently from the stated value; baseline.json has mismatch_reason",
+    "failed": "no program, no stated value, or the evaluator rejects the program (the reason follows in brackets)",
+    "needs-dependency": "the evaluator needs a package or an LLM that is not available",
+    "no-notebook": "the problem page links no usable notebook"
+  },
+  "summary": {
+    "total": 69,
+    "by_status": {
+      "evaluator-mismatch": 4,
+      "failed": 35,
+      "needs-dependency": 6,
+      "no-notebook": 7,
+      "ok": 14,
+      "ok-reconstructed": 3
+    },
+    "by_status_json_class": {
+      "former_record": 6,
+      "matched_optimal": 11,
+      "unclassified": 23,
+      "world_record": 20,
+      "worse_than_record": 9
+    }
+  },
   "problems": [
     {
       "name": "finite_field_kakeya",
@@ -10,6 +36,7 @@
       ],
       "notebook": "experiments/finite_field_kakeya_problem",
       "status": "ok",
+      "status_json_class": "world_record",
       "split": "dev",
       "direction": "min",
       "eval_timeout": 720
@@ -21,6 +48,7 @@
       ],
       "notebook": "experiments/finite_field_nikodym_problem",
       "status": "ok",
+      "status_json_class": "world_record",
       "split": "dev",
       "direction": "min",
       "eval_timeout": 720
@@ -32,6 +60,7 @@
       ],
       "notebook": "experiments/autocorrelation_problems",
       "status": "ok",
+      "status_json_class": "world_record",
       "split": "test",
       "direction": "min",
       "eval_timeout": 660
@@ -42,7 +71,8 @@
         3
       ],
       "notebook": "experiments/autocorrelation_problems",
-      "status": "evaluator-mismatch",
+      "status": "ok",
+      "status_json_class": "former_record",
       "split": "dev",
       "direction": "max",
       "eval_timeout": 660
@@ -54,6 +84,7 @@
       ],
       "notebook": "experiments/autocorrelation_difference_bases",
       "status": "failed (the notebook has no AlphaEvolve program or construction)",
+      "status_json_class": "worse_than_record",
       "split": "dev",
       "direction": "max",
       "eval_timeout": 1200
@@ -64,7 +95,8 @@
         7
       ],
       "notebook": "experiments/difference_bases",
-      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "status": "failed (no AlphaEvolve value is stated in the notebook's text or outputs, the problem page's table or status.json (which gives a class only), so reproduction cannot be checked; the evaluator accepts the construction)",
+      "status_json_class": "world_record",
       "split": "test",
       "direction": "min",
       "eval_timeout": 720
@@ -75,7 +107,8 @@
         9
       ],
       "notebook": "experiments/kakeya_needle_2d",
-      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "status": "failed (no AlphaEvolve value is stated in the notebook's text or outputs, the problem page's table or status.json (which gives a class only), so reproduction cannot be checked; the evaluator accepts the construction)",
+      "status_json_class": "world_record",
       "split": "dev",
       "direction": "min",
       "eval_timeout": 630
@@ -87,6 +120,7 @@
       ],
       "notebook": "experiments/kakeya_needle_3d",
       "status": "needs-dependency (jax)",
+      "status_json_class": "world_record",
       "split": "dev",
       "direction": "min",
       "eval_timeout": 1200
@@ -98,6 +132,7 @@
       ],
       "notebook": "experiments/sphere_packing_uncertainty_principles",
       "status": "evaluator-mismatch",
+      "status_json_class": "worse_than_record",
       "split": "test",
       "direction": "min",
       "eval_timeout": 1200
@@ -109,7 +144,8 @@
         13
       ],
       "notebook": "experiments/sphere_packing_uncertainty_principles",
-      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "status": "failed (no AlphaEvolve value is stated in the notebook's text or outputs, the problem page's table or status.json (which gives a class only), so reproduction cannot be checked; the evaluator accepts the construction)",
+      "status_json_class": null,
       "split": "test",
       "direction": "min",
       "eval_timeout": 1200
@@ -120,7 +156,8 @@
         14
       ],
       "notebook": "experiments/classical_inequalities",
-      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "status": "failed (no AlphaEvolve value is stated in the notebook's text or outputs, the problem page's table or status.json (which gives a class only), so reproduction cannot be checked; the evaluator accepts the construction)",
+      "status_json_class": "matched_optimal",
       "split": "test",
       "direction": "max",
       "eval_timeout": 720
@@ -132,7 +169,8 @@
         16
       ],
       "notebook": "experiments/classical_inequalities",
-      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "status": "failed (no AlphaEvolve value is stated in the notebook's text or outputs, the problem page's table or status.json (which gives a class only), so reproduction cannot be checked; the evaluator accepts the construction)",
+      "status_json_class": "matched_optimal",
       "split": "dev",
       "direction": "max",
       "eval_timeout": 720
@@ -143,7 +181,8 @@
         17
       ],
       "notebook": "experiments/classical_inequalities",
-      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "status": "failed (no AlphaEvolve value is stated in the notebook's text or outputs, the problem page's table or status.json (which gives a class only), so reproduction cannot be checked; the evaluator accepts the construction)",
+      "status_json_class": "matched_optimal",
       "split": "dev",
       "direction": "max",
       "eval_timeout": 900
@@ -155,6 +194,7 @@
       ],
       "notebook": "experiments/ovals_problem",
       "status": "needs-dependency (jax)",
+      "status_json_class": "matched_optimal",
       "split": "dev",
       "direction": "min",
       "eval_timeout": 720
@@ -165,7 +205,8 @@
         20
       ],
       "notebook": "experiments/sendov_conjecture",
-      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "status": "failed (no AlphaEvolve value is stated in the notebook's text or outputs, the problem page's table or status.json (which gives a class only), so reproduction cannot be checked; the evaluator accepts the construction)",
+      "status_json_class": null,
       "split": "test",
       "direction": "max",
       "eval_timeout": 630
@@ -177,6 +218,7 @@
       ],
       "notebook": "experiments/schmeisser_conjecture",
       "status": "failed (the notebook has no AlphaEvolve program or construction)",
+      "status_json_class": null,
       "split": "test",
       "direction": "max",
       "eval_timeout": 630
@@ -187,7 +229,8 @@
         22
       ],
       "notebook": "experiments/borcea_conjecture",
-      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "status": "failed (no AlphaEvolve value is stated in the notebook's text or outputs, the problem page's table or status.json (which gives a class only), so reproduction cannot be checked; the evaluator accepts the construction)",
+      "status_json_class": null,
       "split": "test",
       "direction": "max",
       "eval_timeout": 720
@@ -198,7 +241,8 @@
         23
       ],
       "notebook": "experiments/smale_problem",
-      "status": "ok",
+      "status": "ok-reconstructed",
+      "status_json_class": null,
       "split": "test",
       "direction": "max",
       "eval_timeout": 720
@@ -210,6 +254,7 @@
       ],
       "notebook": "experiments/de_bruijn_sharma_problem",
       "status": "failed (the notebook has no AlphaEvolve program or construction)",
+      "status_json_class": null,
       "split": "dev",
       "direction": "max",
       "eval_timeout": 630
@@ -221,6 +266,7 @@
       ],
       "notebook": "experiments/crouzeix_conjecture",
       "status": "ok",
+      "status_json_class": null,
       "split": "dev",
       "direction": "max",
       "eval_timeout": 780
@@ -232,6 +278,7 @@
       ],
       "notebook": "experiments/sidorenko_conjecture",
       "status": "failed (the notebook has no AlphaEvolve program or construction)",
+      "status_json_class": null,
       "split": "dev",
       "direction": "max",
       "eval_timeout": 780
@@ -243,6 +290,7 @@
       ],
       "notebook": "experiments/prime_number_theorem",
       "status": "needs-dependency (cma)",
+      "status_json_class": "worse_than_record",
       "split": "dev",
       "direction": "max",
       "eval_timeout": 780
@@ -254,6 +302,7 @@
       ],
       "notebook": "experiments/flat_polynomials",
       "status": "ok",
+      "status_json_class": "worse_than_record",
       "split": "test",
       "direction": "min",
       "eval_timeout": 720
@@ -265,6 +314,7 @@
       ],
       "notebook": "experiments/flat_polynomials",
       "status": "ok",
+      "status_json_class": "worse_than_record",
       "split": "test",
       "direction": "max",
       "eval_timeout": 720
@@ -276,6 +326,7 @@
       ],
       "notebook": "experiments/block_stacking_problem",
       "status": "ok",
+      "status_json_class": "matched_optimal",
       "split": "test",
       "direction": "max",
       "eval_timeout": 630
@@ -286,7 +337,8 @@
         30
       ],
       "notebook": "experiments/arithmetic_kakeya_conjecture",
-      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "status": "evaluator-mismatch",
+      "status_json_class": "world_record",
       "split": "dev",
       "direction": "max",
       "eval_timeout": 840
@@ -298,6 +350,7 @@
       ],
       "notebook": "experiments/furstenberg_sarkozy_problem",
       "status": "failed (the notebook has no AlphaEvolve program or construction)",
+      "status_json_class": null,
       "split": "dev",
       "direction": "max",
       "eval_timeout": 630
@@ -309,6 +362,7 @@
       ],
       "notebook": "experiments/spherical_t_designs",
       "status": "ok",
+      "status_json_class": "world_record",
       "split": "test",
       "direction": "max",
       "eval_timeout": 660
@@ -319,7 +373,8 @@
         33
       ],
       "notebook": "experiments/thomson_problem",
-      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "status": "failed (no AlphaEvolve value is stated in the notebook's text or outputs, the problem page's table or status.json (which gives a class only), so reproduction cannot be checked; the evaluator accepts the construction)",
+      "status_json_class": null,
       "split": "test",
       "direction": "max",
       "eval_timeout": 630
@@ -330,7 +385,8 @@
         34
       ],
       "notebook": "experiments/tammes_problem",
-      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "status": "failed (no AlphaEvolve value is stated in the notebook's text or outputs, the problem page's table or status.json (which gives a class only), so reproduction cannot be checked; the evaluator accepts the construction)",
+      "status_json_class": null,
       "split": "test",
       "direction": "max",
       "eval_timeout": 630
@@ -341,7 +397,8 @@
         35
       ],
       "notebook": "experiments/packing_unit_cubes",
-      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "status": "failed (no AlphaEvolve value is stated in the notebook's text or outputs, the problem page's table or status.json (which gives a class only), so reproduction cannot be checked; the evaluator accepts the construction)",
+      "status_json_class": "world_record",
       "split": "test",
       "direction": "min",
       "eval_timeout": 630
@@ -353,6 +410,7 @@
       ],
       "notebook": "experiments/packing_circles_max_sum_of_radii",
       "status": "ok",
+      "status_json_class": "former_record",
       "split": "test",
       "direction": "max",
       "eval_timeout": 630
@@ -364,6 +422,7 @@
       ],
       "notebook": "experiments/packing_circles_max_sum_of_radii",
       "status": "evaluator-mismatch",
+      "status_json_class": "former_record",
       "split": "test",
       "direction": "max",
       "eval_timeout": 630
@@ -375,6 +434,7 @@
       ],
       "notebook": "experiments/packing_circles_max_sum_of_radii",
       "status": "ok",
+      "status_json_class": "former_record",
       "split": "dev",
       "direction": "max",
       "eval_timeout": 630
@@ -385,7 +445,8 @@
         37
       ],
       "notebook": "experiments/hypergraph_turan_tetrahedron",
-      "status": "ok",
+      "status": "ok-reconstructed",
+      "status_json_class": null,
       "split": "test",
       "direction": "max",
       "eval_timeout": 660
@@ -397,6 +458,7 @@
       ],
       "notebook": "experiments/factoring_n_factorial",
       "status": "failed (the notebook has no AlphaEvolve program or construction)",
+      "status_json_class": "former_record",
       "split": "dev",
       "direction": "max",
       "eval_timeout": 720
@@ -408,6 +470,7 @@
       ],
       "notebook": "experiments/beat_the_average_game",
       "status": "ok",
+      "status_json_class": "worse_than_record",
       "split": "dev",
       "direction": "max",
       "eval_timeout": 1200
@@ -419,6 +482,7 @@
       ],
       "notebook": "experiments/erdos_discrepancy_problem",
       "status": "failed (the notebook has no AlphaEvolve program or construction)",
+      "status_json_class": "worse_than_record",
       "split": "test",
       "direction": "max",
       "eval_timeout": 660
@@ -430,6 +494,7 @@
       ],
       "notebook": "experiments/points_on_sphere_max_volume",
       "status": "failed (the notebook has no AlphaEvolve program or construction)",
+      "status_json_class": null,
       "split": "dev",
       "direction": "max",
       "eval_timeout": 660
@@ -440,7 +505,8 @@
         42
       ],
       "notebook": "experiments/sums_differences_problems",
-      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "status": "failed (no AlphaEvolve value is stated in the notebook's text or outputs, the problem page's table or status.json (which gives a class only), so reproduction cannot be checked; the evaluator accepts the construction)",
+      "status_json_class": "world_record",
       "split": "test",
       "direction": "max",
       "eval_timeout": 660
@@ -452,6 +518,7 @@
       ],
       "notebook": "experiments/sum_difference_problem_ii",
       "status": "failed (the notebook has no AlphaEvolve program or construction)",
+      "status_json_class": "worse_than_record",
       "split": "test",
       "direction": "max",
       "eval_timeout": 660
@@ -462,7 +529,8 @@
         44
       ],
       "notebook": "experiments/sums_differences_problems",
-      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "status": "failed (no AlphaEvolve value is stated in the notebook's text or outputs, the problem page's table or status.json (which gives a class only), so reproduction cannot be checked; the evaluator accepts the construction)",
+      "status_json_class": "former_record",
       "split": "test",
       "direction": "max",
       "eval_timeout": 900
@@ -473,7 +541,8 @@
         45
       ],
       "notebook": "experiments/finite_field_sum_product_problem",
-      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "status": "failed (no AlphaEvolve value is stated in the notebook's text or outputs, the problem page's table or status.json (which gives a class only), so reproduction cannot be checked; the evaluator accepts the construction)",
+      "status_json_class": null,
       "split": "test",
       "direction": "min",
       "eval_timeout": 900
@@ -484,7 +553,8 @@
         46
       ],
       "notebook": "experiments/edges_vs_triangles",
-      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "status": "failed (no AlphaEvolve value is stated in the notebook's text or outputs, the problem page's table or status.json (which gives a class only), so reproduction cannot be checked; the evaluator accepts the construction)",
+      "status_json_class": "matched_optimal",
       "split": "dev",
       "direction": "max",
       "eval_timeout": 660
@@ -496,6 +566,7 @@
       ],
       "notebook": "experiments/matrix_multiplication_amgm",
       "status": "failed (the notebook has no AlphaEvolve program or construction)",
+      "status_json_class": null,
       "split": "test",
       "direction": "max",
       "eval_timeout": 660
@@ -507,6 +578,7 @@
       ],
       "notebook": "experiments/erdos_gyarfas_conjecture",
       "status": "failed (the notebook has no AlphaEvolve program or construction)",
+      "status_json_class": null,
       "split": "dev",
       "direction": "max",
       "eval_timeout": 660
@@ -517,7 +589,8 @@
         52
       ],
       "notebook": "experiments/erdos_squarefree_problem",
-      "status": "ok",
+      "status": "ok-reconstructed",
+      "status_json_class": null,
       "split": "test",
       "direction": "max",
       "eval_timeout": 660
@@ -529,6 +602,7 @@
       ],
       "notebook": "experiments/equidistant_points_in_convex_polygons",
       "status": "evaluator-mismatch",
+      "status_json_class": null,
       "split": "test",
       "direction": "max",
       "eval_timeout": 630
@@ -539,7 +613,8 @@
         54
       ],
       "notebook": "experiments/kissing_cylinders",
-      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "status": "failed (no AlphaEvolve value is stated in the notebook's text or outputs, the problem page's table or status.json (which gives a class only), so reproduction cannot be checked; the evaluator accepts the construction)",
+      "status_json_class": "matched_optimal",
       "split": "dev",
       "direction": "max",
       "eval_timeout": 720
@@ -551,6 +626,7 @@
       ],
       "notebook": "experiments/erdos_squares_in_a_square",
       "status": "failed (the notebook has no AlphaEvolve program or construction)",
+      "status_json_class": null,
       "split": "test",
       "direction": "max",
       "eval_timeout": 720
@@ -562,6 +638,7 @@
       ],
       "notebook": "experiments/szemeredi_trotter_constructions",
       "status": "failed (the notebook has no AlphaEvolve program or construction)",
+      "status_json_class": null,
       "split": "test",
       "direction": "max",
       "eval_timeout": 660
@@ -573,6 +650,7 @@
       ],
       "notebook": "experiments/rudin_problem",
       "status": "failed (the notebook has no AlphaEvolve program or construction)",
+      "status_json_class": null,
       "split": "dev",
       "direction": "min",
       "eval_timeout": 720
@@ -583,7 +661,8 @@
         58
       ],
       "notebook": "experiments/erdos_szekeres_happy_ending_problem",
-      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "status": "failed (no AlphaEvolve value is stated in the notebook's text or outputs, the problem page's table or status.json (which gives a class only), so reproduction cannot be checked; the evaluator accepts the construction)",
+      "status_json_class": null,
       "split": "dev",
       "direction": "min",
       "eval_timeout": 720
@@ -594,7 +673,8 @@
         59
       ],
       "notebook": "experiments/subsets_of_the_grid_with_no_isosceles_triangles",
-      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "status": "failed (no AlphaEvolve value is stated in the notebook's text or outputs, the problem page's table or status.json (which gives a class only), so reproduction cannot be checked; the evaluator accepts the construction)",
+      "status_json_class": "world_record",
       "split": "test",
       "direction": "max",
       "eval_timeout": 630
@@ -605,7 +685,8 @@
         60
       ],
       "notebook": "experiments/no_5_on_a_sphere",
-      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "status": "failed (no AlphaEvolve value is stated in the notebook's text or outputs, the problem page's table or status.json (which gives a class only), so reproduction cannot be checked; the evaluator accepts the construction)",
+      "status_json_class": "world_record",
       "split": "dev",
       "direction": "max",
       "eval_timeout": 1200
@@ -616,7 +697,8 @@
         61
       ],
       "notebook": "experiments/ring_loading_problem",
-      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "status": "failed (no AlphaEvolve value is stated in the notebook's text or outputs, the problem page's table or status.json (which gives a class only), so reproduction cannot be checked; the evaluator accepts the construction)",
+      "status_json_class": "world_record",
       "split": "dev",
       "direction": "max",
       "eval_timeout": 900
@@ -628,6 +710,7 @@
       ],
       "notebook": "experiments/the_2d_moving_sofa",
       "status": "ok",
+      "status_json_class": "matched_optimal",
       "split": "dev",
       "direction": "max",
       "eval_timeout": 900
@@ -639,6 +722,7 @@
       ],
       "notebook": "experiments/the_2d_moving_sofa",
       "status": "ok",
+      "status_json_class": "matched_optimal",
       "split": "test",
       "direction": "max",
       "eval_timeout": 900
@@ -650,6 +734,7 @@
       ],
       "notebook": "experiments/the_3d_moving_sofa",
       "status": "needs-dependency (jax)",
+      "status_json_class": "world_record",
       "split": "dev",
       "direction": "max",
       "eval_timeout": 1200
@@ -660,7 +745,8 @@
         65
       ],
       "notebook": "experiments/imo_2025_p6",
-      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "status": "failed (no AlphaEvolve value is stated in the notebook's text or outputs, the problem page's table or status.json (which gives a class only), so reproduction cannot be checked; the evaluator accepts the construction)",
+      "status_json_class": "matched_optimal",
       "split": "dev",
       "direction": "max",
       "eval_timeout": 660
@@ -672,6 +758,7 @@
       ],
       "notebook": "experiments/function_guessing_game",
       "status": "needs-dependency (llm_oracle)",
+      "status_json_class": null,
       "split": "dev",
       "direction": "max",
       "eval_timeout": 630
@@ -683,6 +770,7 @@
       ],
       "notebook": "experiments/logic_puzzles",
       "status": "needs-dependency (llm_guards)",
+      "status_json_class": "matched_optimal",
       "split": "test",
       "direction": "max",
       "eval_timeout": 630
@@ -694,6 +782,7 @@
       ],
       "notebook": null,
       "status": "no-notebook",
+      "status_json_class": "world_record",
       "split": "dev",
       "note": "the page links no notebook"
     },
@@ -704,8 +793,15 @@
       ],
       "notebook": null,
       "status": "no-notebook",
+      "status_json_class": "world_record",
       "split": "test",
-      "note": "the page links the autocorrelation notebook, which has no prompt, code or data for this problem"
+      "note": "the page links the autocorrelation notebook, which has no prompt, code or data for this problem",
+      "page_values": [
+        {
+          "value": "0.380924",
+          "where": "problem page 5 comments table, Georgiev-Gomez-Serrano-Tao-Wagner row dated 14 May 2025"
+        }
+      ]
     },
     {
       "name": "kissing_numbers",
@@ -714,6 +810,7 @@
       ],
       "notebook": null,
       "status": "no-notebook",
+      "status_json_class": "world_record",
       "split": "test",
       "note": "the page links no notebook"
     },
@@ -724,6 +821,7 @@
       ],
       "notebook": null,
       "status": "no-notebook",
+      "status_json_class": "worse_than_record",
       "split": "test",
       "note": "the page links the classical inequalities notebook, which has nothing for this problem"
     },
@@ -734,6 +832,7 @@
       ],
       "notebook": null,
       "status": "no-notebook",
+      "status_json_class": "world_record",
       "split": "test",
       "note": "the page links no notebook"
     },
@@ -744,6 +843,7 @@
       ],
       "notebook": null,
       "status": "no-notebook",
+      "status_json_class": "world_record",
       "split": "test",
       "note": "the page links no notebook"
     },
@@ -754,6 +854,7 @@
       ],
       "notebook": null,
       "status": "no-notebook",
+      "status_json_class": "world_record",
       "split": "dev",
       "note": "the page links no notebook"
     }

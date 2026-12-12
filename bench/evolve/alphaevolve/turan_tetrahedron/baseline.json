@@ -2,7 +2,15 @@
   "alphaevolve_score": 0.5555555555555556,
   "alphaevolve_reported": "5/9",
   "reported_where": "notebook cell 4",
-  "reproduces": true,
+  "reported_kind": "exact",
+  "alphaevolve_reported_all": [
+    {
+      "value": "5/9",
+      "where": "notebook cell 4"
+    }
+  ],
+  "reported_pick_reason": null,
+  "status_json_class": null,
   "seed_score": 0.5555551229313049,
   "seed_valid": true,
   "seed_origin": "notebook initial program",
@@ -12,5 +20,6 @@
   "n": 3,
   "modifications": [
     "seed: internal search time budgets cut to 10 s"
-  ]
+  ],
+  "reproduces": true
 }
