@@ -285,3 +285,20 @@ fn rescore_reruns_the_recorded_command() {
     std::fs::write(t.path().join("score.json"), "{\"pass\": 0}\n").unwrap();
     assert_eq!(gate::check_with(t.path(), SLUG, &r.id, &tag, 5).unwrap_err().check, "rescore");
 }
+
+#[test]
+fn eval_arm_names_with_colons_are_arms_but_not_slugs() {
+    let t = tempfile::tempdir().unwrap();
+    let mut s = spec(&[("pass", MetricKind::Bernoulli)], &[]);
+    s.incumbent = "sc:4".into();
+    decide::init(t.path(), SLUG, &s).unwrap();
+    add(t.path(), "sc:4");
+    add(t.path(), "refute:3");
+    std::fs::write(t.path().join("source.txt"), "measured\n").unwrap();
+    measure(t.path(), "sc:4", 5, 10, &[]);
+    measure(t.path(), "refute:3", 7, 10, &[]);
+    let r = decide::run(t.path(), SLUG).unwrap();
+    assert!(r.result.authorized_tags.iter().any(|x| x.starts_with("experiment:refute:3")), "{:?}", r.result.authorized_tags);
+    gate::check(t.path(), SLUG, &r.id, "experiment:refute:3").unwrap();
+    assert!(decide::init(t.path(), "bad:slug", &s).is_err(), "slugs are path segments: no colon");
+}

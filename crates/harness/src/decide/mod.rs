@@ -77,7 +77,7 @@ impl Spec {
     }
 
     pub fn validate(&self) -> Result<()> {
-        check_name("incumbent", &self.incumbent)?;
+        check_arm("incumbent", &self.incumbent)?;
         if self.metrics.is_empty() {
             bail!("a spec needs at least one metric");
         }
@@ -159,6 +159,16 @@ pub struct Record {
     pub inputs: Inputs,
     pub params: Params,
     pub result: Outcome,
+}
+
+/// Arm names: also used inside tags, never as path segments, so they may
+/// carry `:` like `throng eval` arms do (`sc:4`, `refute:3`).
+pub fn check_arm(what: &str, s: &str) -> Result<()> {
+    let ok = !s.is_empty() && s.len() <= 100 && !s.starts_with('.') && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.@+:".contains(c));
+    if !ok {
+        bail!("{what} '{s}' must be 1-100 characters of a-z, A-Z, 0-9, - _ . @ + : and not start with '.'");
+    }
+    Ok(())
 }
 
 /// Names used as path segments and tags.
@@ -245,7 +255,7 @@ pub fn candidates(root: &Path, slug: &str) -> Result<Vec<Candidate>> {
 }
 
 pub fn add_arm(root: &Path, slug: &str, c: &Candidate) -> Result<()> {
-    check_name("arm", &c.arm)?;
+    check_arm("arm", &c.arm)?;
     let d = existing_dir(root, slug)?;
     let _lock = Lock::take(&d)?;
     if candidates(root, slug)?.iter().any(|x| x.arm == c.arm) {

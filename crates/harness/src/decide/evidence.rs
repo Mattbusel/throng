@@ -2,7 +2,7 @@
 //! Measurement rows come from throng producers, through [`append`] or
 //! [`import`]; nothing writes them from typed-in numbers.
 
-use super::{check_name, dir, load_spec, now_ms, Lock, MetricKind, Spec};
+use super::{check_arm, dir, load_spec, now_ms, Lock, MetricKind, Spec};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -121,7 +121,7 @@ pub fn read_prefix(root: &Path, slug: &str, count: u64) -> Result<Chain> {
 }
 
 fn check_row(spec: &Spec, r: &NewRow) -> Result<()> {
-    check_name("arm", &r.arm)?;
+    check_arm("arm", &r.arm)?;
     if r.producer.is_empty() {
         bail!("evidence needs a producer");
     }
