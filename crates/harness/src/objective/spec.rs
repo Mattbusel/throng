@@ -53,16 +53,15 @@ pub fn valid_rfc3339(s: &str) -> bool {
 
 /// Lowercase dash-joined first words of the objective.
 pub fn slugify(text: &str) -> String {
-    let words: Vec<String> = text
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .take(6)
-        .map(|w| w.to_lowercase())
-        .collect();
+    let words: Vec<String> = text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).take(6).map(|w| w.to_lowercase()).collect();
     let mut s = words.join("-");
     s.truncate(40);
     let s = s.trim_matches('-').to_string();
-    if s.is_empty() { "objective".into() } else { s }
+    if s.is_empty() {
+        "objective".into()
+    } else {
+        s
+    }
 }
 
 impl Spec {

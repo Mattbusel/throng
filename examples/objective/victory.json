@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "success": "bench/sort.py is at least 2x faster than bench/reference.py and returns identical output on every benchmark input.",
+  "metrics": [
+    {"id": "speedup", "definition": "reference time / current time on the fixed benchmark inputs", "kind": "coverage", "direction": "maximize", "unit": "x",
+     "target": 2.0, "ceiling": {"value": 50.0, "method": "list.sort() on the same inputs, measured once"},
+     "measure": "python bench/measure.py speedup", "pair": "correct", "weight": 1.0},
+    {"id": "correct", "definition": "1 when output equals the reference on every input, else 0", "kind": "coverage", "direction": "maximize", "unit": "bool",
+     "target": 1.0, "ceiling": {"value": 1.0, "method": "boolean"}, "measure": "python bench/measure.py correct", "weight": 1.0}
+  ]
+}

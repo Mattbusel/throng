@@ -30,6 +30,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "str
 diffy = "0.4"
 fastrand = "2"
 toml = "0.8"
+tempfile.workspace = true
 llm-prices = "1.8"
 # Repository map: definitions via tree-sitter (0.25 core loads the 0.23-0.25
 # grammar crates through tree-sitter-language).

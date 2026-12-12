@@ -118,6 +118,14 @@ pub struct Gap {
     pub p_success: f64,
 }
 
+/// One change the Critic made to the model, with its reason.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Change {
+    pub what: String,
+    #[serde(default)]
+    pub reason: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VictoryModel {
     #[serde(default = "default_version")]
@@ -138,6 +146,9 @@ pub struct VictoryModel {
     pub assumptions: Vec<Assumption>,
     #[serde(default)]
     pub gaps: Vec<Gap>,
+    /// What the Critic changed relative to the previous version.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<Change>,
 }
 
 fn default_version() -> u32 {
@@ -156,6 +167,7 @@ impl Default for VictoryModel {
             constraints: vec![],
             assumptions: vec![],
             gaps: vec![],
+            changes: vec![],
         }
     }
 }
@@ -179,9 +191,7 @@ impl VictoryModel {
             if let Some(pid) = &m.pair {
                 match self.metric(pid) {
                     None => p.push(format!("metric '{}' pairs with unknown metric '{pid}'", m.id)),
-                    Some(o) if m.kind == MetricKind::Risk && o.kind != MetricKind::Coverage => {
-                        p.push(format!("risk metric '{}' must pair with a coverage metric, but '{pid}' is not one (I4)", m.id))
-                    }
+                    Some(o) if m.kind == MetricKind::Risk && o.kind != MetricKind::Coverage => p.push(format!("risk metric '{}' must pair with a coverage metric, but '{pid}' is not one (I4)", m.id)),
                     _ => {}
                 }
             } else if m.kind == MetricKind::Risk {

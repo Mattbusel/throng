@@ -53,7 +53,7 @@ impl Scoreboard {
         Ok(s.lines().filter(|l| !l.trim().is_empty()).filter_map(|l| serde_json::from_str(l).ok()).collect())
     }
 
-    fn append(&self, e: &Entry) -> Result<()> {
+    pub fn append(&self, e: &Entry) -> Result<()> {
         let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&self.path).with_context(|| format!("open {}", self.path.display()))?;
         writeln!(f, "{}", serde_json::to_string(e)?)?;
         Ok(())
@@ -72,8 +72,13 @@ impl Scoreboard {
     }
 
     fn measure_one(&self, m: &Metric, commit: Option<String>) -> Entry {
+        self.measure_at(m, &self.workspace, commit)
+    }
+
+    /// Measure one metric in `cwd` (not recorded; call `append` to record).
+    pub fn measure_at(&self, m: &Metric, cwd: &Path, commit: Option<String>) -> Entry {
         let timeout = Duration::from_secs(m.timeout_secs.unwrap_or(DEFAULT_TIMEOUT));
-        let r = run_shell(&m.measure, &self.workspace, timeout).and_then(|o| parse_value(&o));
+        let r = run_shell(&m.measure, cwd, timeout).and_then(|o| parse_value(&o));
         let (value, ok, error) = match r {
             Ok(v) => (Some(v), true, None),
             Err(e) => (None, false, Some(format!("{e:#}"))),
@@ -123,7 +128,7 @@ impl Scoreboard {
     }
 }
 
-fn git_head(dir: &Path) -> Option<String> {
+pub fn git_head(dir: &Path) -> Option<String> {
     let o = Command::new("git").args(["rev-parse", "HEAD"]).current_dir(dir).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
     if !o.status.success() {
         return None;
@@ -194,7 +199,11 @@ mod tests {
     use super::*;
 
     fn echo_json(v: &str) -> String {
-        if cfg!(windows) { format!("echo {{\"value\": {v}}}") } else { format!("echo '{{\"value\": {v}}}'") }
+        if cfg!(windows) {
+            format!("echo {{\"value\": {v}}}")
+        } else {
+            format!("echo '{{\"value\": {v}}}'")
+        }
     }
 
     fn metric(id: &str, measure: &str) -> Metric {

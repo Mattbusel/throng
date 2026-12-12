@@ -99,6 +99,24 @@ fn tools() -> Value {
             }}
         },
         {
+            "name": "throng_objective_status",
+            "description": "Status table of a `throng objective` (target / current / ceiling / met / near_ceiling per metric) as JSON. Pass the id returned by throng_objective_run to also get that background run's progress.",
+            "inputSchema": {"type": "object", "properties": {
+                "repo": {"type": "string", "description": "Project root holding .throng/objectives (default: current directory)."},
+                "slug": {"type": "string", "description": "Objective slug. Optional when there is exactly one objective."},
+                "id": {"type": "string", "description": "Run id from throng_objective_run."}
+            }}
+        },
+        {
+            "name": "throng_objective_run",
+            "description": "Start the objective loop in the background (measure the scoreboard, up to `cycles` times, stopping early when every target is met) and return an id at once. Follow it with throng_objective_status.",
+            "inputSchema": {"type": "object", "required": ["cycles"], "properties": {
+                "repo": {"type": "string", "description": "Project root holding .throng/objectives (default: current directory)."},
+                "slug": {"type": "string", "description": "Objective slug. Optional when there is exactly one objective."},
+                "cycles": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "Maximum number of loop cycles."}
+            }}
+        },
+        {
             "name": "throng_forged",
             "description": "Tools throng has forged: name, what it does, usage, status (building, ready, failed), acceptance tests passed, and the installed binary's path. Ready tools can be run directly from that path.",
             "inputSchema": {"type": "object", "properties": {}}
@@ -144,6 +162,52 @@ fn tools() -> Value {
             "inputSchema": {"type": "object", "properties": {}}
         }
     ])
+}
+
+static OBJ_RUNS: std::sync::LazyLock<std::sync::Mutex<std::collections::BTreeMap<String, Value>>> = std::sync::LazyLock::new(Default::default);
+
+fn objective_load(repo: &std::path::Path, slug: Option<&str>) -> Result<(PathBuf, throng_harness::objective::Spec, throng_harness::objective::VictoryModel)> {
+    use throng_harness::objective as o;
+    let slug = o::resolve_slug(repo, slug)?;
+    let dir = o::objectives_dir(repo).join(&slug);
+    let spec = o::Spec::load(&dir)?;
+    let mp = dir.join("victory.json");
+    let model = if mp.exists() { o::VictoryModel::load(&mp)? } else { o::VictoryModel::default() };
+    Ok((dir, spec, model))
+}
+
+fn objective_status(repo: &std::path::Path, slug: Option<&str>) -> Result<Value> {
+    let (dir, spec, model) = objective_load(repo, slug)?;
+    let rows = throng_harness::objective::Scoreboard::new(&dir, &repo.join(&spec.workspace)).status(&model)?;
+    Ok(json!({"objective": spec.objective, "all_met": !rows.is_empty() && rows.iter().all(|r| r.met), "metrics": rows}))
+}
+
+fn objective_loop(repo: &std::path::Path, slug: &str, id: &str, cycles: u64) {
+    let set = |v: Value| {
+        OBJ_RUNS.lock().unwrap().insert(id.to_string(), v);
+    };
+    let res: Result<(u64, bool)> = (|| {
+        let (dir, spec, model) = objective_load(repo, Some(slug))?;
+        model.validate()?;
+        let sb = throng_harness::objective::Scoreboard::new(&dir, &repo.join(&spec.workspace));
+        let mut done = 0;
+        let mut all_met = false;
+        for c in 1..=cycles {
+            set(json!({"state": "running", "slug": slug, "cycle": c, "cycles": cycles}));
+            sb.measure(&model)?;
+            done = c;
+            let rows = sb.status(&model)?;
+            all_met = !rows.is_empty() && rows.iter().all(|r| r.met);
+            if all_met {
+                break;
+            }
+        }
+        Ok((done, all_met))
+    })();
+    match res {
+        Ok((done, all_met)) => set(json!({"state": "finished", "slug": slug, "cycle": done, "cycles": cycles, "all_met": all_met})),
+        Err(e) => set(json!({"state": "failed", "slug": slug, "cycles": cycles, "error": format!("{e:#}")})),
+    }
 }
 
 fn text(v: impl Into<String>) -> Value {
@@ -264,6 +328,28 @@ async fn call(core: &Arc<Core>, name: &str, a: &Value) -> Result<Value> {
             Ok(text(serde_json::to_string_pretty(&json!({
                 "id": id, "tool": r.name, "dir": throng_harness::forge::home().join(&r.name),
                 "next": "follow with throng_status (wait_seconds up to 600); when it finishes, throng_forged shows the installed binary"
+            }))?))
+        }
+        "throng_objective_status" => {
+            let repo = PathBuf::from(s("repo").unwrap_or_else(|| ".".into()));
+            let mut v = objective_status(&repo, s("slug").as_deref())?;
+            if let Some(id) = s("id") {
+                let runs = OBJ_RUNS.lock().unwrap();
+                v["run"] = runs.get(&id).cloned().ok_or_else(|| anyhow!("no objective run '{id}'"))?;
+            }
+            Ok(text(serde_json::to_string_pretty(&v)?))
+        }
+        "throng_objective_run" => {
+            let repo = PathBuf::from(s("repo").unwrap_or_else(|| ".".into()));
+            let cycles = a.get("cycles").and_then(|v| v.as_u64()).ok_or_else(|| anyhow!("cycles is required"))?.clamp(1, 1000);
+            let slug = throng_harness::objective::resolve_slug(&repo, s("slug").as_deref())?;
+            let id = format!("obj-{}-{}", slug, OBJ_RUNS.lock().unwrap().len() + 1);
+            OBJ_RUNS.lock().unwrap().insert(id.clone(), json!({"state": "running", "slug": slug, "cycle": 0, "cycles": cycles}));
+            let (id2, slug2) = (id.clone(), slug.clone());
+            tokio::task::spawn_blocking(move || objective_loop(&repo, &slug2, &id2, cycles));
+            Ok(text(serde_json::to_string_pretty(&json!({
+                "id": id, "slug": slug, "cycles": cycles,
+                "next": "poll with throng_objective_status (pass this id)"
             }))?))
         }
         "throng_forged" => Ok(text(serde_json::to_string_pretty(&crate::forge::listing())?)),
@@ -449,4 +535,19 @@ pub async fn serve(data_dir: Option<PathBuf>) -> Result<i32> {
     drop(tx);
     let _ = writer.await;
     Ok(0)
+}
+
+#[cfg(test)]
+mod objective_tests {
+    use super::*;
+
+    #[test]
+    fn tool_schemas_list_the_objective_tools() {
+        let t = tools();
+        let names: Vec<&str> = t.as_array().unwrap().iter().filter_map(|x| x["name"].as_str()).collect();
+        assert!(names.contains(&"throng_objective_status"));
+        assert!(names.contains(&"throng_objective_run"));
+        let run = t.as_array().unwrap().iter().find(|x| x["name"] == "throng_objective_run").unwrap();
+        assert_eq!(run["inputSchema"]["required"], json!(["cycles"]));
+    }
 }

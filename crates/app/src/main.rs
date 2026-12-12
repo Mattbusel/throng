@@ -26,12 +26,12 @@ mod ci;
 mod cli;
 mod core;
 mod evolve_cli;
-mod objective_cli;
 mod forge;
 #[cfg(feature = "desktop")]
 mod gui;
 mod headless;
 mod mcp;
+mod objective_cli;
 mod repl;
 mod selftest;
 mod session_api;

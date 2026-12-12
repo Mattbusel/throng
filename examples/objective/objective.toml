@@ -1,0 +1,3 @@
+objective = "Make bench/sort.py at least 2x faster without changing its output"
+workspace = "."
+constraints = [{ forbid = "edit bench/reference.py" }, { max_parallel = 2 }]
