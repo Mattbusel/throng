@@ -238,6 +238,9 @@ impl Drop for Lock {
 /// Create a decision: write spec.toml. Refuses to overwrite one.
 pub fn init(root: &Path, slug: &str, spec: &Spec) -> Result<PathBuf> {
     spec.validate()?;
+    if slug == crate::discover::GATE_SLUG {
+        bail!("'{slug}' is reserved: `throng gate --slug discover` checks `throng discover` records");
+    }
     let d = dir(root, slug)?;
     std::fs::create_dir_all(d.join("decisions"))?;
     let p = d.join("spec.toml");

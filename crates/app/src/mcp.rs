@@ -125,6 +125,15 @@ fn tools() -> Value {
             }}
         },
         {
+            "name": "throng_discover_next",
+            "description": "Choose the next experiment actions across a root (measure, build, drop, hold) by verified-capability value per hour and per dollar, and write a replayable record under .throng/discover/records. Authorized tags (measure:<slug>:<arm>, build:<goal>, drop:<slug>:<arm>) are checked with throng_gate using slug 'discover'. It never adopts anything.",
+            "inputSchema": {"type": "object", "properties": {
+                "repo": {"type": "string", "description": "Project root holding .throng/discover (default: current directory)."},
+                "hours": {"type": "number", "description": "Hours available."},
+                "budget_usd": {"type": "number", "description": "Dollars available."}
+            }}
+        },
+        {
             "name": "throng_gate",
             "description": "Check that a decision record authorizes an action tag: the record hashes to its id, its evidence is intact, it replays, and no later record revokes the tag. An error result means: do not take the action.",
             "inputSchema": {"type": "object", "required": ["slug", "decision", "tag"], "properties": {
@@ -376,6 +385,12 @@ async fn call(core: &Arc<Core>, name: &str, a: &Value) -> Result<Value> {
             let r = tokio::task::spawn_blocking(move || throng_harness::decide::run(&root, &slug)).await??;
             Ok(text(serde_json::to_string_pretty(&r)?))
         }
+        "throng_discover_next" => {
+            let root = PathBuf::from(s("repo").unwrap_or_else(|| ".".into()));
+            let (h, b) = (a.get("hours").and_then(|x| x.as_f64()), a.get("budget_usd").and_then(|x| x.as_f64()));
+            let r = tokio::task::spawn_blocking(move || throng_harness::discover::next(&root, h, b)).await??;
+            Ok(text(serde_json::to_string_pretty(&r)?))
+        }
         "throng_gate" => {
             let root = PathBuf::from(s("repo").unwrap_or_else(|| ".".into()));
             let need = |k: &str| s(k).ok_or_else(|| anyhow!("{k} is required"));
@@ -579,6 +594,7 @@ mod decide_tests {
         let t = tools();
         let tool = |n: &str| t.as_array().unwrap().iter().find(|x| x["name"] == n).cloned().unwrap();
         assert_eq!(tool("throng_decide_run")["inputSchema"]["required"], json!(["slug"]));
+        assert_eq!(tool("throng_discover_next")["inputSchema"]["required"], serde_json::Value::Null);
         assert_eq!(tool("throng_gate")["inputSchema"]["required"], json!(["slug", "decision", "tag"]));
     }
 }

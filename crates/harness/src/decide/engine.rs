@@ -112,30 +112,31 @@ pub struct Outcome {
     pub hypothesis_rows: u64,
 }
 
-enum Posterior {
+#[derive(Clone)]
+pub(crate) enum Posterior {
     Beta(f64, f64),
     Bootstrap(Vec<f64>),
 }
 
-struct Arm {
-    name: String,
-    n: u64,
+pub(crate) struct Arm {
+    pub(crate) name: String,
+    pub(crate) n: u64,
     /// One per spec metric; empty without measurements.
-    post: Vec<Posterior>,
+    pub(crate) post: Vec<Posterior>,
 }
 
-struct Model<'a> {
-    names: Vec<&'a str>,
-    utility: Expr,
-    constraints: Vec<Expr>,
+pub(crate) struct Model<'a> {
+    pub(crate) names: Vec<&'a str>,
+    pub(crate) utility: Expr,
+    pub(crate) constraints: Vec<Expr>,
 }
 
 /// (arm index, feasible, utility)
-type Draw = (usize, bool, f64);
+pub(crate) type Draw = (usize, bool, f64);
 
 impl Model<'_> {
     /// One posterior draw of an arm.
-    fn draw(&self, i: usize, arm: &Arm, rng: &mut Rng) -> Result<Draw> {
+    pub(crate) fn draw(&self, i: usize, arm: &Arm, rng: &mut Rng) -> Result<Draw> {
         let values: Vec<f64> = arm
             .post
             .iter()
@@ -166,13 +167,14 @@ fn best(draws: &[Draw]) -> Option<Draw> {
     draws.iter().copied().reduce(|b, d| if (d.1, d.2) > (b.1, b.2) { d } else { b })
 }
 
-pub fn decide(spec: &Spec, candidates: &[Candidate], rows: &[Row]) -> Result<Outcome> {
+/// The arms (candidates, the incumbent and every arm with rows, sorted by
+/// name) with their posteriors from the measurement rows.
+pub(crate) fn build<'a>(spec: &'a Spec, candidates: &[Candidate], rows: &[Row]) -> Result<(Model<'a>, Vec<Arm>)> {
     let model = Model {
         names: spec.metrics.iter().map(|m| m.name.as_str()).collect(),
         utility: expr::parse(&spec.utility)?,
         constraints: spec.constraints.iter().map(|c| expr::parse(c)).collect::<Result<_>>()?,
     };
-    let p = &spec.params;
     let mut names: BTreeSet<&str> = candidates.iter().map(|c| c.arm.as_str()).collect();
     names.insert(&spec.incumbent);
     names.extend(rows.iter().map(|r| r.arm.as_str()));
@@ -200,6 +202,12 @@ pub fn decide(spec: &Spec, candidates: &[Candidate], rows: &[Row]) -> Result<Out
             Arm { name: name.to_string(), n: own.len() as u64, post }
         })
         .collect();
+    Ok((model, arms))
+}
+
+pub fn decide(spec: &Spec, candidates: &[Candidate], rows: &[Row]) -> Result<Outcome> {
+    let (model, arms) = build(spec, candidates, rows)?;
+    let p = &spec.params;
 
     // Monte Carlo.
     let k = arms.len();

@@ -16,6 +16,7 @@
 //!   throng evolve --evaluator "<cmd>" --seed <file> --models a,b   verified evolutionary search (docs/evolve.md)
 //!   throng eval run|rescore|report   benchmark arms over suites under matched budgets (docs/eval.md)
 //!   throng decide ... | gate ...  decisions from measured evidence, and the gate (docs/decide.md)
+//!   throng discover init|next|report   next experiment actions by value per hour and dollar (docs/discover.md)
 //!   throng scout discover|import|probe|plan|status   open-source component pipeline (docs/scout.md)
 //!   throng bench-llm | bench-runtime
 
@@ -29,6 +30,7 @@ mod ci;
 mod cli;
 mod core;
 mod decide_cli;
+mod discover_cli;
 mod eval_cli;
 mod evolve_cli;
 mod forge;
@@ -283,6 +285,12 @@ enum Cmd {
     /// Exit 0 only if a replayable, unrevoked decision record authorizes the
     /// action tag; exit 3 otherwise.
     Gate(decide_cli::GateArgs),
+    /// Choose the next experiment actions across a root: init, next, report,
+    /// replay (docs/discover.md).
+    Discover {
+        #[command(subcommand)]
+        cmd: discover_cli::DiscoverCmd,
+    },
     /// Discover, screen and plan open-source integrations: discover, import,
     /// probe, plan, status (docs/scout.md).
     Scout {
@@ -453,6 +461,7 @@ fn main() {
                     Cmd::Objective { cmd } => objective_cli::run(cmd),
                     Cmd::Decide { cmd } => decide_cli::run_async(cmd).await,
                     Cmd::Gate(a) => decide_cli::gate(a),
+                    Cmd::Discover { cmd } => discover_cli::run(cmd),
                     Cmd::Scout { cmd } => scout_cli::run(cmd).await,
                     Cmd::Models { cmd, all, json } => cli::models(cmd, all, json, cli.data_dir.clone()).await,
                     Cmd::Stats { repo, json } => cli::stats(repo, json, cli.data_dir.clone()),

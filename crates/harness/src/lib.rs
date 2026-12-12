@@ -10,6 +10,7 @@
 //! * `repo`    snapshots, patches and local result branches
 //! * `repomap` ranked outline of a repository's important symbols
 //! * `decide`  decisions from measured evidence, replay and the execution gate
+//! * `discover` which experiment action next, across a root (docs/discover.md)
 //! * `scout`   discovery, screening and planning of open-source integrations
 
 pub mod agent;
@@ -18,6 +19,7 @@ pub mod bus;
 pub mod claude_code;
 pub mod compact;
 pub mod decide;
+pub mod discover;
 pub mod eval;
 pub mod events;
 pub mod evolve;

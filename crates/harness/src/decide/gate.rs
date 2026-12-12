@@ -84,6 +84,9 @@ pub fn check(root: &Path, slug: &str, id: &str, tag: &str) -> Result<GateOk, Gat
 
 /// [`check`], also re-running the rescore command of `rescore` sampled rows.
 pub fn check_with(root: &Path, slug: &str, id: &str, tag: &str, rescore: usize) -> Result<GateOk, GateError> {
+    if slug == crate::discover::GATE_SLUG {
+        return crate::discover::check(root, id, tag);
+    }
     let r = load_record(root, slug, id).map_err(fail("record"))?;
     if r.slug != slug {
         return Err(fail("record")(anyhow!("record {id} belongs to '{}'", r.slug)));
