@@ -69,6 +69,14 @@ models in a container or VM. `THRONG_PYTHON` picks the interpreter.
   architectures, each described below. They are hypotheses to benchmark against
   `agent` and `sc-agent:<k>` at matched spend, not established improvements.
 
+* `fsamp:<k>` and `fsamp-eg:<k>`: formula search for symbolic-regression tasks
+  (`public_tests = {vars, points}`), k sequential calls each. Candidates are
+  parsed, free constants `c0..` fitted (Nelder-Mead) and kept in a MAP-Elites
+  grid; the model sees the best elites. `fsamp-eg` also puts every candidate in
+  an `egg` e-graph and rejects semantic duplicates before evaluation, naming
+  them as already tried; `fsamp` skips only literal repeats. A hypothesis
+  (`bench/integrations/combo-egraph-qd-archive.json`), decided by `throng decide`.
+
 New arms implement `eval::Arm` and call `eval::register_arm` in their own file.
 They reach models only through `ArmCtx::call`, which counts every call and
 token and refuses calls past the budget.

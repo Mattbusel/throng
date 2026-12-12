@@ -294,6 +294,8 @@ static REGISTRY: LazyLock<Mutex<BTreeMap<String, Factory>>> = LazyLock::new(|| {
     m.insert("claims".into(), Arc::new(|p: &str| Ok(super::collective::claims_arm(count(p)?))));
     m.insert("collective".into(), Arc::new(|p: &str| Ok(super::collective::collective_arm(count(p)?, crate::models::home_dir(), throng_engine::default_data_dir()))));
     m.insert("then".into(), Arc::new(then_arm));
+    m.insert("fsamp".into(), Arc::new(|p: &str| super::formula::arm(p, false)));
+    m.insert("fsamp-eg".into(), Arc::new(|p: &str| super::formula::arm(p, true)));
     Mutex::new(m)
 });
 

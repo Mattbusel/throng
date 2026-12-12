@@ -1,0 +1,11 @@
+name = "feynman-formulas"
+version = "1"
+checker = "command"
+command = "python check.py"
+split = "dev"
+prompt_template = "{prompt}"
+answer_format = "Give the formula for y in Python syntax (operators + - * / **, functions sin cos exp log sqrt, constant pi), using only the listed variable names. Free numeric constants may be written c0, c1, .. and will be fitted to the data for you. End with a line: ANSWER: <formula>"
+timeout_s = 60
+license = "MIT (task data generated here from textbook physics laws)"
+source_url = ""
+source_blake3 = ""

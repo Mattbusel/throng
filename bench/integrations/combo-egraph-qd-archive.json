@@ -1,0 +1,48 @@
+{
+  "id": "combo-egraph-qd-archive",
+  "slug": "scout-combo-egraph-qd-archive",
+  "what": "Adds the fsamp-eg:k eval arm: LLM-proposed formula candidates are deduplicated by equality saturation (egg e-graph, one persistent e-graph per task) before constant fitting and evaluation, rejected semantic duplicates are shown to the model as already tried, and survivors get fitted constants and enter a MAP-Elites grid archive; the incumbent fsamp:k does the same minus the e-graph (only literal repeats skipped). Both make at most k=6 model calls per task. Utility is pass (hidden-point normalized MSE < 1e-6 on a 26-task Feynman-law symbolic-regression suite); egg stands as is, pyribs is replaced by a built-in grid archive and PySR by a built-in Nelder-Mead constant fit, as neither fits in a Rust build (Python / Julia). The proposed 150-sample AlphaEvolve test is shrunk to 6 samples per task.",
+  "suite": "bench/integrations/combo-egraph-qd-archive/suite (new, dev split)",
+  "metrics": [
+    {
+      "name": "pass",
+      "kind": "bernoulli"
+    },
+    {
+      "name": "cost_usd",
+      "kind": "continuous"
+    }
+  ],
+  "utility": "pass",
+  "incumbent": "without",
+  "arm": "with",
+  "measure": "bash bench/integrations/combo-egraph-qd-archive/measure.sh",
+  "tasks": [
+    "I.6.2",
+    "I.8.14",
+    "I.10.7",
+    "I.12.1",
+    "I.12.2",
+    "I.12.11",
+    "I.13.4",
+    "I.14.3",
+    "I.14.4",
+    "I.15.3x",
+    "I.18.4",
+    "I.25.13",
+    "I.27.6",
+    "I.29.4",
+    "I.30.3",
+    "I.34.27",
+    "I.37.4",
+    "I.39.1",
+    "I.40.1",
+    "I.43.31",
+    "II.3.24",
+    "II.4.23",
+    "II.11.3",
+    "II.34.2a",
+    "III.4.32",
+    "III.15.12"
+  ]
+}

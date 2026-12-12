@@ -10,6 +10,7 @@
 //! * `evidence` model-written scripts that throng executes itself
 //! * `collective` the `refute:k`, `claims:k` and `collective:k` arms
 //! * `runner`   arm x task x trial, resume, output files and result rows
+//! * `formula` `fsamp:k` and `fsamp-eg:k`: formula search with and without e-graph dedupe
 //! * `report`   summary.md from results.jsonl
 //! * `heldout`  the lock on `split = "test"` suites
 //! * `sweep`    one arm at several sizes: pass rate against spend
@@ -21,6 +22,7 @@ pub mod cluster;
 pub mod collective;
 pub mod evidence;
 pub mod failure;
+pub mod formula;
 pub mod heldout;
 pub mod python;
 pub mod report;
