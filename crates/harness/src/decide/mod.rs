@@ -13,6 +13,7 @@ pub mod engine;
 pub mod evidence;
 pub mod expr;
 pub mod gate;
+pub mod search;
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -46,11 +47,22 @@ pub struct Params {
     pub seed: u64,
     pub batch: u64,
     pub top_two_beta: f64,
+    /// `decide novel`: a proposal is accepted only below this token-set
+    /// Jaccard similarity to every tried or pending arm (default 0.35).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub novelty_jaccard: Option<f64>,
+    /// `decide novel`: trials of non-incumbent arms after which a best
+    /// P(lift) below `novel_min_lift` triggers it (default 100).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub novel_budget: Option<u64>,
+    /// Default 0.2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub novel_min_lift: Option<f64>,
 }
 
 impl Default for Params {
     fn default() -> Self {
-        Params { adopt_prob: 0.95, reject_prob: 0.01, min_trials: 20, mc_samples: 20_000, seed: 1, batch: 10, top_two_beta: 0.5 }
+        Params { adopt_prob: 0.95, reject_prob: 0.01, min_trials: 20, mc_samples: 20_000, seed: 1, batch: 10, top_two_beta: 0.5, novelty_jaccard: None, novel_budget: None, novel_min_lift: None }
     }
 }
 
@@ -98,7 +110,7 @@ impl Spec {
             }
         }
         let p = &self.params;
-        for (k, v) in [("adopt_prob", p.adopt_prob), ("reject_prob", p.reject_prob), ("top_two_beta", p.top_two_beta)] {
+        for (k, v) in [("adopt_prob", p.adopt_prob), ("reject_prob", p.reject_prob), ("top_two_beta", p.top_two_beta), ("novelty_jaccard", p.novelty_jaccard.unwrap_or(0.35)), ("novel_min_lift", p.novel_min_lift.unwrap_or(0.2))] {
             if !(0.0..=1.0).contains(&v) {
                 bail!("params.{k} must be between 0 and 1");
             }
@@ -361,6 +373,8 @@ pub(crate) fn round_params(p: &mut Params) {
     p.adopt_prob = round(p.adopt_prob);
     p.reject_prob = round(p.reject_prob);
     p.top_two_beta = round(p.top_two_beta);
+    p.novelty_jaccard = p.novelty_jaccard.map(round);
+    p.novel_min_lift = p.novel_min_lift.map(round);
 }
 
 /// Load a record, checking that its content hashes to its id.

@@ -62,6 +62,29 @@ pub enum DecideCmd {
         #[arg(long, default_value = ".")]
         root: PathBuf,
     },
+    /// Register composed candidates from arms with P(lift) >= 0.5 and a composable tag.
+    Compose {
+        slug: String,
+        /// Where goal files of feature compositions go (default: .throng/decide/<slug>/goals).
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long, default_value = ".")]
+        root: PathBuf,
+    },
+    /// When the tried arms have failed, ask a model for structurally different architectures.
+    Novel {
+        slug: String,
+        #[arg(long, default_value = "claude-code/sonnet")]
+        model: String,
+        /// Number of architectures to ask for.
+        #[arg(long, default_value_t = 3)]
+        k: usize,
+        /// Where goal files go (default: .throng/decide/<slug>/novel).
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long, default_value = ".")]
+        root: PathBuf,
+    },
     /// One record, or the list of records.
     Show {
         slug: String,
@@ -146,8 +169,54 @@ fn metric(s: &str) -> Result<Metric> {
     Ok(Metric { name: name.into(), kind })
 }
 
+/// `run`, plus the subcommands that call a model.
+pub async fn run_async(cmd: DecideCmd) -> Result<i32> {
+    let DecideCmd::Novel { slug, model, k, out, root } = cmd else { return run(cmd) };
+    use throng_harness::decide::search::{self, NovelOpts, NovelOutcome};
+    use throng_harness::eval::ModelRef;
+    use throng_harness::llm::{build_provider, sched::LlmScheduler};
+    use throng_harness::session::config::{Config, ModelSpec};
+    // Nothing is spent unless the latest record triggers it.
+    if search::novel_trigger(&root, &slug)?.is_none() {
+        println!("not triggered: some arm still has a chance, or the budget is not used up");
+        return Ok(0);
+    }
+    throng_harness::session::mock::register_from_env();
+    let spec = ModelSpec::parse(&model).ok_or_else(|| anyhow!("not a model: '{model}'"))?;
+    let cfg = Config::load(&std::env::current_dir()?).provider_config(&spec);
+    let sched = LlmScheduler::new();
+    sched.add_lane(&spec.provider, build_provider(&cfg)?, 1, cfg.rpm);
+    let mref = ModelRef { label: spec.label(), lane: spec.provider.clone(), model: spec.model.clone(), num_ctx: None };
+    match search::novel(&root, &slug, &sched, &mref, &NovelOpts { k, out }).await? {
+        NovelOutcome::NotTriggered => println!("not triggered"),
+        NovelOutcome::Proposed { reason, accepted, rejected } => {
+            println!("triggered: {reason}");
+            for (arm, p) in &accepted {
+                println!("accepted {arm}: {}", p.display());
+            }
+            for r in &rejected {
+                println!("rejected {}: nearest {} (Jaccard {:.3})", r.name, r.nearest, r.jaccard);
+            }
+        }
+    }
+    Ok(0)
+}
+
 pub fn run(cmd: DecideCmd) -> Result<i32> {
     match cmd {
+        DecideCmd::Novel { .. } => return Err(anyhow!("novel calls a model: use run_async")),
+        DecideCmd::Compose { slug, out, root } => {
+            let r = decide::search::compose(&root, &slug, out.as_deref())?;
+            for c in &r.composed {
+                println!("composed {} ({}){}", c.arm, c.kind, c.goal.as_ref().map_or(String::new(), |g| format!(": {}", g.display())));
+            }
+            for s in &r.skipped {
+                println!("skipped {s}");
+            }
+            if r.composed.is_empty() {
+                println!("nothing to compose");
+            }
+        }
         DecideCmd::Init { slug, objective, utility, incumbent, metrics, constraints, root } => {
             let metrics = metrics.iter().map(|m| metric(m)).collect::<Result<_>>()?;
             let spec = Spec { objective, utility, incumbent, metrics, constraints, params: Params::default() };

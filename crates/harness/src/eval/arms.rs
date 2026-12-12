@@ -293,6 +293,7 @@ static REGISTRY: LazyLock<Mutex<BTreeMap<String, Factory>>> = LazyLock::new(|| {
     m.insert("refute".into(), Arc::new(|p: &str| Ok(super::collective::refute_arm(count(p)?))));
     m.insert("claims".into(), Arc::new(|p: &str| Ok(super::collective::claims_arm(count(p)?))));
     m.insert("collective".into(), Arc::new(|p: &str| Ok(super::collective::collective_arm(count(p)?, crate::models::home_dir(), throng_engine::default_data_dir()))));
+    m.insert("then".into(), Arc::new(then_arm));
     Mutex::new(m)
 });
 
@@ -402,5 +403,41 @@ impl Arm for Samples {
         let i = majority(&keys).unwrap_or(0);
         ctx.note(json!({"picked": i, "why": "majority", "answers": keys}));
         Ok(ctx.output(samples.swap_remove(i)))
+    }
+}
+
+/// `then:<stage>+<generator>`, e.g. `then:refute:3+sc:5`: the generator arm
+/// answers, then the stage arm runs on the same task with that answer shown as
+/// an earlier attempt to check. One budget covers both; the stage's answer is
+/// the result. Built by `throng decide compose`.
+fn then_arm(p: &str) -> Result<Arc<dyn Arm>> {
+    let (stage, generator) = p.split_once('+').ok_or_else(|| anyhow::anyhow!("expected then:<stage>+<generator>, as in then:refute:3+sc:5 (got 'then:{p}')"))?;
+    if stage.starts_with("then:") || generator.starts_with("then:") {
+        bail!("then does not nest");
+    }
+    Ok(Arc::new(Then { stage: arm(stage)?, generator: arm(generator)?, name: format!("then:{p}") }))
+}
+
+struct Then {
+    stage: Arc<dyn Arm>,
+    generator: Arc<dyn Arm>,
+    name: String,
+}
+
+#[async_trait::async_trait]
+impl Arm for Then {
+    fn name(&self) -> String {
+        self.name.clone()
+    }
+
+    async fn solve(&self, task: &Task, ctx: &ArmCtx) -> Result<ArmOutput> {
+        let first = self.generator.solve(task, ctx).await?;
+        if first.answer_text.trim().is_empty() {
+            return Ok(first);
+        }
+        let mut second = task.clone();
+        second.prompt = format!("{}\n\nAn earlier attempt answered:\n{}\n\nCheck that attempt independently and give your own final answer.", task.prompt, first.answer_text);
+        ctx.note(json!({"then": self.name, "generator_answer": first.answer_text}));
+        self.stage.solve(&second, ctx).await
     }
 }

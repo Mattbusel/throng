@@ -14,6 +14,8 @@ throng decide import <slug> --results <file.jsonl>
 throng decide run <slug>
 throng decide replay <slug> <id>          # exit 3 if it does not replay
 throng decide show <slug> [<id>]
+throng decide compose <slug> [--out DIR]
+throng decide novel <slug> [--model claude-code/sonnet] [--k 3] [--out DIR]
 throng gate --slug <slug> --decision <id> --tag <tag> [--rescore <k>] [--json]
 ```
 
@@ -94,6 +96,60 @@ exits 3:
 command and runs it in the root. The command's last output line must be a JSON
 object of metrics. Rows without one are skipped and counted. These commands come
 from the imported results file, so only rescore evidence you trust to execute.
+
+## Composition and novelty (architecture search)
+
+Both read the latest decision record (run `throng decide run` first); library
+entry points are `decide::search::{compose, novel, novel_trigger, jaccard}`.
+Neither changes a statistic: they register candidates, write goal files and
+append `hypothesis` rows.
+
+### `decide compose`
+
+Parents are non-incumbent arms with P(lift) >= 0.5 in the latest record that
+are not in its `rejected` list (so a rejected arm is never composed) and that
+are not themselves compositions (tag `parent:`). A parent declares how it
+composes with a `composable:<kind>` tag:
+
+| kind | pairs | composed arm |
+|---|---|---|
+| `stage` + `generator` | an eval arm that checks another's answer (e.g. `refute:3`) with a generator arm (e.g. `sc:5`) | `then:refute:3+sc:5`, built by the `then:<stage>+<generator>` eval arm: the generator answers, then the stage runs on the same task with that answer shown as an earlier attempt, one budget for both |
+| `feature` + `feature` | two integrations behind independent cargo features, each with a `feature:<name>` tag | `compose:<a>+<b>` and a goal file `compose-<a>+<b>.sonnet.txt` in `--out` (default `.throng/decide/<slug>/goals/`) that enables both features and names the `throng eval` measurement |
+
+The composed arm has origin `throng`, a description naming both parents and the
+rule, and tags `parent:<a> parent:<b>` only (it authorizes nothing until
+adopted on its own measurements). Stage/generator names must be valid eval arms;
+others are skipped and reported. Existing arms are not re-registered.
+
+### `decide novel`
+
+Triggers on the latest record when either holds, else prints "not triggered"
+and spends nothing:
+
+* a family (tag `family:<x>`) whose every non-incumbent arm has `n >= min_trials`
+  and P(best) < 0.05;
+* the best non-incumbent P(lift) is below `novel_min_lift` after at least
+  `novel_budget` trials of non-incumbent arms.
+
+The model gets the objective, utility, per-arm evidence (n, mean utility,
+P(best), P(lift), mean of metrics whose name contains `cost`) and every tried or
+pending arm's description, and is asked for `--k` architectures that differ in
+information flow, verification signal, search procedure or division of labor,
+each with name, description, mechanism, measurable test and why it should
+succeed where the tried arms failed (a JSON array).
+
+Novelty check: the description and the mechanism are each compared, and their
+concatenation too, by token-set Jaccard (lowercase alphanumeric words) with
+the description of every candidate of the slug and every proposal accepted
+before. The proposal is rejected if any similarity is >= `novelty_jaccard`
+(default **0.35**). Accepted proposals become `<out>/novel-<name>.sonnet.txt`
+(default `.throng/decide/<slug>/novel/`) and a `hypothesis` row on the incumbent
+with task `novel:<arm>` (so no unmeasured arm is created). Every accepted and
+rejected proposal, with its nearest neighbour and similarity, is appended to
+`.throng/decide/<slug>/novel.jsonl`.
+
+Optional `[params]` (omitted from records unless set): `novelty_jaccard` 0.35,
+`novel_budget` 100, `novel_min_lift` 0.2.
 
 ## What this does not protect against
 

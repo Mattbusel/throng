@@ -451,7 +451,7 @@ fn main() {
                     Cmd::Evolve(a) => evolve_cli::run(a, cli.data_dir.clone()).await,
                     Cmd::Eval { cmd } => eval_cli::run(cmd).await,
                     Cmd::Objective { cmd } => objective_cli::run(cmd),
-                    Cmd::Decide { cmd } => decide_cli::run(cmd),
+                    Cmd::Decide { cmd } => decide_cli::run_async(cmd).await,
                     Cmd::Gate(a) => decide_cli::gate(a),
                     Cmd::Scout { cmd } => scout_cli::run(cmd).await,
                     Cmd::Models { cmd, all, json } => cli::models(cmd, all, json, cli.data_dir.clone()).await,
