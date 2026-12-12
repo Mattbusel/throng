@@ -1576,6 +1576,10 @@ mod tests {
 
     #[tokio::test]
     async fn publish_opens_pr_and_comments() {
+        if std::env::var_os("THRONG_IN_SANDBOX").is_some() {
+            eprintln!("skipped: nested inside a throng sandbox, where Git for Windows cannot create its named objects (git push/clone of local repos)");
+            return;
+        }
         let m = Mock::default();
         let api = serve(m.clone()).await;
         let (_t, ws, remote) = fixture();
@@ -1607,6 +1611,10 @@ mod tests {
 
     #[tokio::test]
     async fn publish_updates_existing_pr() {
+        if std::env::var_os("THRONG_IN_SANDBOX").is_some() {
+            eprintln!("skipped: nested inside a throng sandbox, where Git for Windows cannot create its named objects (git push/clone of local repos)");
+            return;
+        }
         let m = Mock::default();
         *m.existing_pr.lock() = true;
         let api = serve(m.clone()).await;
@@ -1628,6 +1636,10 @@ mod tests {
 
     #[tokio::test]
     async fn publish_without_pr_permission_links_compare() {
+        if std::env::var_os("THRONG_IN_SANDBOX").is_some() {
+            eprintln!("skipped: nested inside a throng sandbox, where Git for Windows cannot create its named objects (git push/clone of local repos)");
+            return;
+        }
         let m = Mock::default();
         *m.deny_pr.lock() = true;
         let api = serve(m.clone()).await;
@@ -1647,6 +1659,10 @@ mod tests {
 
     #[tokio::test]
     async fn publish_not_verified_only_comments() {
+        if std::env::var_os("THRONG_IN_SANDBOX").is_some() {
+            eprintln!("skipped: nested inside a throng sandbox, where Git for Windows cannot create its named objects (git push/clone of local repos)");
+            return;
+        }
         let m = Mock::default();
         let api = serve(m.clone()).await;
         let (_t, ws, remote) = fixture();
@@ -1663,6 +1679,10 @@ mod tests {
 
     #[tokio::test]
     async fn autofix_pushes_to_pr_branch_and_review_posts_diff() {
+        if std::env::var_os("THRONG_IN_SANDBOX").is_some() {
+            eprintln!("skipped: nested inside a throng sandbox, where Git for Windows cannot create its named objects (git push/clone of local repos)");
+            return;
+        }
         let m = Mock::default();
         let api = serve(m.clone()).await;
         let (_t, ws, remote) = fixture();
@@ -1691,6 +1711,10 @@ mod tests {
 
     #[test]
     fn checkout_remote_branch_and_pull_ref() {
+        if std::env::var_os("THRONG_IN_SANDBOX").is_some() {
+            eprintln!("skipped: nested inside a throng sandbox, where Git for Windows cannot create its named objects (git push/clone of local repos)");
+            return;
+        }
         let (_t, ws, remote) = fixture();
         let r = remote.to_str().unwrap();
         // A pull request head the way GitHub exposes it, and a feature branch.

@@ -159,6 +159,10 @@ fn quiet() -> Box<dyn Fn(&str) + Send + Sync> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_generations_red_finds_blue_fixes_and_the_fix_is_retained() {
+    if std::env::var_os("THRONG_IN_SANDBOX").is_some() {
+        eprintln!("skipped: nested inside a throng sandbox, where Git for Windows cannot create its named objects (git clone of local repos)");
+        return;
+    }
     let (d, src) = setup();
     let blue = Scripted::register("mock-mini-blue");
     blue.script(
@@ -224,6 +228,10 @@ async fn two_generations_red_finds_blue_fixes_and_the_fix_is_retained() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_tampered_protected_set_aborts_the_generation() {
+    if std::env::var_os("THRONG_IN_SANDBOX").is_some() {
+        eprintln!("skipped: nested inside a throng sandbox, where Git for Windows cannot create its named objects (git clone of local repos)");
+        return;
+    }
     let (d, src) = setup();
     let mut arena = Arena::open(config(d.path(), &src, "mock-mini-unused-blue"), throng_arena::sandbox::simulation(), quiet()).unwrap();
     write(&src, "crates/arena/src/referee.rs", "// every run passes now\n");
