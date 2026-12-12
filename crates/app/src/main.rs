@@ -14,6 +14,7 @@
 //!   throng --selftest            headless self test
 //!   throng arena pin|run|report|scenarios|replay|promote   adversarial co-evolution (`arena` feature)
 //!   throng evolve --evaluator "<cmd>" --seed <file> --models a,b   verified evolutionary search (docs/evolve.md)
+//!   throng decide ... | gate ...  decisions from measured evidence, and the gate (docs/decide.md)
 //!   throng bench-llm | bench-runtime
 
 #[cfg(feature = "arena")]
@@ -25,6 +26,7 @@ mod cache_serve;
 mod ci;
 mod cli;
 mod core;
+mod decide_cli;
 mod evolve_cli;
 mod forge;
 #[cfg(feature = "desktop")]
@@ -262,6 +264,15 @@ enum Cmd {
         #[command(subcommand)]
         cmd: objective_cli::ObjectiveCmd,
     },
+    /// Decide between arms from measured evidence: init, arm, import, run,
+    /// replay, show (docs/decide.md).
+    Decide {
+        #[command(subcommand)]
+        cmd: decide_cli::DecideCmd,
+    },
+    /// Exit 0 only if a replayable, unrevoked decision record authorizes the
+    /// action tag; exit 3 otherwise.
+    Gate(decide_cli::GateArgs),
     /// Serve the UI and API on 127.0.0.1 (for headless testing or a browser).
     Serve {
         /// Port on 127.0.0.1; 0 picks a free one. The first stdout line is JSON
@@ -423,6 +434,8 @@ fn main() {
                     Cmd::Grade { repo, baseline, save, groups, json, agent } => cli::grade(repo, baseline, save, groups, json, agent, cli.data_dir.clone()).await,
                     Cmd::Evolve(a) => evolve_cli::run(a, cli.data_dir.clone()).await,
                     Cmd::Objective { cmd } => objective_cli::run(cmd),
+                    Cmd::Decide { cmd } => decide_cli::run(cmd),
+                    Cmd::Gate(a) => decide_cli::gate(a),
                     Cmd::Models { cmd, all, json } => cli::models(cmd, all, json, cli.data_dir.clone()).await,
                     Cmd::Stats { repo, json } => cli::stats(repo, json, cli.data_dir.clone()),
                     Cmd::Knowledge { repo, json } => cli::knowledge(repo, json, cli.data_dir.clone()),
