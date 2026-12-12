@@ -36,7 +36,8 @@ and `throng_gate`; the Rust entry points are
 
 `[params]` (change them by editing `spec.toml`): `adopt_prob` 0.95,
 `reject_prob` 0.01, `min_trials` 20, `mc_samples` 20000, `seed` 1, `batch` 10,
-`top_two_beta` 0.5.
+`top_two_beta` 0.5, `pairing` ("paired", the default when tasks overlap, or
+"unpaired").
 
 ## Evidence
 
@@ -59,6 +60,22 @@ counted in the record and change no statistic.
 
 * bernoulli metric: Beta(1 + successes, 1 + failures). Continuous metric:
   Bayesian bootstrap of the mean.
+* **Paired lift (engine `decide-2`).** Evidence rows carry task ids. The lift
+  of an arm over the incumbent is computed on the tasks both measured, so task
+  difficulty cannot leak into it (a task measured several times is averaged first, and counts only when
+  both arms have the same number of rows for it). Per task the difference d = utility(arm) - utility(incumbent)
+  of the task's mean metrics. With only bernoulli metrics, b = tasks with d > 0
+  and c = tasks with d < 0; ties carry no information and
+  P(lift) = P(theta > 0.5) under Beta(1 + b, 1 + c), computed exactly
+  (b=3, c=0 gives 0.9375). With a continuous metric, P(lift) is P(mean d > 0)
+  under a Bayesian bootstrap of the per-task differences. `min_trials` counts
+  paired tasks. For P(best) a paired arm's utility is the incumbent's draw plus
+  the bootstrap mean of d, so arms are compared through the tasks they share
+  with the incumbent. Each arm's stats say which path was used (`lift_path`:
+  paired, unpaired, incumbent, none) with `n_paired`, `b`, `c`, `mean_diff` and
+  `paired_tasks`. An arm with no task in common with the incumbent, an
+  unmeasured incumbent, or `pairing = "unpaired"` keeps the unpaired path
+  (Beta/bootstrap of each arm's own rows, compared draw by draw).
 * `mc_samples` seeded draws (xoshiro256**) give, per arm: P(best among
   feasible arms), P(utility > incumbent's), P(feasible), mean utility and
   5%/95% quantiles.
@@ -87,6 +104,14 @@ exits 3:
 | `record` | the record is missing or does not hash to its id |
 | `evidence` | the evidence prefix is shorter, edited or unchained |
 | `replay` | recomputing from the stored spec, candidates and params differs, or the engine version changed |
+
+Engine change and old records: `ENGINE_VERSION` is `decide-2`. A record made by
+`decide-1` is not recomputed: `replay` and the gate fail with `record was made
+by engine decide-1, this is decide-2` (check `replay`). The record stays
+readable and hash-valid. Running `decide run` again on the same slug writes a
+new record under the new engine (its id differs because the engine version and
+the new per-arm fields are part of the content), and the gate then checks that
+one. discover records name the decide engine too and report the same way.
 | `tag` | the tag is not in `authorized_tags` |
 | `revoked` | a later record (more evidence, or written later on the same evidence) revokes the tag |
 | `revocation` | some record of the slug is altered, so revocations cannot be trusted |

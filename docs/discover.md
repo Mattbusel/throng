@@ -130,6 +130,23 @@ Actions are taken greedily by score while `value > min_value`, they fit what is
 left of `H` and `B`, and at most `max_actions`. Drops cost nothing and are always
 included. `hold` is added when no measure or build was chosen.
 
+## Paired allocation (engine `discover-2`)
+
+`decide` computes lift on the tasks both arms measured, so `discover` allocates
+measurements to make both arms of a comparison cover the same tasks. For a
+measure action of an arm (spec `pairing` not "unpaired"), the `n` trials are, in
+order: the task ids the incumbent has and the arm lacks (sorted, listed in
+`pair.tasks`), then `pair.new_tasks` tasks new for both. For the incumbent, the
+reference is the tasks of the live challengers. A measure action with
+`new_tasks > 0` always comes with the matching action for the other arm
+(`pair.with_arm`, same `new_tasks`, `pair.counted_in` naming the action that
+carries the cost), so new tasks are never run by one arm only. The cost of the
+action includes the other arm's cost for the new tasks. `P_reach` counts
+`n_paired + n` against `min_trials`, as decide does. Actions of a slug with
+`pairing = "unpaired"` carry no `pair`. Old discover records report an engine
+change when replayed (`discover-1` / `decide-1`); `discover next` writes a new
+record.
+
 ## Early rejection (anytime-valid)
 
 Per non-incumbent arm, the per-row utility is clipped to a fixed range

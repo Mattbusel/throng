@@ -18,7 +18,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-pub const ENGINE_VERSION: &str = "discover-1";
+pub const ENGINE_VERSION: &str = "discover-2";
 /// The slug `throng gate --slug discover` checks.
 pub const GATE_SLUG: &str = "discover";
 

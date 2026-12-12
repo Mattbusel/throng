@@ -58,11 +58,15 @@ pub struct Params {
     /// Default 0.2.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub novel_min_lift: Option<f64>,
+    /// "paired" (the default when tasks overlap) or "unpaired": whether an
+    /// arm's lift over the incumbent is computed on the tasks both measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pairing: Option<String>,
 }
 
 impl Default for Params {
     fn default() -> Self {
-        Params { adopt_prob: 0.95, reject_prob: 0.01, min_trials: 20, mc_samples: 20_000, seed: 1, batch: 10, top_two_beta: 0.5, novelty_jaccard: None, novel_budget: None, novel_min_lift: None }
+        Params { adopt_prob: 0.95, reject_prob: 0.01, min_trials: 20, mc_samples: 20_000, seed: 1, batch: 10, top_two_beta: 0.5, novelty_jaccard: None, novel_budget: None, novel_min_lift: None, pairing: None }
     }
 }
 
@@ -114,6 +118,9 @@ impl Spec {
             if !(0.0..=1.0).contains(&v) {
                 bail!("params.{k} must be between 0 and 1");
             }
+        }
+        if !matches!(p.pairing.as_deref(), None | Some("paired") | Some("unpaired")) {
+            bail!("params.pairing must be \"paired\" or \"unpaired\"");
         }
         if !(100..=1_000_000).contains(&p.mc_samples) {
             bail!("params.mc_samples must be between 100 and 1000000");

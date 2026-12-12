@@ -225,7 +225,7 @@ fn the_same_inputs_give_the_same_pinned_id() {
     };
     let id = make();
     assert_eq!(make(), id);
-    assert_eq!(id, "d-dbb13a4f04f8153f");
+    assert_eq!(id, "d-3fc7fb0789fef60a");
 }
 
 fn results_line(root: &Path, arm: &str, pass: bool, rescore: Option<&str>) -> String {

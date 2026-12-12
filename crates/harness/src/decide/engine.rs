@@ -9,7 +9,7 @@ use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const ENGINE_VERSION: &str = "decide-1";
+pub const ENGINE_VERSION: &str = "decide-2";
 
 /// xoshiro256** seeded by SplitMix64.
 pub struct Rng([u64; 4]);
@@ -94,6 +94,19 @@ pub struct ArmStats {
     /// None also when the incumbent has no measurements.
     pub p_lift: Option<f64>,
     pub p_feasible: Option<f64>,
+    /// How p_lift (and the arm's utility relative to the incumbent) was
+    /// computed: "paired" (tasks both arms measured), "unpaired", "incumbent"
+    /// or "none" (no measurements).
+    pub lift_path: String,
+    /// Tasks both the arm and the incumbent measured (paired path; else 0).
+    pub n_paired: u64,
+    /// Paired tasks where the arm beat the incumbent / the incumbent beat the arm.
+    pub b: u64,
+    pub c: u64,
+    /// Mean per-task utility difference (arm minus incumbent) on the paired tasks.
+    pub mean_diff: Option<f64>,
+    /// The tasks used by the paired path.
+    pub paired_tasks: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -118,11 +131,51 @@ pub(crate) enum Posterior {
     Bootstrap(Vec<f64>),
 }
 
+/// An arm against the incumbent on the tasks both measured.
+pub(crate) struct Paired {
+    pub(crate) b: u64,
+    pub(crate) c: u64,
+    pub(crate) tasks: Vec<String>,
+    /// Per-task utility difference (arm minus incumbent), in task order.
+    pub(crate) deltas: Vec<f64>,
+}
+
 pub(crate) struct Arm {
     pub(crate) name: String,
     pub(crate) n: u64,
     /// One per spec metric; empty without measurements.
     pub(crate) post: Vec<Posterior>,
+    /// Set for a non-incumbent arm sharing tasks with the measured incumbent.
+    pub(crate) paired: Option<Paired>,
+}
+
+impl Arm {
+    /// Trials that count towards `min_trials`: paired tasks on the paired path.
+    pub(crate) fn n_eff(&self) -> u64 {
+        self.paired.as_ref().map_or(self.n, |p| p.tasks.len() as u64)
+    }
+}
+
+/// Mean of `xs` under Bayesian bootstrap weights.
+fn boot_mean(xs: &[f64], rng: &mut Rng) -> f64 {
+    let (mut sum, mut total) = (0.0, 0.0);
+    for x in xs {
+        let w = rng.gamma(1.0);
+        sum += w * x;
+        total += w;
+    }
+    sum / total
+}
+
+/// P(theta > 0.5) under Beta(1 + b, 1 + c), exactly: P(Binomial(b + c + 1, 1/2) <= b).
+pub(crate) fn p_theta_above_half(b: u64, c: u64) -> f64 {
+    let n = b + c + 1;
+    let mut ln_fact = vec![0.0f64; n as usize + 1];
+    for i in 1..=n as usize {
+        ln_fact[i] = ln_fact[i - 1] + (i as f64).ln();
+    }
+    let ln2 = std::f64::consts::LN_2;
+    (0..=b as usize).map(|k| (ln_fact[n as usize] - ln_fact[k] - ln_fact[n as usize - k] - n as f64 * ln2).exp()).sum::<f64>().min(1.0)
 }
 
 pub(crate) struct Model<'a> {
@@ -142,15 +195,7 @@ impl Model<'_> {
             .iter()
             .map(|p| match p {
                 Posterior::Beta(a, b) => rng.beta(*a, *b),
-                Posterior::Bootstrap(xs) => {
-                    let (mut sum, mut total) = (0.0, 0.0);
-                    for x in xs {
-                        let w = rng.gamma(1.0);
-                        sum += w * x;
-                        total += w;
-                    }
-                    sum / total
-                }
+                Posterior::Bootstrap(xs) => boot_mean(xs, rng),
             })
             .collect();
         let get = |v: &str| self.names.iter().position(|n| *n == v).map_or(f64::NAN, |i| values[i]);
@@ -165,6 +210,26 @@ impl Model<'_> {
 /// The best draw, feasible before infeasible; ties go to the first.
 fn best(draws: &[Draw]) -> Option<Draw> {
     draws.iter().copied().reduce(|b, d| if (d.1, d.2) > (b.1, b.2) { d } else { b })
+}
+
+/// Per-task (utility of the task's mean metrics, rows) of an arm.
+fn task_utils(model: &Model, spec: &Spec, rows: &[Row], arm: &str) -> BTreeMap<String, (f64, u64)> {
+    let mut sums: BTreeMap<&str, (Vec<f64>, f64)> = BTreeMap::new();
+    for r in rows.iter().filter(|r| r.arm == arm && r.kind == Kind::Measurement && model.names.iter().all(|m| r.metrics.contains_key(*m))) {
+        let e = sums.entry(r.task.as_str()).or_insert_with(|| (vec![0.0; spec.metrics.len()], 0.0));
+        for (j, m) in spec.metrics.iter().enumerate() {
+            e.0[j] += r.metrics[&m.name];
+        }
+        e.1 += 1.0;
+    }
+    sums.into_iter()
+        .map(|(t, (s, k))| {
+            let vals: Vec<f64> = s.iter().map(|x| x / k).collect();
+            let get = |v: &str| model.names.iter().position(|n| *n == v).map_or(f64::NAN, |i| vals[i]);
+            (t.to_string(), (model.utility.eval(&get), k as u64))
+        })
+        .filter(|(_, (u, _))| u.is_finite())
+        .collect()
 }
 
 /// The arms (candidates, the incumbent and every arm with rows, sorted by
@@ -199,9 +264,35 @@ pub(crate) fn build<'a>(spec: &'a Spec, candidates: &[Candidate], rows: &[Row]) 
                     })
                     .collect()
             };
-            Arm { name: name.to_string(), n: own.len() as u64, post }
+            Arm { name: name.to_string(), n: own.len() as u64, post, paired: None }
         })
         .collect();
+    let mut arms = arms;
+    if spec.params.pairing.as_deref() != Some("unpaired") {
+        if let Some(inc) = arms.iter().position(|a| a.name == spec.incumbent && a.n > 0) {
+            let base = task_utils(&model, spec, rows, &spec.incumbent);
+            for i in 0..arms.len() {
+                if i == inc || arms[i].n == 0 {
+                    continue;
+                }
+                let mine = task_utils(&model, spec, rows, &arms[i].name);
+                let (mut tasks, mut deltas, mut b, mut c) = (Vec::new(), Vec::new(), 0, 0);
+                for (t, (u, k)) in &mine {
+                    // A task counts when both arms ran it the same number of times.
+                    if let Some((v, _)) = base.get(t).filter(|(_, bk)| bk == k) {
+                        let d = u - v;
+                        b += (d > 0.0) as u64;
+                        c += (d < 0.0) as u64;
+                        tasks.push(t.clone());
+                        deltas.push(d);
+                    }
+                }
+                if !tasks.is_empty() {
+                    arms[i].paired = Some(Paired { b, c, tasks, deltas });
+                }
+            }
+        }
+    }
     Ok((model, arms))
 }
 
@@ -216,10 +307,24 @@ pub fn decide(spec: &Spec, candidates: &[Candidate], rows: &[Row]) -> Result<Out
     let mut utils: Vec<Vec<f64>> = vec![Vec::new(); k];
     let (mut wins, mut lifts, mut feas) = (vec![0u64; k], vec![0u64; k], vec![0u64; k]);
     let mut draws = Vec::with_capacity(k);
+    let mut paired_lifts = vec![0u64; k];
     for _ in 0..p.mc_samples {
         draws.clear();
+        let inc_draw = match inc {
+            Some(i) => Some(model.draw(i, &arms[i], &mut rng)?),
+            None => None,
+        };
         for (i, a) in arms.iter().enumerate().filter(|(_, a)| a.n > 0) {
-            let d = model.draw(i, a, &mut rng)?;
+            let mut d = match (inc, inc_draw) {
+                (Some(j), Some(d)) if j == i => d,
+                _ => model.draw(i, a, &mut rng)?,
+            };
+            if let (Some(pr), Some(base)) = (&a.paired, inc_draw) {
+                // Paired: the incumbent's draw plus the mean difference on shared tasks.
+                let delta = boot_mean(&pr.deltas, &mut rng);
+                paired_lifts[i] += (delta > 0.0) as u64;
+                d.2 = base.2 + delta;
+            }
             utils[i].push(d.2);
             feas[i] += d.1 as u64;
             draws.push(d);
@@ -228,12 +333,13 @@ pub fn decide(spec: &Spec, candidates: &[Candidate], rows: &[Row]) -> Result<Out
         if let Some((w, true, _)) = best(&draws) {
             wins[w] += 1;
         }
-        if let Some(base) = inc.and_then(|i| draws.iter().find(|d| d.0 == i)).map(|d| d.2) {
-            for d in &draws {
+        if let Some(base) = inc_draw.map(|d| d.2) {
+            for d in draws.iter().filter(|d| arms[d.0].paired.is_none()) {
                 lifts[d.0] += (d.2 > base) as u64;
             }
         }
     }
+    let all_bernoulli = spec.metrics.iter().all(|m| m.kind == MetricKind::Bernoulli);
     let samples = p.mc_samples as f64;
     let per_arm: Vec<ArmStats> = arms
         .iter()
@@ -244,6 +350,21 @@ pub fn decide(spec: &Spec, candidates: &[Candidate], rows: &[Row]) -> Result<Out
             let has = a.n > 0;
             let q = |f: f64| has.then(|| round(u[((u.len() - 1) as f64 * f).round() as usize]));
             let frac = |c: u64| has.then(|| round(c as f64 / samples));
+            let p_lift = match (&a.paired, inc.is_some()) {
+                (Some(pr), _) if all_bernoulli => Some(p_theta_above_half(pr.b, pr.c)),
+                (Some(_), _) => frac(paired_lifts[i]),
+                (None, true) => frac(lifts[i]),
+                _ => None,
+            };
+            let path = if !has {
+                "none"
+            } else if a.paired.is_some() {
+                "paired"
+            } else if inc == Some(i) {
+                "incumbent"
+            } else {
+                "unpaired"
+            };
             ArmStats {
                 arm: a.name.clone(),
                 n: a.n,
@@ -251,14 +372,20 @@ pub fn decide(spec: &Spec, candidates: &[Candidate], rows: &[Row]) -> Result<Out
                 q05: q(0.05),
                 q95: q(0.95),
                 p_best: frac(wins[i]),
-                p_lift: if inc.is_some() { frac(lifts[i]) } else { None },
+                p_lift,
                 p_feasible: frac(feas[i]),
+                lift_path: path.into(),
+                n_paired: a.paired.as_ref().map_or(0, |pr| pr.tasks.len() as u64),
+                b: a.paired.as_ref().map_or(0, |pr| pr.b),
+                c: a.paired.as_ref().map_or(0, |pr| pr.c),
+                mean_diff: a.paired.as_ref().map(|pr| round(pr.deltas.iter().sum::<f64>() / pr.deltas.len() as f64)),
+                paired_tasks: a.paired.as_ref().map(|pr| pr.tasks.clone()).unwrap_or_default(),
             }
         })
         .collect();
 
     // Action.
-    let enough = |i: usize| arms[i].n > 0 && arms[i].n >= p.min_trials;
+    let enough = |i: usize| arms[i].n > 0 && arms[i].n_eff() >= p.min_trials;
     let rejected: Vec<usize> = (0..k).filter(|&i| enough(i) && per_arm[i].p_best.is_some_and(|x| x < p.reject_prob)).collect();
     let top = wins.iter().copied().max().unwrap_or(0);
     let adopted = (0..k).find(|&i| {
