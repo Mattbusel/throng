@@ -8,6 +8,9 @@ throng eval run --suite <dir> --arm single --arm sc:5 --models ollama/qwen3.5:9b
     [--trials N] [--budget-calls K] [--budget-tokens T] [--limit N] [--tasks id,..] \
     [--budget-usd X] [--cluster-model M] [--session-timeout-s S] \
     [--parallel P] [--out <dir>] [--seed S] [--max-output-tokens M]
+    [--decision <id> --decide-slug <slug>] [--root <dir>] [--resume]
+throng eval sweep --suite <dir> --arm-template sc-agent:{k} --k 1,2,4,8,16 --models <m,..> \
+    [--budget-usd-per-session X] [other run flags]
 throng eval rescore --suite <dir> --task <id> --output <output_file>
 throng eval report <out>
 ```
@@ -20,6 +23,7 @@ A folder with `suite.toml` and `tasks.jsonl`.
 name = "aime-mini"
 version = "1"
 checker = "exact-int"   # exact-int | exact-str | choice | python-io | python-func | command
+split = "dev"           # dev | val | test (held out); missing means dev
 prompt_template = "Solve:\n{prompt}"
 answer_format = "End with a line: ANSWER: <n>"
 timeout_s = 30
@@ -226,3 +230,45 @@ model list, budget, cluster model, session timeout or seed is refused.
 
 If some calls of a sampling arm fail, the arm answers from the rest and the row
 is still written; `call_errors` in its output file says how many failed.
+
+## Held-out suites
+
+Architecture search and tuning use `dev` suites; `val` confirms. A suite with
+`split = "test"` is held out, and `run` refuses to start it unless:
+
+* `--decision <id> --decide-slug <slug>` are given, and the gate
+  ([decide.md](decide.md)) passes under `--root` (default `.`) for the tag
+  `heldout:<suite name>:<arm>` of **every** `--arm`. `<arm>` is the name the
+  results use (`agent:60` is `agent`). The refusal names the failed check
+  (`decision`, `record`, `evidence`, `replay`, `tag`, `revoked`,
+  `revocation`). An adopted candidate authorizes the tags it was added with:
+  `throng decide arm <slug> sc-agent:4 ... --tag heldout:<suite>:sc-agent:4`.
+* it covers the whole suite. `--tasks` and `--limit` are refused, except with
+  `--resume` when `--out` already holds a run of this suite.
+
+`run.json` records `decision` and `decide_slug`; a run under another decision
+needs another `--out`. `rescore` and `report` are not restricted.
+
+The lock stops accidental use, not a determined one: it does not count earlier
+test runs (running each final configuration once is up to you), and whoever can
+edit `suite.toml` or the decision files can get around it.
+
+## Scaling sweep
+
+Matched budgets (above) compare arms at equal spend. `sweep` measures the other
+thing: what one arm reaches as it is scaled. It runs `--arm-template` with
+`{k}` replaced by each value of `--k` into `<out>/k<k>/` (an ordinary run
+folder), over the same tasks and seed. `--out` defaults to
+`.throng/eval/<suite>-sweep`.
+
+`--budget-usd-per-session X` gives the run at size k a `--budget-usd` of k*X per
+task, so it cannot be combined with `--budget-usd`. Other budgets are the same
+at every k. On a held-out suite the gate must pass for every k before any of
+them starts.
+
+`<out>/sweep.json` and `sweep.md` give per k: n, runs missing because they
+failed, pass rate with its 95% Wilson interval, and mean dollars, tokens and
+wall time per task. When the suite folder has `baselines.json`
+(`{"models": {name: {"score", "runs", "cost_usd"}}}`), each published single
+model is listed in the same table with `cost_usd / runs` as dollars per run.
+Those were measured by their publisher on the full problem set, not here.

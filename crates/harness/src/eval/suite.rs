@@ -22,12 +22,25 @@ impl Checker {
     }
 }
 
+/// Which part of the protocol a suite belongs to. A `test` suite is held out:
+/// see [`super::heldout`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Split {
+    #[default]
+    Dev,
+    Val,
+    Test,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SuiteMeta {
     pub name: String,
     #[serde(default, deserialize_with = "text")]
     pub version: String,
     pub checker: Checker,
+    #[serde(default)]
+    pub split: Split,
     /// The script of the `command` checker, run in the suite folder with the
     /// output file's path as its last argument.
     #[serde(default)]

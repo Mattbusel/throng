@@ -2,8 +2,9 @@
 
 use super::arms::{self, ArmCtx, Limits, ModelRef};
 use super::checkers::{self, Verdict};
+use super::heldout;
 use super::report;
-use super::suite::{Suite, Task};
+use super::suite::{Split, Suite, Task};
 use crate::llm::sched::LlmScheduler;
 use anyhow::{bail, Context, Result};
 use futures::StreamExt;
@@ -37,6 +38,13 @@ pub struct RunConfig {
     pub cluster_model: Option<ModelRef>,
     /// Wall-clock cap of one agent session.
     pub session_timeout_s: u64,
+    /// Project folder holding `.throng/decide`, for the held-out lock.
+    pub root: PathBuf,
+    /// Decision record and slug that unlock a `split = "test"` suite.
+    pub decision: Option<String>,
+    pub decide_slug: Option<String>,
+    /// Continue the run in `out`; a test suite takes `tasks` and `limit` only then.
+    pub resume: bool,
 }
 
 impl RunConfig {
@@ -56,6 +64,10 @@ impl RunConfig {
             budget_usd: None,
             cluster_model: None,
             session_timeout_s: super::agent::SESSION_TIMEOUT_S,
+            root: ".".into(),
+            decision: None,
+            decide_slug: None,
+            resume: false,
         }
     }
 }
@@ -113,6 +125,11 @@ pub struct RunInfo {
     /// Unix seconds.
     pub start: u64,
     pub end: Option<u64>,
+    /// The record that unlocked a held-out suite.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decide_slug: Option<String>,
 }
 
 fn default_session_timeout() -> u64 {
@@ -266,6 +283,12 @@ pub async fn run(cfg: RunConfig, sched: Arc<LlmScheduler>, models: Vec<ModelRef>
     if arm_list.is_empty() {
         bail!("no arms: pass --arm single");
     }
+    let held_out = suite.meta.split == Split::Test;
+    if held_out {
+        let names: Vec<String> = arm_list.iter().map(|a| a.name()).collect();
+        heldout::authorize(&suite, &cfg.root, cfg.decision.as_deref(), cfg.decide_slug.as_deref(), &names)?;
+        heldout::whole_suite(&suite, &cfg)?;
+    }
     if let Some(id) = cfg.tasks.iter().find(|id| suite.task(id).is_none()) {
         bail!("suite {} has no task '{id}'", suite.meta.name);
     }
@@ -296,6 +319,8 @@ pub async fn run(cfg: RunConfig, sched: Arc<LlmScheduler>, models: Vec<ModelRef>
         commit: commit(),
         start: now(),
         end: None,
+        decision: cfg.decision.clone().filter(|_| held_out),
+        decide_slug: cfg.decide_slug.clone().filter(|_| held_out),
     };
     if let Ok(s) = std::fs::read_to_string(out.join("run.json")) {
         let old: RunInfo = serde_json::from_str(&s).context("existing run.json")?;
@@ -308,9 +333,11 @@ pub async fn run(cfg: RunConfig, sched: Arc<LlmScheduler>, models: Vec<ModelRef>
             && old.cluster_model == info.cluster_model
             && old.session_timeout_s == info.session_timeout_s
             && old.max_output_tokens == info.max_output_tokens
-            && old.seed == info.seed;
+            && old.seed == info.seed
+            && old.decision == info.decision
+            && old.decide_slug == info.decide_slug;
         if !same {
-            bail!("{} holds a run with a different suite, models, budgets or seed; use another --out", out.display());
+            bail!("{} holds a run with a different suite, models, budgets, seed or decision; use another --out", out.display());
         }
         info.run_id = old.run_id;
         info.start = old.start;

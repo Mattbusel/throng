@@ -11,6 +11,8 @@
 //! * `collective` the `refute:k`, `claims:k` and `collective:k` arms
 //! * `runner`   arm x task x trial, resume, output files and result rows
 //! * `report`   summary.md from results.jsonl
+//! * `heldout`  the lock on `split = "test"` suites
+//! * `sweep`    one arm at several sizes: pass rate against spend
 
 pub mod agent;
 pub mod arms;
@@ -18,12 +20,15 @@ pub mod checkers;
 pub mod cluster;
 pub mod collective;
 pub mod evidence;
+pub mod heldout;
 pub mod python;
 pub mod report;
 pub mod runner;
 pub mod suite;
+pub mod sweep;
 
 pub use arms::{arm, register_arm, Arm, ArmCtx, ArmOutput, Limits, ModelRef};
 pub use checkers::Verdict;
 pub use runner::{rescore, run, RunConfig, RunReport};
-pub use suite::{Checker, Suite, Task};
+pub use suite::{Checker, Split, Suite, Task};
+pub use sweep::{sweep, SweepConfig, SweepReport};
