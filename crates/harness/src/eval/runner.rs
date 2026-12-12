@@ -1,0 +1,344 @@
+//! Run every arm on every task and trial, with resume and provenance.
+
+use super::arms::{self, ArmCtx, Limits, ModelRef};
+use super::checkers::{self, Verdict};
+use super::report;
+use super::suite::{Suite, Task};
+use crate::llm::sched::LlmScheduler;
+use anyhow::{bail, Context, Result};
+use futures::StreamExt;
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::HashSet;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+#[derive(Clone, Debug)]
+pub struct RunConfig {
+    pub suite: PathBuf,
+    pub arms: Vec<String>,
+    pub trials: u64,
+    pub budget_calls: Option<u64>,
+    pub budget_tokens: Option<u64>,
+    pub limit: Option<usize>,
+    pub tasks: Vec<String>,
+    /// Arm x task x trial runs in flight.
+    pub parallel: usize,
+    pub out: PathBuf,
+    pub seed: u64,
+    pub max_output_tokens: u32,
+}
+
+impl RunConfig {
+    pub fn new(suite: impl Into<PathBuf>, out: impl Into<PathBuf>, arms: &[&str]) -> RunConfig {
+        RunConfig {
+            suite: suite.into(),
+            arms: arms.iter().map(|s| s.to_string()).collect(),
+            trials: 1,
+            budget_calls: None,
+            budget_tokens: None,
+            limit: None,
+            tasks: vec![],
+            parallel: 1,
+            out: out.into(),
+            seed: 0,
+            max_output_tokens: 8192,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Metrics {
+    /// 0 or 1.
+    pub pass: u8,
+    pub score: f64,
+    pub calls: u64,
+    /// Prompt tokens, cache reads and writes included.
+    pub tokens_in: u64,
+    pub tokens_out: u64,
+    pub cost_usd: f64,
+    pub latency_s: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Row {
+    pub run_id: String,
+    pub suite: String,
+    pub task: String,
+    pub arm: String,
+    pub trial: u64,
+    pub models: Vec<String>,
+    pub metrics: Metrics,
+    pub output_file: String,
+    pub output_blake3: String,
+    pub rescore_command: String,
+    pub commit: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RunInfo {
+    pub run_id: String,
+    pub suite: String,
+    pub suite_version: String,
+    pub suite_hash: String,
+    pub arms: Vec<String>,
+    pub models: Vec<String>,
+    pub trials: u64,
+    pub budget_calls: Option<u64>,
+    pub budget_tokens: Option<u64>,
+    pub max_output_tokens: u32,
+    pub parallel: usize,
+    pub seed: u64,
+    pub throng_version: String,
+    pub commit: String,
+    /// Unix seconds.
+    pub start: u64,
+    pub end: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct RunReport {
+    /// Rows written by this invocation.
+    pub written: usize,
+    /// Already in results.jsonl.
+    pub skipped: usize,
+    /// Runs that failed (no row; the next run retries them).
+    pub errors: Vec<String>,
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// The commit this build or checkout is at.
+fn commit() -> String {
+    if let Some(c) = option_env!("THRONG_COMMIT") {
+        return c.to_string();
+    }
+    let mut c = std::process::Command::new("git");
+    c.args(["rev-parse", "HEAD"]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000);
+    }
+    c.output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_else(|| "unknown".into())
+}
+
+/// A task id or arm name as a file name; a hash keeps changed names apart.
+fn file_name(s: &str) -> String {
+    let clean: String = s.chars().map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { '-' }).take(80).collect();
+    if clean == s && !clean.starts_with('.') {
+        clean
+    } else {
+        format!("{}-{}", clean.trim_start_matches('.'), &blake3::hash(s.as_bytes()).to_hex()[..8])
+    }
+}
+
+fn quoted(s: &str) -> String {
+    if !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || "-_./\\:".contains(c)) {
+        s.to_string()
+    } else {
+        format!("\"{}\"", s.replace('"', "\\\""))
+    }
+}
+
+/// Rows of results.jsonl; a line cut short by a crash is ignored.
+pub fn read_rows(out: &Path) -> Result<Vec<Row>> {
+    let path = out.join("results.jsonl");
+    match std::fs::read_to_string(&path) {
+        Ok(s) => Ok(s.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+        Err(e) => Err(e).with_context(|| path.display().to_string()),
+    }
+}
+
+/// Re-run the checker on a stored output.
+pub async fn rescore(suite: &Path, task: &str, output: &Path) -> Result<Verdict> {
+    let suite = Suite::load(suite)?;
+    let t = suite.task(task).with_context(|| format!("suite {} has no task '{task}'", suite.meta.name))?;
+    checkers::check(&suite, t, output).await
+}
+
+struct Job {
+    arm: Arc<dyn arms::Arm>,
+    task: Task,
+    trial: u64,
+}
+
+struct Shared {
+    suite: Arc<Suite>,
+    sched: Arc<LlmScheduler>,
+    models: Vec<ModelRef>,
+    limits: Limits,
+    info: RunInfo,
+    out: PathBuf,
+    results: Mutex<std::fs::File>,
+}
+
+/// Solve one job, store its output, score it and append its row.
+async fn one(sh: &Shared, job: &Job) -> Result<()> {
+    let info = &sh.info;
+    let name = job.arm.name();
+    // Every arm gets the same seed for a task and trial.
+    let h = blake3::hash(format!("{}\0{}\0{}", info.seed, job.task.id, job.trial).as_bytes());
+    let mut first = [0u8; 8];
+    first.copy_from_slice(&h.as_bytes()[..8]);
+    let seed = u64::from_le_bytes(first) >> 16;
+    let ctx = ArmCtx::new(sh.suite.clone(), sh.sched.clone(), sh.models.clone(), sh.limits, seed);
+    let t0 = Instant::now();
+    let solved = job.arm.solve(&job.task.public(), &ctx).await;
+    let latency_s = t0.elapsed().as_secs_f64();
+    let output = solved?;
+    // The context's counts, not the arm's own report.
+    let spent = ctx.spent();
+    let dir = sh.out.join("outputs").join(file_name(&name));
+    std::fs::create_dir_all(&dir)?;
+    let file = dir.join(format!("{}-{}.json", file_name(&job.task.id), job.trial));
+    let body = serde_json::to_string_pretty(&json!({
+        "run_id": info.run_id, "suite": info.suite, "task": job.task.id, "arm": name, "trial": job.trial,
+        "answer_text": output.answer_text, "calls": spent.calls, "call_errors": spent.errors,
+        "usage": spent.usage, "cost_usd": spent.cost_usd, "latency_s": latency_s, "transcript": output.transcript,
+    }))?;
+    std::fs::write(&file, &body)?;
+    let full = sh.suite.task(&job.task.id).context("task vanished")?;
+    let verdict = checkers::check(&sh.suite, full, &file).await?;
+    let output_file = file.to_string_lossy().into_owned();
+    let row = Row {
+        run_id: info.run_id.clone(),
+        suite: info.suite.clone(),
+        task: job.task.id.clone(),
+        arm: name,
+        trial: job.trial,
+        models: info.models.clone(),
+        metrics: Metrics { pass: verdict.pass as u8, score: verdict.score, calls: spent.calls, tokens_in: spent.usage.prompt_tokens(), tokens_out: spent.usage.output_tokens, cost_usd: spent.cost_usd, latency_s },
+        rescore_command: format!("throng eval rescore --suite {} --task {} --output {}", quoted(&sh.suite.dir.to_string_lossy()), quoted(&job.task.id), quoted(&output_file)),
+        output_file,
+        output_blake3: blake3::hash(body.as_bytes()).to_hex().to_string(),
+        commit: info.commit.clone(),
+    };
+    let line = format!("{}\n", serde_json::to_string(&row)?);
+    sh.results.lock().write_all(line.as_bytes())?;
+    Ok(())
+}
+
+pub async fn run(cfg: RunConfig, sched: Arc<LlmScheduler>, models: Vec<ModelRef>) -> Result<RunReport> {
+    let suite = Arc::new(Suite::load(&cfg.suite)?);
+    if models.is_empty() {
+        bail!("no models");
+    }
+    let mut arm_list: Vec<Arc<dyn arms::Arm>> = Vec::new();
+    for a in &cfg.arms {
+        let a = arms::arm(a)?;
+        if !arm_list.iter().any(|b| b.name() == a.name()) {
+            arm_list.push(a);
+        }
+    }
+    if arm_list.is_empty() {
+        bail!("no arms: pass --arm single");
+    }
+    if let Some(id) = cfg.tasks.iter().find(|id| suite.task(id).is_none()) {
+        bail!("suite {} has no task '{id}'", suite.meta.name);
+    }
+    let tasks: Vec<&Task> = suite.tasks.iter().filter(|t| cfg.tasks.is_empty() || cfg.tasks.contains(&t.id)).take(cfg.limit.unwrap_or(usize::MAX)).collect();
+    if suite.meta.checker.is_code() && super::python::find().is_none() {
+        bail!("this suite runs python, and python was not found on PATH");
+    }
+
+    let out = std::path::absolute(&cfg.out)?;
+    std::fs::create_dir_all(out.join("outputs"))?;
+    let mut info = RunInfo {
+        run_id: format!("{}-{:06x}", now(), fastrand::u32(..0x100_0000)),
+        suite: suite.meta.name.clone(),
+        suite_version: suite.meta.version.clone(),
+        suite_hash: suite.hash.clone(),
+        arms: vec![],
+        models: models.iter().map(|m| m.label.clone()).collect(),
+        trials: cfg.trials.max(1),
+        budget_calls: cfg.budget_calls,
+        budget_tokens: cfg.budget_tokens,
+        max_output_tokens: cfg.max_output_tokens,
+        parallel: cfg.parallel.max(1),
+        seed: cfg.seed,
+        throng_version: env!("CARGO_PKG_VERSION").into(),
+        commit: commit(),
+        start: now(),
+        end: None,
+    };
+    if let Ok(s) = std::fs::read_to_string(out.join("run.json")) {
+        let old: RunInfo = serde_json::from_str(&s).context("existing run.json")?;
+        // Rows of one output folder must have been produced under the same resources.
+        let same = old.suite_hash == info.suite_hash
+            && old.models == info.models
+            && old.budget_calls == info.budget_calls
+            && old.budget_tokens == info.budget_tokens
+            && old.max_output_tokens == info.max_output_tokens
+            && old.seed == info.seed;
+        if !same {
+            bail!("{} holds a run with a different suite, models, budgets or seed; use another --out", out.display());
+        }
+        info.run_id = old.run_id;
+        info.start = old.start;
+        info.arms = old.arms;
+        info.trials = info.trials.max(old.trials);
+    }
+    for a in &arm_list {
+        if !info.arms.contains(&a.name()) {
+            info.arms.push(a.name());
+        }
+    }
+    let info_path = out.join("run.json");
+    std::fs::write(&info_path, serde_json::to_string_pretty(&info)?)?;
+
+    let done: HashSet<(String, String, u64)> = read_rows(&out)?.into_iter().map(|r| (r.arm, r.task, r.trial)).collect();
+    let mut summary = RunReport::default();
+    let mut jobs = Vec::new();
+    // Arms take turns, so drift over the run hits them alike.
+    for trial in 0..cfg.trials.max(1) {
+        for task in &tasks {
+            for arm in &arm_list {
+                if done.contains(&(arm.name(), task.id.clone(), trial)) {
+                    summary.skipped += 1;
+                } else {
+                    jobs.push(Job { arm: arm.clone(), task: (*task).clone(), trial });
+                }
+            }
+        }
+    }
+
+    let results_path = out.join("results.jsonl");
+    let torn = std::fs::read(&results_path).is_ok_and(|b| !b.is_empty() && !b.ends_with(b"\n"));
+    let mut results = std::fs::OpenOptions::new().create(true).append(true).open(&results_path)?;
+    if torn {
+        results.write_all(b"\n")?;
+    }
+    let limits = Limits { calls: cfg.budget_calls, tokens: cfg.budget_tokens, max_output_tokens: cfg.max_output_tokens };
+    let shared = Arc::new(Shared { suite: suite.clone(), sched, models, limits, info: info.clone(), out: out.clone(), results: Mutex::new(results) });
+    let mut stream = futures::stream::iter(jobs.into_iter().map(|job| {
+        let sh = shared.clone();
+        async move { one(&sh, &job).await.map_err(|e| format!("{} {} trial {}: {e:#}", job.arm.name(), job.task.id, job.trial)) }
+    }))
+    .buffer_unordered(cfg.parallel.max(1));
+    while let Some(r) = stream.next().await {
+        match r {
+            Ok(()) => summary.written += 1,
+            Err(e) => {
+                tracing::warn!("eval: {e}");
+                summary.errors.push(e);
+            }
+        }
+    }
+    if !summary.errors.is_empty() {
+        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(out.join("errors.jsonl"))?;
+        for e in &summary.errors {
+            writeln!(f, "{}", json!({"time": now(), "error": e}))?;
+        }
+    }
+    info.end = Some(now());
+    std::fs::write(&info_path, serde_json::to_string_pretty(&info)?)?;
+    report::write(&out)?;
+    Ok(summary)
+}

@@ -79,7 +79,7 @@ fn to_wire(msgs: &[Message]) -> (String, Vec<serde_json::Value>, Vec<usize>) {
                 out.push(json!({"role": "user", "content": [{"type": "text", "text": m.content}]}))
             }
             Role::Assistant => {
-                let content = if let Some(raw) = &m.raw {
+                let content = if let Some(raw) = m.raw.as_ref().filter(|r| r.is_array()) {
                     // Replayed verbatim, minus any cache breakpoint: those are
                     // placed fresh on every request (see `build_body`).
                     let mut raw = raw.clone();

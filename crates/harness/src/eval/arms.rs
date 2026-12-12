@@ -1,0 +1,306 @@
+//! Arms: strategies that answer a task within a budget. Later arms register
+//! themselves with [`register_arm`]; the runner does not change.
+
+use super::checkers;
+use super::suite::{Suite, Task};
+use crate::llm::sched::{Budget, BudgetState, LlmScheduler};
+use crate::llm::{ChatRequest, Message, Usage};
+use anyhow::{bail, Result};
+use parking_lot::Mutex;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
+
+/// A model reachable on a scheduler lane.
+#[derive(Clone, Debug)]
+pub struct ModelRef {
+    /// `provider/model`, as results report it.
+    pub label: String,
+    pub lane: String,
+    pub model: String,
+    /// Context window hint for local models.
+    pub num_ctx: Option<u32>,
+}
+
+/// Per task and trial; identical for every arm.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Limits {
+    pub calls: Option<u64>,
+    pub tokens: Option<u64>,
+    /// Output cap of one request (0: 8192).
+    pub max_output_tokens: u32,
+}
+
+#[derive(Debug, Default)]
+pub struct Spent {
+    pub calls: u64,
+    pub errors: u64,
+    pub usage: Usage,
+    pub cost_usd: f64,
+    /// (call number, record), in call order; notes come last.
+    pub transcript: Vec<(u64, Value)>,
+}
+
+#[derive(Debug)]
+pub enum CallError {
+    /// The call would exceed the budget; nothing was sent.
+    Budget(String),
+    Model(String),
+}
+
+impl std::fmt::Display for CallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CallError::Budget(s) => write!(f, "budget: {s}"),
+            CallError::Model(s) => write!(f, "{s}"),
+        }
+    }
+}
+
+impl std::error::Error for CallError {}
+
+/// What an arm may use: the models, the budget and the public tests.
+pub struct ArmCtx {
+    pub suite: Arc<Suite>,
+    pub models: Vec<ModelRef>,
+    pub limits: Limits,
+    /// Seed of this task and trial (the same for every arm).
+    pub seed: u64,
+    sched: Arc<LlmScheduler>,
+    state: BudgetState,
+    spent: Mutex<Spent>,
+}
+
+impl ArmCtx {
+    pub fn new(suite: Arc<Suite>, sched: Arc<LlmScheduler>, models: Vec<ModelRef>, limits: Limits, seed: u64) -> ArmCtx {
+        ArmCtx { suite, models, limits, seed, sched, state: BudgetState::new(Budget::default()), spent: Mutex::default() }
+    }
+
+    pub fn prompt(&self, task: &Task) -> String {
+        self.suite.prompt(task)
+    }
+
+    /// Calls still allowed, `None` when unlimited.
+    pub fn calls_left(&self) -> Option<u64> {
+        self.limits.calls.map(|k| k.saturating_sub(self.spent.lock().calls))
+    }
+
+    /// One call to `models[model % len]`, counted against the budget.
+    pub async fn call(&self, model: usize, messages: Vec<Message>, sample: u64) -> std::result::Result<String, CallError> {
+        let m = &self.models[model % self.models.len()];
+        let (seq, max_tokens) = {
+            let mut s = self.spent.lock();
+            if let Some(k) = self.limits.calls {
+                if s.calls >= k {
+                    return Err(CallError::Budget(format!("call budget of {k} used")));
+                }
+            }
+            let mut max = if self.limits.max_output_tokens == 0 { 8192 } else { self.limits.max_output_tokens };
+            if let Some(t) = self.limits.tokens {
+                let used = s.usage.total_tokens();
+                if used >= t {
+                    return Err(CallError::Budget(format!("token budget of {t} used")));
+                }
+                max = max.min((t - used).min(u32::MAX as u64) as u32);
+            }
+            s.calls += 1;
+            (s.calls, max)
+        };
+        let seed = self.seed.wrapping_add(sample);
+        let req = ChatRequest { model: m.model.clone(), messages, tools: vec![], native_tools: false, temperature: None, seed: Some(seed), max_tokens, num_ctx: m.num_ctx };
+        let r = self.sched.chat(&m.lane, &req, "eval", &self.state, &|_| {}).await;
+        let mut s = self.spent.lock();
+        match r {
+            Ok(resp) => {
+                // The claude lane reports its own cost; others are priced by the list.
+                let cost = resp.raw.as_ref().and_then(|v| v.get("total_cost_usd")).and_then(Value::as_f64).unwrap_or_else(|| {
+                    self.sched.lane(&m.lane).and_then(|l| l.provider.model_price(&m.model)).map_or(0.0, |p| resp.usage.cost_usd(&p))
+                });
+                s.usage += &resp.usage;
+                s.cost_usd += cost;
+                s.transcript.push((seq, json!({"call": seq, "model": m.label, "seed": seed, "messages": req.messages, "output": resp.text, "usage": resp.usage, "cost_usd": cost, "total_ms": resp.total_ms})));
+                Ok(resp.text)
+            }
+            Err(e) => {
+                s.errors += 1;
+                s.transcript.push((seq, json!({"call": seq, "model": m.label, "seed": seed, "messages": req.messages, "error": e.to_string()})));
+                Err(CallError::Model(e.to_string()))
+            }
+        }
+    }
+
+    /// Run the task's public tests on an answer. `None` when the task is not
+    /// code or has no public tests.
+    pub async fn run_public_tests(&self, task: &Task, answer: &str) -> Option<bool> {
+        let checker = self.suite.meta.checker;
+        let tests = task.public_tests.as_ref()?;
+        if !checker.is_code() || tests.as_array().is_some_and(|a| a.is_empty()) || tests.as_str().is_some_and(|s| s.trim().is_empty()) {
+            return None;
+        }
+        let timeout = Duration::from_secs(self.suite.meta.timeout_s.max(1));
+        checkers::run_tests(checker, task, tests, answer, timeout).await.ok().map(|v| v.pass)
+    }
+
+    /// Add a record to the transcript.
+    pub fn note(&self, note: Value) {
+        self.spent.lock().transcript.push((u64::MAX, note));
+    }
+
+    /// What has been spent so far.
+    pub fn spent(&self) -> Spent {
+        let s = self.spent.lock();
+        let mut transcript = s.transcript.clone();
+        transcript.sort_by_key(|t| t.0);
+        Spent { calls: s.calls, errors: s.errors, usage: s.usage.clone(), cost_usd: s.cost_usd, transcript }
+    }
+
+    /// An [`ArmOutput`] for `answer_text` with everything spent so far.
+    pub fn output(&self, answer_text: String) -> ArmOutput {
+        let s = self.spent();
+        ArmOutput { answer_text, calls: s.calls, usage: s.usage, transcript: s.transcript.into_iter().map(|t| t.1).collect() }
+    }
+}
+
+pub struct ArmOutput {
+    pub answer_text: String,
+    pub calls: u64,
+    pub usage: Usage,
+    pub transcript: Vec<Value>,
+}
+
+#[async_trait::async_trait]
+pub trait Arm: Send + Sync {
+    /// As written on the command line, e.g. `sc:5`.
+    fn name(&self) -> String;
+    /// `task` carries no answer and no hidden tests.
+    async fn solve(&self, task: &Task, ctx: &ArmCtx) -> Result<ArmOutput>;
+}
+
+/// Builds an arm from the text after `name:` (empty without a colon).
+pub type Factory = Arc<dyn Fn(&str) -> Result<Arc<dyn Arm>> + Send + Sync>;
+
+static REGISTRY: LazyLock<Mutex<BTreeMap<String, Factory>>> = LazyLock::new(|| {
+    let mut m: BTreeMap<String, Factory> = BTreeMap::new();
+    m.insert(
+        "single".into(),
+        Arc::new(|p: &str| {
+            if !p.is_empty() {
+                bail!("single takes no parameter");
+            }
+            Ok(Arc::new(Single) as Arc<dyn Arm>)
+        }),
+    );
+    m.insert("sc".into(), Arc::new(|p: &str| Ok(Arc::new(Samples { k: count(p)?, best_of: false }) as Arc<dyn Arm>)));
+    m.insert("bon".into(), Arc::new(|p: &str| Ok(Arc::new(Samples { k: count(p)?, best_of: true }) as Arc<dyn Arm>)));
+    Mutex::new(m)
+});
+
+fn count(p: &str) -> Result<u64> {
+    match p.parse::<u64>() {
+        Ok(k) if (1..=1000).contains(&k) => Ok(k),
+        _ => bail!("expected a sample count, as in sc:5 or bon:8 (got '{p}')"),
+    }
+}
+
+pub fn register_arm(name: &str, factory: Factory) {
+    REGISTRY.lock().insert(name.to_string(), factory);
+}
+
+/// Look an arm up by its command-line form.
+pub fn arm(spec: &str) -> Result<Arc<dyn Arm>> {
+    let (name, param) = spec.split_once(':').unwrap_or((spec, ""));
+    let found = REGISTRY.lock().get(name).cloned();
+    match found {
+        Some(f) => f(param),
+        None => bail!("unknown arm '{spec}' (known: {})", REGISTRY.lock().keys().cloned().collect::<Vec<_>>().join(", ")),
+    }
+}
+
+struct Single;
+
+#[async_trait::async_trait]
+impl Arm for Single {
+    fn name(&self) -> String {
+        "single".into()
+    }
+    async fn solve(&self, task: &Task, ctx: &ArmCtx) -> Result<ArmOutput> {
+        match ctx.call(0, vec![Message::user(ctx.prompt(task))], 0).await {
+            Ok(text) => Ok(ctx.output(text)),
+            Err(CallError::Budget(_)) => Ok(ctx.output(String::new())),
+            Err(e) => Err(e.into()),
+        }
+    }
+}
+
+/// `sc:k` (majority vote) and `bon:k` (first sample passing the public tests).
+struct Samples {
+    k: u64,
+    best_of: bool,
+}
+
+/// The index of the earliest sample of the largest group; samples with no
+/// extractable answer do not vote. Ties go to the earliest sample.
+pub fn majority(keys: &[Option<String>]) -> Option<usize> {
+    let mut best: Option<(usize, usize)> = None;
+    for (i, key) in keys.iter().enumerate() {
+        if key.is_none() || keys[..i].contains(key) {
+            continue;
+        }
+        let n = keys.iter().filter(|k| *k == key).count();
+        if best.map_or(true, |b| n > b.1) {
+            best = Some((i, n));
+        }
+    }
+    best.map(|b| b.0).or((!keys.is_empty()).then_some(0))
+}
+
+#[async_trait::async_trait]
+impl Arm for Samples {
+    fn name(&self) -> String {
+        format!("{}:{}", if self.best_of { "bon" } else { "sc" }, self.k)
+    }
+
+    async fn solve(&self, task: &Task, ctx: &ArmCtx) -> Result<ArmOutput> {
+        let prompt = ctx.prompt(task);
+        let k = ctx.calls_left().map_or(self.k, |left| self.k.min(left));
+        let one = |i: u64| ctx.call(i as usize, vec![Message::user(prompt.clone())], i);
+        // A token budget is only enforceable one call at a time.
+        let results = if ctx.limits.tokens.is_some() {
+            let mut v = Vec::new();
+            for i in 0..k {
+                v.push(one(i).await);
+            }
+            v
+        } else {
+            futures::future::join_all((0..k).map(one)).await
+        };
+        let mut samples = Vec::new();
+        let mut failure = None;
+        for r in results {
+            match r {
+                Ok(t) => samples.push(t),
+                Err(CallError::Budget(_)) => {}
+                Err(e) => failure = Some(e),
+            }
+        }
+        if samples.is_empty() {
+            return match failure {
+                Some(e) => Err(e.into()),
+                None => Ok(ctx.output(String::new())),
+            };
+        }
+        if self.best_of {
+            for (i, s) in samples.iter().enumerate() {
+                if ctx.run_public_tests(task, s).await == Some(true) {
+                    ctx.note(json!({"picked": i, "why": "passes the public tests"}));
+                    return Ok(ctx.output(s.clone()));
+                }
+            }
+        }
+        let keys: Vec<_> = samples.iter().map(|s| checkers::normalize(ctx.suite.meta.checker, s)).collect();
+        let i = majority(&keys).unwrap_or(0);
+        ctx.note(json!({"picked": i, "why": "majority", "answers": keys}));
+        Ok(ctx.output(samples.swap_remove(i)))
+    }
+}

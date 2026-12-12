@@ -14,6 +14,7 @@
 //!   throng --selftest            headless self test
 //!   throng arena pin|run|report|scenarios|replay|promote   adversarial co-evolution (`arena` feature)
 //!   throng evolve --evaluator "<cmd>" --seed <file> --models a,b   verified evolutionary search (docs/evolve.md)
+//!   throng eval run|rescore|report   benchmark arms over suites under matched budgets (docs/eval.md)
 //!   throng bench-llm | bench-runtime
 
 #[cfg(feature = "arena")]
@@ -25,6 +26,7 @@ mod cache_serve;
 mod ci;
 mod cli;
 mod core;
+mod eval_cli;
 mod evolve_cli;
 mod forge;
 #[cfg(feature = "desktop")]
@@ -256,6 +258,12 @@ enum Cmd {
     /// score: seed files, an evaluator command, LLM mutations, a MAP-Elites
     /// archive. `throng evolve status <run>` reports a run.
     Evolve(evolve_cli::EvolveArgs),
+    /// Capability evaluation: run strategies over benchmark suites under
+    /// matched budgets, with provenance per row (docs/eval.md).
+    Eval {
+        #[command(subcommand)]
+        cmd: eval_cli::EvalCmd,
+    },
     /// General objective optimisation: init a spec, measure the scoreboard,
     /// show status (docs/objective.md).
     Objective {
@@ -422,6 +430,7 @@ fn main() {
                     Cmd::Check { repo, profile } => cli::check(repo, profile, cli.data_dir.clone()).await,
                     Cmd::Grade { repo, baseline, save, groups, json, agent } => cli::grade(repo, baseline, save, groups, json, agent, cli.data_dir.clone()).await,
                     Cmd::Evolve(a) => evolve_cli::run(a, cli.data_dir.clone()).await,
+                    Cmd::Eval { cmd } => eval_cli::run(cmd).await,
                     Cmd::Objective { cmd } => objective_cli::run(cmd),
                     Cmd::Models { cmd, all, json } => cli::models(cmd, all, json, cli.data_dir.clone()).await,
                     Cmd::Stats { repo, json } => cli::stats(repo, json, cli.data_dir.clone()),

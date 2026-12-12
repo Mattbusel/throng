@@ -72,6 +72,12 @@ pub fn parse_result(stdout: &str) -> Result<(String, Usage), ProviderError> {
     Ok((text, usage))
 }
 
+/// The `total_cost_usd` Claude Code reports for the call, if it does.
+pub fn reported_cost(stdout: &str) -> Option<f64> {
+    let line = stdout.lines().rev().find(|l| l.trim_start().starts_with('{'))?.trim();
+    serde_json::from_str::<Value>(line).ok()?.get("total_cost_usd")?.as_f64()
+}
+
 /// Usage and plan limits are not worth retrying; overload and rate errors are.
 pub fn classify(msg: &str) -> ProviderError {
     let l = msg.to_lowercase();
@@ -178,6 +184,7 @@ impl Provider for ClaudeCodeLane {
         let (text, usage) = parse_result(&stdout)?;
         on_delta(&text);
         let ms = t0.elapsed().as_millis() as u64;
-        Ok(ChatResponse { text, usage, stop: "end_turn".into(), total_ms: ms, ttft_ms: ms, ..Default::default() })
+        let raw = reported_cost(&stdout).map(|c| serde_json::json!({ "total_cost_usd": c }));
+        Ok(ChatResponse { text, usage, raw, stop: "end_turn".into(), total_ms: ms, ttft_ms: ms, ..Default::default() })
     }
 }

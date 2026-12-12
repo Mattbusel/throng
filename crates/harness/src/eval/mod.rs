@@ -1,0 +1,21 @@
+//! `throng eval`: strategies ("arms") over benchmark suites under matched
+//! budgets, with provenance-carrying results. See docs/eval.md.
+//!
+//! * `suite`    suite.toml and tasks.jsonl
+//! * `checkers` answer extraction and scoring (the only reader of hidden tests)
+//! * `python`   model code in a temp folder, inside a job that kills the tree
+//! * `arms`     the `Arm` trait, the registry and `single`, `sc:k`, `bon:k`
+//! * `runner`   arm x task x trial, resume, output files and result rows
+//! * `report`   summary.md from results.jsonl
+
+pub mod arms;
+pub mod checkers;
+pub mod python;
+pub mod report;
+pub mod runner;
+pub mod suite;
+
+pub use arms::{arm, register_arm, Arm, ArmCtx, ArmOutput, Limits, ModelRef};
+pub use checkers::Verdict;
+pub use runner::{rescore, run, RunConfig, RunReport};
+pub use suite::{Checker, Suite, Task};
