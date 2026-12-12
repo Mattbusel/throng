@@ -157,7 +157,9 @@ pub async fn run(spec: AgentSpec, rt: Runtime, work_root: &Path) -> AgentResult 
     });
     let mut final_state = spec.start.clone();
     set_state(AgentState::Thinking, "copying the repository");
+    let resolved = resolve_effort(&rt.model);
     match (std::fs::create_dir_all(&dir).and_then(|_| materialize(&spec.start, &dir)), claude_exe()) {
+        _ if resolved.is_err() => error = resolved.clone().err(),
         (Err(e), _) => error = Some(format!("could not prepare the working copy: {e}")),
         (_, None) => error = Some("Claude Code (claude.exe) was not found; install it or set THRONG_CLAUDE".into()),
         (Ok(()), Some(exe)) => {
@@ -172,11 +174,12 @@ pub async fn run(spec: AgentSpec, rt: Runtime, work_root: &Path) -> AgentResult 
             allowed.extend(forged.iter().map(|t| format!("Bash({}:*)", t.name)));
             let path = std::env::join_paths(std::iter::once(crate::forge::bin_dir()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()))).unwrap_or_default();
             let mut cmd = tokio::process::Command::new(exe);
+            let (model_name, effort) = resolved.clone().unwrap_or_default();
             cmd.env("PATH", path);
             cmd.current_dir(&dir)
                 .arg("-p")
                 .args(["--output-format", "stream-json", "--verbose"])
-                .args(["--model", &rt.model])
+                .args(["--model", &model_name])
                 .args(["--permission-mode", "acceptEdits"])
                 .arg("--allowedTools")
                 .args(&allowed)
@@ -188,6 +191,10 @@ pub async fn run(spec: AgentSpec, rt: Runtime, work_root: &Path) -> AgentResult 
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
                 .kill_on_drop(true);
+            if let Some(e) = &effort {
+                cmd.args(["--effort", e]);
+                emit(SwarmEvent::Log { level: "info".into(), text: format!("{id}: model {model_name} at effort {e}") });
+            }
             // Optional turn cap per worker (benchmarks cap both arms the same way).
             if let Some(n) = max_turns() {
                 cmd.args(["--max-turns", &n.to_string()]);
@@ -452,4 +459,53 @@ mod worker_settings_tests {
         assert_eq!(worker_settings(&v)["enabledPlugins"], json!({}));
         assert_eq!(worker_settings(&[json!({"enabledPlugins": 5})])["enabledPlugins"], json!({}));
     }
+}
+
+/// Reasoning levels Claude Code's `--effort` accepts.
+pub const EFFORT_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+
+/// A level name checked against [`EFFORT_LEVELS`] (case-insensitive).
+pub fn parse_effort(level: &str) -> Result<String, String> {
+    let l = level.trim().to_ascii_lowercase();
+    if EFFORT_LEVELS.contains(&l.as_str()) {
+        Ok(l)
+    } else {
+        Err(format!("'{}' is not an effort level; use one of {}", level.trim(), EFFORT_LEVELS.join(", ")))
+    }
+}
+
+/// `THRONG_CLAUDE_EFFORT`: the default level for specs without a suffix.
+pub fn default_effort() -> Result<Option<String>, String> {
+    match std::env::var("THRONG_CLAUDE_EFFORT") {
+        Ok(v) if !v.trim().is_empty() => parse_effort(&v).map(Some).map_err(|e| format!("THRONG_CLAUDE_EFFORT: {e}")),
+        _ => Ok(None),
+    }
+}
+
+/// Split `opus@high` into (`opus`, Some("high")). The level is validated.
+pub fn split_effort(model: &str) -> Result<(String, Option<String>), String> {
+    match model.rsplit_once('@') {
+        Some((m, lvl)) => Ok((m.to_string(), Some(parse_effort(lvl)?))),
+        None => Ok((model.to_string(), None)),
+    }
+}
+
+/// The model name to hand to `claude` and the effective effort: the suffix,
+/// else THRONG_CLAUDE_EFFORT, else none.
+pub fn resolve_effort(model: &str) -> Result<(String, Option<String>), String> {
+    let (m, e) = split_effort(model)?;
+    let e = match e {
+        Some(e) => Some(e),
+        None => default_effort()?,
+    };
+    Ok((m, e))
+}
+
+/// The model string with its effective effort made explicit (`opus@high`).
+pub fn with_effective_effort(model: &str) -> Result<String, String> {
+    let (m, e) = resolve_effort(model)?;
+    Ok(match e {
+        Some(e) => format!("{m}@{e}"),
+        None => m,
+    })
 }

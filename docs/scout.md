@@ -7,7 +7,7 @@ integration goals. Selection between measured arms is `throng decide`'s job
 ```
 throng scout discover [--queries <file.toml>]
 throng scout import <file.jsonl>
-throng scout probe [<id>... | --all] [--kind rust-crate|python-pkg]
+throng scout probe [<id>... | --all | --retry-failed] [--kind rust-crate|python-pkg]
 throng scout plan [--max N]
 throng scout status
 ```
@@ -25,8 +25,9 @@ All take `--root <dir>` (default `.`). Files live in `<root>/.throng/scout/`.
 ```
 
 `kind` is `rust-crate`, `python-pkg`, `binary`, `lean-lib`, `model`, `dataset`
-or `other`; `origin` is `api`, `llm` or `human`. Two optional fields are used by
-the probe: `module` (python import name) and `path` (install from this local
+or `other`; `origin` is `api`, `llm` or `human`. A `package` may carry a registry
+prefix (`pypi:`, `crates:`, `crates.io:`, `cargo:`, `npm:`, `hf:`); it is stripped
+on import and on probe. Two optional fields are used by the probe: `module` (python import name) and `path` (install from this local
 folder instead of the registry).
 
 Entries are merged by url (scheme, `www.`, `.git` and, on the four known hosts,
@@ -57,18 +58,33 @@ screen until an entry names a package for it.
 
 One entry at a time.
 
-* License: the SPDX expression is classed `permissive`, `weak-copyleft`,
+* License: names that are not SPDX ids ("MIT License", "BSD", "Apache 2.0",
+  "Apache Software License", "MPL 2.0", "GPLv3", "LGPL", ...) and Trove
+  classifiers ("License :: OSI Approved :: MIT License") are first mapped to
+  SPDX (generic BSD counts as BSD-3-Clause). When the license field is empty or
+  not recognized, the PyPI classifiers (`info.classifiers`, fetched for
+  registry python entries) are used. Several classifiers all apply (worst
+  class). The original string and the SPDX it mapped to are both in the probe
+  log; anything unrecognized stays `unknown`. The SPDX expression is classed `permissive`, `weak-copyleft`,
   `strong-copyleft` or `unknown`. `OR` takes the best side, `AND` the worst.
   `link_ok` is 1 for permissive and MPL-2.0; `process_ok` is 1 unless unknown.
 * `rust-crate`: `cargo new`, `cargo add <package>@<version>`, `cargo build`
   (`CARGO_BUILD_JOBS=2`, 15 minutes) in a temporary folder, then deleted.
 * `python-pkg`: a new venv, `pip install <package>==<version>`,
-  `python -c "import <module>"`, then deleted.
+  then the import check, then deleted. The module is the entry's `module` when
+  given; otherwise the installed distribution's top-level modules are read
+  (`top_level.txt`, then `RECORD`, via `importlib.metadata`) and tried in turn
+  until one imports, with the package name (`-` as `_`) as the last guess.
 * Other kinds: `probe_skipped`.
 
 Installing runs the component's own build code. Variables whose names contain
 `API_KEY`, `TOKEN`, `SECRET` or `PASSWORD` are blanked, but this is **not** a
 sandbox: probe untrusted catalogs in a container or VM.
+
+`--retry-failed` re-probes the entries whose latest probe has `install_ok`,
+`build_ok` or `process_ok` 0 (optionally only a `--kind`), so improved
+classification applies to an existing catalog. It appends new rows; old rows
+and logs are never rewritten.
 
 Each probe writes `probes/<id>/<ms>.log` and one row in the `throng eval`
 results format (suite `scout-probe`, arm `probe`, metrics `link_ok`,

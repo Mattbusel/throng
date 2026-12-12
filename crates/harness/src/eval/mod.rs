@@ -20,6 +20,7 @@ pub mod checkers;
 pub mod cluster;
 pub mod collective;
 pub mod evidence;
+pub mod failure;
 pub mod heldout;
 pub mod python;
 pub mod report;

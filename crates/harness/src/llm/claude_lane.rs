@@ -24,6 +24,7 @@ fn call_timeout() -> Duration {
 /// Claude Code's model aliases mapped to the model ids they stand for, so
 /// costs can be priced. Unknown names pass through unchanged.
 pub fn canonical_model(model: &str) -> String {
+    let model = model.rsplit_once('@').map_or(model, |(m, _)| m);
     match model.trim() {
         "haiku" => "claude-haiku-5-5".into(),
         "sonnet" => "claude-sonnet-5-5".into(),
@@ -138,6 +139,7 @@ impl Provider for ClaudeCodeLane {
         let Some(exe) = crate::claude_code::claude_exe() else {
             return Err(fatal("Claude Code (claude) was not found; install it or set THRONG_CLAUDE".into()));
         };
+        let (model, effort) = crate::claude_code::resolve_effort(&req.model).map_err(fatal)?;
         let (system, body) = render(req);
         // An empty folder, so nothing from the user's projects is read.
         let dir = CallDir::new().map_err(|e| fatal(format!("temp folder: {e}")))?;
@@ -145,7 +147,7 @@ impl Provider for ClaudeCodeLane {
         cmd.current_dir(&dir.0)
             .arg("-p")
             .args(["--output-format", "json"])
-            .args(["--model", &req.model])
+            .args(["--model", &model])
             .args(["--tools", ""])
             .args(["--max-turns", "1"])
             .args(["--no-session-persistence", "--strict-mcp-config", "--disable-slash-commands"])
@@ -159,6 +161,9 @@ impl Provider for ClaudeCodeLane {
             .kill_on_drop(true);
         if !system.is_empty() {
             cmd.args(["--system-prompt", &system]);
+        }
+        if let Some(e) = &effort {
+            cmd.args(["--effort", e]);
         }
         cmd.args(crate::claude_code::extra_args());
         #[cfg(windows)]

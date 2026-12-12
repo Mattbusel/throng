@@ -89,7 +89,15 @@ async fn launch(ctx: &ArmCtx, role: &str, jobs: &[Job]) -> (Vec<(usize, String)>
 /// Solver sessions `first..first + n`, round-robin over the models.
 async fn solvers(ctx: &ArmCtx, first: u64, n: u64, prompt: &str) -> (Vec<Reply>, Option<anyhow::Error>) {
     let jobs: Vec<Job> = (first..first + n).map(|i| Job::round_robin(ctx, i, prompt)).collect();
-    let (replies, failure) = launch(ctx, "solver", &jobs).await;
+    let (replies, mut failure) = launch(ctx, "solver", &jobs).await;
+    if replies.is_empty() && failure.is_none() {
+        // Every solver was refused: the task is refused.
+        if let (n, Some(msg)) = ctx.refusals() {
+            if n > 0 {
+                failure = Some(anyhow::anyhow!("{msg}"));
+            }
+        }
+    }
     let replies = replies.into_iter().map(|(i, text)| Reply { number: jobs[i].number, model: jobs[i].number as usize % ctx.models.len(), text }).collect();
     (replies, failure)
 }

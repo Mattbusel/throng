@@ -27,6 +27,9 @@ pub enum ScoutCmd {
         ids: Vec<String>,
         #[arg(long)]
         all: bool,
+        /// Re-probe the entries whose latest probe failed; new rows are appended.
+        #[arg(long)]
+        retry_failed: bool,
         /// rust-crate or python-pkg.
         #[arg(long)]
         kind: Option<Kind>,
@@ -69,10 +72,18 @@ pub async fn run(cmd: ScoutCmd) -> Result<i32> {
             println!("{} added, {} merged", m.added, m.merged);
             Ok(0)
         }
-        ScoutCmd::Probe { ids, all, kind, root } => {
+        ScoutCmd::Probe { ids, all, retry_failed, kind, root } => {
             let cfg = probe::ProbeConfig::default();
             let mut failed = 0;
-            for e in probe::select(&root, &ids, all, kind)? {
+            let entries = if retry_failed {
+                if !ids.is_empty() || all {
+                    anyhow::bail!("--retry-failed takes no ids and not --all");
+                }
+                probe::select_failed(&root, kind)?
+            } else {
+                probe::select(&root, &ids, all, kind)?
+            };
+            for e in entries {
                 match probe::probe(&root, &e, &cfg).await {
                     // The JSON line comes last: the gate's rescore reads it.
                     Ok(row) => println!("{}: {}\n{}", e.id, row.summary(), row.rescore_line()),

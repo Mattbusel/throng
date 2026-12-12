@@ -182,6 +182,20 @@ impl Entry {
     }
 }
 
+/// Registry prefixes a package field may carry ("pypi:aideml").
+pub const REGISTRY_PREFIXES: [&str; 6] = ["pypi:", "crates:", "crates.io:", "cargo:", "npm:", "hf:"];
+
+/// The package name without a registry prefix.
+pub fn strip_registry(package: &str) -> &str {
+    let p = package.trim();
+    for pre in REGISTRY_PREFIXES {
+        if p.len() >= pre.len() && p[..pre.len()].eq_ignore_ascii_case(pre) {
+            return p[pre.len()..].trim();
+        }
+    }
+    p
+}
+
 /// Ids are path segments and part of the decide slug `scout-<id>`.
 pub fn check_id(id: &str) -> Result<()> {
     decide::check_name("id", id)?;
@@ -204,6 +218,8 @@ fn parse_lines(text: &str, shown: &str) -> Result<Vec<(usize, Entry)>> {
     for (i, line) in text.trim_start_matches('\u{feff}').lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
         let at = format!("{shown} line {}", i + 1);
         let e: Entry = serde_json::from_str(line).map_err(|e| anyhow!("{at}: {e}"))?;
+        let mut e = e;
+        e.package = e.package.map(|p| strip_registry(&p).to_string());
         e.check().map_err(|e| anyhow!("{at}: {e}"))?;
         out.push((i + 1, e));
     }

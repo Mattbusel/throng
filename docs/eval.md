@@ -104,6 +104,25 @@ usually has no answer.
 Output files hold the transcript: every model call and tool run, or for Claude
 Code the session's messages, with calls (turns), tokens and cost.
 
+## Reasoning effort
+
+Claude Code's `--effort <low|medium|high|xhigh|max>` is a recorded setting, not
+a CLI default. A claude-code model spec may carry it as a suffix:
+`claude-code/opus@high`, `claude-code/sonnet@max`. `--effort <level>` on
+`throng eval run` and `sweep` is the default for every claude-code model in
+`--models` without a suffix; `THRONG_CLAUDE_EFFORT` is the default below that.
+Every claude-code call (the single-call lane, eval agent sessions, collective
+arms, swarm workers) passes `--effort` when a level is set. A level that is not
+one of the five, or a suffix on any other provider, is refused.
+
+The effective level is part of the model name, so `run.json`, every results
+row's `models` and the summary show `claude-code/opus@high`; rows at different
+levels are different evidence and resume refuses to mix them. Each agent
+session record also carries `effort`, and the summary has an `output
+tokens/task` column so effort differences are visible. Compare against published
+baselines (MathArena runs Opus 5.5 at high, Fable 5.2 at max) at the same
+level, then measure maximum capability separately through swarm scaling.
+
 ## Answer clustering
 
 `eval::cluster::cluster` groups final answers (the boxed or `ANSWER:` value,
@@ -212,7 +231,7 @@ In `--out` (default `.throng/eval/<suite>`):
   every call (characters not allowed in file names are replaced, with a hash).
 * `results.jsonl`: one row per arm, task and trial: `run_id, suite, task, arm,
   trial, models, metrics {pass, score, calls, tokens_in, tokens_out, cost_usd,
-  latency_s}, output_file, output_blake3, rescore_command, commit`.
+  latency_s, refused, refused_sessions}, failure?, output_file, output_blake3, rescore_command, commit`.
   `tokens_in` includes cache reads and writes.
 * `run.json`: suite hash, arms, models, budgets, seed, version, commit, start and end.
 * `summary.md`: per arm n, pass rate with its 95% Wilson interval, paired
@@ -221,9 +240,38 @@ In `--out` (default `.throng/eval/<suite>`):
   A "Matched comparisons" section then gives, for each pair of arms over the
   runs both have, pass rates and mean dollars per task, and marks the pair
   `UNMATCHED` when one spent more than 1.1x the other.
-* `errors.jsonl`: runs that failed (a model or checker error). They get no row,
-  so running the same command again retries them. Check this count before
-  comparing arms.
+* `errors.jsonl`: runs that failed transiently (network errors, HTTP 429/5xx,
+  provider timeouts, process spawn failures). They get no row, so running the
+  same command again retries them. Check this count before comparing arms.
+
+## Terminal failures
+
+A failed run is terminal when a retry would fail the same way, and then it is an
+outcome with a normal row, so no arm silently loses a task:
+
+* `refusal`: a provider or Claude Code refusal or safeguard block (a message
+  containing "safeguards flagged", "violates", "usage policy" or "refus", or a
+  provider stop reason of refusal). A refusal is never retried with changed
+  wording.
+* `context`: a context-length error.
+* `budget`: a session that exhausted its budget or turns without an answer.
+* `arm`: an arm-level error that repeats, such as a checker crashing on a
+  well-formed output.
+
+The row has `metrics.pass` 0, `score` 0, the calls, tokens and cost actually
+spent, and `"failure": {"kind", "message"}` (the first 500 characters).
+`metrics.refused` is 1 for a refusal and 0 otherwise; every row carries it, so
+decide specs can use it. `output_file` holds the transcript and the error.
+Resume skips these rows. `throng eval rescore` on such an output file reports
+pass 0 without calling the checker.
+
+Inside `sc-agent`, `refute`, `claims` and `collective`, a refused session is
+noted in the transcript and the arm continues with the other sessions;
+`metrics.refused_sessions` counts them. The task fails with a `refusal` row only
+when no session answered and at least one was refused.
+
+`summary.md` has a refusals column per arm: refused rows / refused sessions.
+Refused rows count as failed attempts in the pass rate.
 
 Running again with the same `--out` skips finished rows. A different suite,
 model list, budget, cluster model, session timeout or seed is refused.

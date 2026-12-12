@@ -21,11 +21,13 @@ pub struct ProbeConfig {
     pub python: Option<PathBuf>,
     /// For all the install steps of one entry together.
     pub timeout: Duration,
+    /// PyPI JSON api base, read for classifiers when the license is not recognized.
+    pub pypi_url: String,
 }
 
 impl Default for ProbeConfig {
     fn default() -> Self {
-        ProbeConfig { cargo: "cargo".into(), python: None, timeout: Duration::from_secs(15 * 60) }
+        ProbeConfig { cargo: "cargo".into(), python: None, timeout: Duration::from_secs(15 * 60), pypi_url: "https://pypi.org/pypi".into() }
     }
 }
 
@@ -111,18 +113,23 @@ impl Steps<'_> {
     /// Run one command, log it, and say whether it exited 0. A program that
     /// cannot be started is an error, not a measurement.
     async fn run(&mut self, program: &Path, args: &[&str], cwd: &Path) -> Result<bool> {
+        Ok(self.run_out(program, args, cwd).await?.0)
+    }
+
+    /// Like `run`, also returning what the command printed.
+    async fn run_out(&mut self, program: &Path, args: &[&str], cwd: &Path) -> Result<(bool, String)> {
         let program = program.to_string_lossy().into_owned();
         let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
         self.log.push_str(&format!("$ {program} {}\n", args.join(" ")));
         let left = self.deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             self.log.push_str("timed out\n");
-            return Ok(false);
+            return Ok((false, String::new()));
         }
         let c = run_in_job(&self.job, Spawn { program: &program, args: &args, cwd, env: &self.env, timeout: left }, &Token::default()).await?;
         self.log.push_str(&c.output);
         self.log.push_str(&format!("exit {}{}\n", c.exit_code, if c.timed_out { " (timed out)" } else { "" }));
-        Ok(c.exit_code == 0 && !c.timed_out)
+        Ok((c.exit_code == 0 && !c.timed_out, c.output))
     }
 }
 
@@ -151,7 +158,7 @@ fn local(root: &Path, e: &Entry) -> Result<Option<String>> {
 }
 
 async fn rust_build(root: &Path, e: &Entry, cfg: &ProbeConfig, steps: &mut Steps<'_>, tmp: &Path) -> Result<bool> {
-    let package = word("package", e.package.as_deref().unwrap_or(&e.name), "-_")?;
+    let package = word("package", super::strip_registry(e.package.as_deref().unwrap_or(&e.name)), "-_")?;
     let spec = match e.version.as_deref().filter(|v| !v.is_empty()) {
         Some(v) => format!("{package}@{}", word("version", v, ".+-")?),
         None => package.to_string(),
@@ -175,13 +182,33 @@ async fn rust_build(root: &Path, e: &Entry, cfg: &ProbeConfig, steps: &mut Steps
     Ok(steps.run(&cfg.cargo, &add, &project).await? && steps.run(&cfg.cargo, &["build"], &project).await?)
 }
 
+/// Prints the importable top-level modules of an installed distribution:
+/// top_level.txt first, then the first path part of each RECORD entry.
+const MODULES: &str = r#"
+import sys, importlib.metadata as m
+d = m.distribution(sys.argv[1])
+out = []
+for n in (d.read_text("top_level.txt") or "").split():
+    out.append(n.replace("/", "."))
+for f in d.files or []:
+    p = f.parts
+    if not p or p[0] in ("..", "__pycache__") or p[0].endswith((".dist-info", ".egg-info", ".data")):
+        continue
+    n = p[0] if len(p) > 1 else p[0].split(".")[0]
+    out.append(n)
+seen = []
+for n in out:
+    if n.isidentifier() and n not in seen:
+        seen.append(n)
+print("\n".join(seen))
+"#;
+
 async fn python_install(root: &Path, e: &Entry, cfg: &ProbeConfig, steps: &mut Steps<'_>, tmp: &Path) -> Result<bool> {
-    let package = word("package", e.package.as_deref().unwrap_or(&e.name), "-_.")?;
-    let module = match e.module.as_deref().filter(|m| !m.is_empty()) {
-        Some(m) => m.to_string(),
-        None => package.replace('-', "_"),
-    };
-    word("module", &module, "_.")?;
+    let package = word("package", super::strip_registry(e.package.as_deref().unwrap_or(&e.name)), "-_.")?;
+    let explicit = e.module.as_deref().filter(|m| !m.is_empty());
+    if let Some(m) = explicit {
+        word("module", m, "_.")?;
+    }
     let target = match local(root, e)? {
         Some(p) => p,
         None => match e.version.as_deref().filter(|v| !v.is_empty()) {
@@ -194,8 +221,64 @@ async fn python_install(root: &Path, e: &Entry, cfg: &ProbeConfig, steps: &mut S
         bail!("python -m venv failed:\n{}", steps.log);
     }
     let venv = tmp.join("venv").join(if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" });
-    Ok(steps.run(&venv, &["-m", "pip", "install", "--no-input", &target], tmp).await?
-        && steps.run(&venv, &["-I", "-c", &format!("import {module}")], tmp).await?)
+    if !steps.run(&venv, &["-m", "pip", "install", "--no-input", &target], tmp).await? {
+        return Ok(false);
+    }
+    let mut candidates: Vec<String> = Vec::new();
+    if let Some(m) = explicit {
+        candidates.push(m.to_string());
+    } else {
+        let (ok, out) = steps.run_out(&venv, &["-I", "-c", MODULES, package], tmp).await?;
+        if ok {
+            // The output also holds the log lines; only plain identifiers count.
+            candidates.extend(out.lines().map(str::trim).filter(|l| !l.is_empty() && l.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.')).map(String::from));
+        }
+        let guess = package.replace(['-', '.'], "_");
+        if !candidates.contains(&guess) {
+            candidates.push(guess);
+        }
+        candidates.truncate(25);
+    }
+    steps.log.push_str(&format!("module candidates: {}\n", candidates.join(", ")));
+    for m in candidates {
+        word("module", &m, "_.")?;
+        if steps.run(&venv, &["-I", "-c", &format!("import {m}")], tmp).await? {
+            steps.log.push_str(&format!("module {m} imports\n"));
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Trove classifiers of a PyPI package; empty when it cannot be read.
+async fn pypi_classifiers(cfg: &ProbeConfig, e: &Entry, log: &mut String) -> Vec<String> {
+    let mut found: Vec<String> = e.extra.get("classifiers").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
+    if !found.is_empty() || e.kind != Kind::PythonPkg || e.path.as_deref().is_some_and(|p| !p.is_empty()) {
+        return found;
+    }
+    let package = super::strip_registry(e.package.as_deref().unwrap_or(&e.name));
+    if word("package", package, "-_.").is_err() {
+        return found;
+    }
+    let url = match e.version.as_deref().filter(|v| word("version", v, ".+-_!").is_ok()) {
+        Some(v) => format!("{}/{package}/{v}/json", cfg.pypi_url),
+        None => format!("{}/{package}/json", cfg.pypi_url),
+    };
+    let fetched = async {
+        let f = super::discover::HttpFetcher::new()?;
+        let r = super::discover::Fetcher::get(&f, &url, &[]).await?;
+        anyhow::ensure!(r.status == 200, "status {}", r.status);
+        let v: serde_json::Value = serde_json::from_slice(&r.body)?;
+        Ok::<_, anyhow::Error>(v["info"]["classifiers"].as_array().map(|a| a.iter().filter_map(|c| c.as_str().map(String::from)).collect::<Vec<_>>()).unwrap_or_default())
+    };
+    match fetched.await {
+        Ok(c) => {
+            log.push_str(&format!("fetched {} classifiers from {url}\n", c.len()));
+            found = c;
+        }
+        Err(err) => log.push_str(&format!("classifiers not fetched from {url}: {err}\n")),
+    }
+    found
 }
 
 fn commit(root: &Path) -> String {
@@ -223,10 +306,16 @@ fn append(path: &Path, row: &ResultRow) -> Result<()> {
 pub async fn probe(root: &Path, e: &Entry, cfg: &ProbeConfig) -> Result<ResultRow> {
     check_id(&e.id)?;
     let spdx = e.license.as_deref().unwrap_or("");
-    let verdict = license::classify(spdx);
+    let mut verdict = license::classify_loose(spdx, &[]);
+    let mut pre = String::new();
+    if verdict.0.class == license::Class::Unknown {
+        let classifiers = pypi_classifiers(cfg, e, &mut pre).await;
+        verdict = license::classify_loose(spdx, &classifiers);
+    }
+    let (verdict, mapped) = verdict;
     let flag = |b: bool| if b { 1.0 } else { 0.0 };
     let mut metrics = BTreeMap::from([("link_ok".to_string(), flag(verdict.link_ok)), ("process_ok".to_string(), flag(verdict.process_ok()))]);
-    let mut log = format!("entry {}\nkind {}\nlicense '{spdx}' license_class {}\n", e.id, e.kind.as_str(), verdict.class.as_str());
+    let mut log = format!("entry {}\nkind {}\nlicense '{spdx}' spdx '{mapped}' license_class {}\n{pre}", e.id, e.kind.as_str(), verdict.class.as_str());
     let mut secs = 0.0;
     if matches!(e.kind, Kind::RustCrate | Kind::PythonPkg) {
         let tmp = tempfile::Builder::new().prefix("scout").tempdir()?;
@@ -301,5 +390,16 @@ pub fn select(root: &Path, ids: &[String], all: bool, kind: Option<Kind>) -> Res
         }
     }
     out.retain(|e| kind.is_none_or(|k| e.kind == k));
+    Ok(out)
+}
+
+/// Entries whose latest probe failed: license unknown, or install/build not ok.
+pub fn select_failed(root: &Path, kind: Option<Kind>) -> Result<Vec<Entry>> {
+    let latest = latest(root)?;
+    let mut out = load(root)?;
+    out.retain(|e| {
+        latest.get(&e.id).is_some_and(|r| ["install_ok", "build_ok", "process_ok"].iter().any(|m| r.metrics.get(*m) == Some(&0.0)))
+            && kind.is_none_or(|k| e.kind == k)
+    });
     Ok(out)
 }

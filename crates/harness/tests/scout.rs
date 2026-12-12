@@ -357,3 +357,149 @@ fn plan_writes_goals_for_passing_entries_cheapest_first() {
     assert_eq!(names(plan::plan(t.path(), Some(1)).unwrap()), ["01-quick.sonnet.txt"]);
     assert_eq!(std::fs::read_dir(plan::goals_dir(t.path())).unwrap().count(), 1);
 }
+
+#[test]
+fn non_spdx_license_names_and_classifiers_map_to_classes() {
+    use throng_harness::scout::license::classify_loose;
+    use Class::*;
+    let none: Vec<String> = vec![];
+    for (text, class, link_ok) in [
+        ("MIT License", Permissive, true),
+        ("MIT", Permissive, true),
+        ("BSD", Permissive, true),
+        ("BSD License", Permissive, true),
+        ("3-Clause BSD License", Permissive, true),
+        ("Apache 2.0", Permissive, true),
+        ("Apache Software License", Permissive, true),
+        ("Apache License 2.0", Permissive, true),
+        ("Apache License, Version 2.0", Permissive, true),
+        ("ISC License (ISCL)", Permissive, true),
+        ("MPL 2.0", WeakCopyleft, true),
+        ("Mozilla Public License 2.0 (MPL 2.0)", WeakCopyleft, true),
+        ("LGPL", WeakCopyleft, false),
+        ("LGPLv3", WeakCopyleft, false),
+        ("EPL 2.0", WeakCopyleft, false),
+        ("GPLv3", StrongCopyleft, false),
+        ("GNU General Public License v3 or later (GPLv3+)", StrongCopyleft, false),
+        ("AGPLv3", StrongCopyleft, false),
+        ("MIT or Apache 2.0", Permissive, true),
+        ("MIT License\nPermission is hereby granted, free of charge", Permissive, true),
+        ("Proprietary", Unknown, false),
+        ("see LICENSE file", Unknown, false),
+        ("", Unknown, false),
+    ] {
+        let (v, _) = classify_loose(text, &none);
+        assert_eq!((v.class, v.link_ok), (class, link_ok), "{text:?}");
+    }
+    let c = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    for (license, classifiers, class) in [
+        ("", c(&["License :: OSI Approved :: MIT License"]), Permissive),
+        ("UNKNOWN", c(&["Programming Language :: Python", "License :: OSI Approved :: BSD License"]), Permissive),
+        ("see file", c(&["License :: OSI Approved :: Apache Software License"]), Permissive),
+        ("", c(&["License :: OSI Approved :: GNU General Public License v3 (GPLv3)"]), StrongCopyleft),
+        ("", c(&["License :: OSI Approved :: GNU Lesser General Public License v3 or later (LGPLv3+)"]), WeakCopyleft),
+        ("", c(&["License :: OSI Approved :: Mozilla Public License 2.0 (MPL 2.0)"]), WeakCopyleft),
+        ("", c(&["License :: OSI Approved :: MIT License", "License :: OSI Approved :: GNU General Public License v2 (GPLv2)"]), StrongCopyleft),
+        ("MIT", c(&["License :: OSI Approved :: GNU General Public License v3 (GPLv3)"]), Permissive),
+        ("", c(&["License :: Other/Proprietary License"]), Unknown),
+        ("", c(&["Programming Language :: Python"]), Unknown),
+    ] {
+        let (v, spdx) = classify_loose(license, &classifiers);
+        assert_eq!(v.class, class, "{license:?} {classifiers:?} -> {spdx}");
+    }
+}
+
+/// A wheel for distribution "fancy-dist" that provides the module "fancymod".
+const FANCY_BACKEND: &str = r#"import zipfile
+
+def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
+    name = "fancy_dist-0.1-py3-none-any.whl"
+    info = "fancy_dist-0.1.dist-info/"
+    with zipfile.ZipFile(wheel_directory + "/" + name, "w") as z:
+        z.writestr("fancymod/__init__.py", "VALUE = 1\n")
+        z.writestr(info + "METADATA", "Metadata-Version: 2.1\nName: fancy-dist\nVersion: 0.1\n")
+        z.writestr(info + "WHEEL", "Wheel-Version: 1.0\nGenerator: t\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
+        z.writestr(info + "top_level.txt", "fancymod\n")
+        z.writestr(info + "RECORD", "")
+    return name
+"#;
+
+fn python_with_venv() -> Option<PathBuf> {
+    throng_harness::eval::python::find().filter(|p| runs(p, &["-c", "import venv, ensurepip"]))
+}
+
+#[tokio::test]
+async fn a_distribution_whose_module_name_differs_installs_and_imports() {
+    let Some(python) = python_with_venv() else {
+        eprintln!("skipped: python with venv is missing");
+        return;
+    };
+    let t = tempfile::tempdir().unwrap();
+    write(t.path().join("pkg/pyproject.toml"), "[build-system]\nrequires = []\nbuild-backend = \"backend\"\nbackend-path = [\".\"]\n[project]\nname = \"fancy-dist\"\nversion = \"0.1\"\n");
+    write(t.path().join("pkg/backend.py"), FANCY_BACKEND);
+    let cfg = ProbeConfig { python: Some(python), ..ProbeConfig::default() };
+    // The registry prefix is accepted on probe as well.
+    let mut e = entry("fancy", Kind::PythonPkg, "BSD License");
+    e.package = Some("pypi:fancy-dist".into());
+    e.path = Some("pkg".into());
+    let row = probe::probe(t.path(), &e, &cfg).await.unwrap();
+    let log = std::fs::read_to_string(scout::dir(t.path()).join("probes").join(&row.output_file)).unwrap();
+    assert_eq!(row.metrics["install_ok"], 1.0, "{log}");
+    assert_eq!(row.metrics["process_ok"], 1.0, "{log}");
+    assert!(log.contains("license 'BSD License'") && log.contains("module fancymod imports"), "{log}");
+    // An explicit module still wins.
+    e.module = Some("fancy_dist".into());
+    let row = probe::probe(t.path(), &e, &cfg).await.unwrap();
+    assert_eq!(row.metrics["install_ok"], 0.0);
+}
+
+#[test]
+fn registry_prefixes_are_stripped_on_import() {
+    let t = tempfile::tempdir().unwrap();
+    let lines: Vec<String> = [("a", "pypi:aideml"), ("b", "crates:egg"), ("c", "crates.io:serde"), ("d", "cargo:rand"), ("e", "npm:left-pad"), ("f", "hf:org/model"), ("g", "plain")]
+        .iter()
+        .map(|(id, pkg)| {
+            let mut e = entry(id, Kind::PythonPkg, "MIT");
+            e.package = Some(pkg.to_string());
+            serde_json::to_string(&e).unwrap()
+        })
+        .collect();
+    let file = t.path().join("in.jsonl");
+    write(file.clone(), &lines.join("\n"));
+    scout::import(t.path(), &file).unwrap();
+    let got: Vec<String> = scout::load(t.path()).unwrap().into_iter().map(|e| e.package.unwrap()).collect();
+    assert_eq!(got, ["aideml", "egg", "serde", "rand", "left-pad", "org/model", "plain"]);
+}
+
+#[tokio::test]
+async fn a_prefixed_rust_package_is_accepted_by_the_probe() {
+    if !runs(Path::new("cargo"), &["--version"]) {
+        eprintln!("skipped: cargo is missing");
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    write(t.path().join("tiny/Cargo.toml"), "[package]\nname = \"scout-tiny\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[workspace]\n");
+    write(t.path().join("tiny/src/lib.rs"), "pub fn one() -> u8 { 1 }\n");
+    let mut e = entry("tiny-pre", Kind::RustCrate, "MIT");
+    e.package = Some("crates:scout-tiny".into());
+    e.path = Some("tiny".into());
+    let row = probe::probe(t.path(), &e, &ProbeConfig::default()).await.unwrap();
+    assert_eq!(row.metrics["build_ok"], 1.0);
+}
+
+#[test]
+fn retry_failed_selects_only_entries_whose_latest_probe_failed() {
+    let t = tempfile::tempdir().unwrap();
+    let ids = ["good", "bad-build", "bad-license", "fixed", "unprobed"];
+    let lines: Vec<String> = ids.iter().map(|id| serde_json::to_string(&entry(id, Kind::RustCrate, "MIT")).unwrap()).collect();
+    let file = t.path().join("in.jsonl");
+    write(file.clone(), &lines.join("\n"));
+    scout::import(t.path(), &file).unwrap();
+    let rows = [row("good", 1, 1, 1.0), row("bad-build", 1, 0, 1.0), row("bad-license", 0, 1, 1.0), row("fixed", 1, 0, 1.0), row("fixed", 1, 1, 1.0)];
+    write(probe::results_path(t.path()), &(rows.join("\n") + "\n"));
+    let before = std::fs::read_to_string(probe::results_path(t.path())).unwrap();
+    let got: Vec<String> = probe::select_failed(t.path(), None).unwrap().into_iter().map(|e| e.id).collect();
+    assert_eq!(got, ["bad-build", "bad-license"]);
+    assert!(probe::select_failed(t.path(), Some(Kind::PythonPkg)).unwrap().is_empty());
+    assert_eq!(std::fs::read_to_string(probe::results_path(t.path())).unwrap(), before);
+}
