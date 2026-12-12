@@ -42,6 +42,8 @@ pub struct Spent {
     pub cost_usd: f64,
     /// (call number, record), in call order; notes come last.
     pub transcript: Vec<(u64, Value)>,
+    /// Scripts of agent sessions that hit the memory cap.
+    pub script_killed_mem: u64,
 }
 
 #[derive(Debug)]
@@ -97,6 +99,11 @@ impl Meter {
 
     pub fn sched(&self) -> &LlmScheduler {
         &self.sched
+    }
+
+    /// Scripts that hit the memory cap in a contained session.
+    pub fn add_script_killed_mem(&self, n: u64) {
+        self.spent.lock().script_killed_mem += n;
     }
 
     /// Spending that did not go through [`Meter::chat`] (a Claude Code session).
@@ -247,7 +254,7 @@ impl ArmCtx {
         let s = self.meter.spent.lock();
         let mut transcript = s.transcript.clone();
         transcript.sort_by_key(|t| t.0);
-        Spent { calls: s.calls, errors: s.errors, usage: s.usage.clone(), cost_usd: s.cost_usd, transcript }
+        Spent { calls: s.calls, errors: s.errors, usage: s.usage.clone(), cost_usd: s.cost_usd, transcript, script_killed_mem: s.script_killed_mem }
     }
 
     /// An [`ArmOutput`] for `answer_text` with everything spent so far.

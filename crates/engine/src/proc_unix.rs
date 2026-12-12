@@ -115,6 +115,17 @@ impl JobObject {
         *self.s.affinity.lock()
     }
 
+    /// Memory caps are applied per process with `proc::limit_memory` before
+    /// the command starts; there is nothing to set on the job itself.
+    pub fn set_memory_limit(&self, _per_process: u64, _per_job: u64) -> Result<()> {
+        Ok(())
+    }
+
+    /// Unix cannot tell when a process hit its limit: always 0.
+    pub fn memory_events(&self) -> u64 {
+        0
+    }
+
     /// Run every process this job starts from now on inside `policy`
     /// (`None`: no OS sandbox).
     pub fn set_sandbox(&self, policy: Option<Arc<crate::sandbox::Policy>>) {

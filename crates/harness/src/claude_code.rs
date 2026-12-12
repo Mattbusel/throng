@@ -175,7 +175,6 @@ pub async fn run(spec: AgentSpec, rt: Runtime, work_root: &Path) -> AgentResult 
             let path = std::env::join_paths(std::iter::once(crate::forge::bin_dir()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()))).unwrap_or_default();
             let mut cmd = tokio::process::Command::new(exe);
             let (model_name, effort) = resolved.clone().unwrap_or_default();
-            cmd.env("PATH", path);
             cmd.current_dir(&dir)
                 .arg("-p")
                 .args(["--output-format", "stream-json", "--verbose"])
@@ -202,24 +201,16 @@ pub async fn run(spec: AgentSpec, rt: Runtime, work_root: &Path) -> AgentResult 
             // Optional extra Claude Code flags, e.g. `--setting-sources project`
             // so a user-level `Bash(*)` allow rule cannot widen the worker's tools.
             cmd.args(extra_args());
-            // The worker and everything it starts live in a job object that is
-            // killed when throng exits, so a closed or crashed throng never
-            // leaves Claude Code sessions running on the user's quota.
-            let job = throng_engine::proc::JobObject::new(0, false).ok();
-            // Unix: its own process group, so the job can stop everything it starts.
-            throng_engine::proc::own_group(&mut cmd);
-            #[cfg(windows)]
-            {
-                // No console window; start suspended so it enters the job first.
-                cmd.creation_flags(0x0800_0000 | if job.is_some() { 0x0000_0004 } else { 0 });
-            }
+            // The worker and everything it starts live in one job with a
+            // memory cap, killed when the worker ends or throng exits, so a
+            // closed or crashed throng never leaves Claude Code sessions or
+            // their scripts running. Its temp is inside its own copy.
+            let job = crate::contain::Contained::prepare(&mut cmd, &dir, &path);
             match cmd.spawn() {
                 Err(e) => error = Some(format!("could not start Claude Code: {e}")),
                 Ok(mut child) => {
-                    if let Some(j) = &job {
-                        if let Err(e) = j.adopt(&child) {
-                            emit(SwarmEvent::Log { level: "warn".into(), text: format!("{id}: could not tie Claude Code to throng's lifetime: {e:#}") });
-                        }
+                    if let Err(e) = job.adopt(&child) {
+                        emit(SwarmEvent::Log { level: "warn".into(), text: format!("{id}: could not tie Claude Code to throng's lifetime: {e:#}") });
                     }
                     let stdout = child.stdout.take().unwrap();
                     let stderr = child.stderr.take().unwrap();
@@ -319,7 +310,10 @@ pub async fn run(spec: AgentSpec, rt: Runtime, work_root: &Path) -> AgentResult 
                         let _ = child.start_kill();
                     }
                     let _ = child.wait().await;
-                    drop(job);
+                    let killed = job.finish();
+                    if killed > 0 {
+                        emit(SwarmEvent::Log { level: "warn".into(), text: format!("{id}: {killed} script(s) hit the {} GB memory cap", crate::contain::mem_cap_bytes() >> 30) });
+                    }
                     let tail = err_tail.await.unwrap_or_default();
                     if !result_seen && error.is_none() {
                         error = Some(format!("Claude Code exited without a result. {}", tail.chars().rev().take(600).collect::<String>().chars().rev().collect::<String>()));

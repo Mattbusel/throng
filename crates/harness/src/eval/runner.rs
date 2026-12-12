@@ -90,6 +90,10 @@ pub struct Metrics {
     /// Sessions of a multi-session arm that were refused.
     #[serde(default)]
     pub refused_sessions: u64,
+    /// Scripts of the arm's sessions that hit the per-process or per-job
+    /// memory cap (THRONG_SCRIPT_MEM_GB).
+    #[serde(default)]
+    pub script_killed_mem: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -312,7 +316,7 @@ async fn one(sh: &Shared, job: &Job) -> Result<()> {
         arm: name,
         trial: job.trial,
         models: info.models.clone(),
-        metrics: Metrics { pass: verdict.pass as u8, score: verdict.score, calls: spent.calls, tokens_in: spent.usage.prompt_tokens(), tokens_out: spent.usage.output_tokens, cost_usd: spent.cost_usd, latency_s, refused, refused_sessions },
+        metrics: Metrics { pass: verdict.pass as u8, score: verdict.score, calls: spent.calls, tokens_in: spent.usage.prompt_tokens(), tokens_out: spent.usage.output_tokens, cost_usd: spent.cost_usd, latency_s, refused, refused_sessions, script_killed_mem: spent.script_killed_mem },
         rescore_command: format!("throng eval rescore --suite {} --task {} --output {}", quoted(&sh.suite.dir.to_string_lossy()), quoted(&job.task.id), quoted(&output_file)),
         output_file,
         output_blake3: blake3::hash(body.as_bytes()).to_hex().to_string(),

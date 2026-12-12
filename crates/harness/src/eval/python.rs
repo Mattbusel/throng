@@ -58,6 +58,8 @@ async fn exec(dir: &Path, code: &str, stdin: &str, flags: &[&str], timeout: Dura
     std::fs::write(dir.join("stdin.txt"), stdin)?;
     let _ = std::fs::remove_file(dir.join("stdout.txt"));
     let job = Arc::new(JobObject::new(0, true)?);
+    let cap = crate::contain::mem_cap_bytes();
+    let _ = job.set_memory_limit(cap, cap);
     let args: Vec<String> = flags.iter().chain(&["_boot.py"]).map(|s| s.to_string()).collect();
     let program = exe.to_string_lossy().into_owned();
     let c = run_in_job(&job, Spawn { program: &program, args: &args, cwd: dir, env: &[], timeout }, &Token::default()).await?;

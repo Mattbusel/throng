@@ -176,6 +176,11 @@ mod imp {
         handle: HANDLE,
         state: parking_lot::Mutex<(usize, bool)>,
         sandbox: parking_lot::Mutex<Option<Arc<crate::sandbox::Policy>>>,
+        /// (per-process, per-job) committed-memory caps in bytes; 0 is none.
+        mem: parking_lot::Mutex<(u64, u64)>,
+        /// Completion port that receives the job's memory-limit messages.
+        port: parking_lot::Mutex<HANDLE>,
+        mem_events: std::sync::atomic::AtomicU64,
     }
     unsafe impl Send for JobObject {}
     unsafe impl Sync for JobObject {}
@@ -188,7 +193,7 @@ mod imp {
             if handle.is_null() {
                 return Err(anyhow!("CreateJobObjectW failed: {}", std::io::Error::last_os_error()));
             }
-            let j = JobObject { handle, state: parking_lot::Mutex::new((affinity, below_normal)), sandbox: parking_lot::Mutex::new(None) };
+            let j = JobObject { handle, state: parking_lot::Mutex::new((affinity, below_normal)), sandbox: parking_lot::Mutex::new(None), mem: parking_lot::Mutex::new((0, 0)), port: parking_lot::Mutex::new(std::ptr::null_mut()), mem_events: Default::default() };
             j.apply()?;
             Ok(j)
         }
@@ -204,6 +209,15 @@ mod imp {
             if below {
                 flags |= JOB_OBJECT_LIMIT_PRIORITY_CLASS;
                 info.BasicLimitInformation.PriorityClass = BELOW_NORMAL_PRIORITY_CLASS;
+            }
+            let (per_proc, per_job) = *self.mem.lock();
+            if per_proc != 0 {
+                flags |= JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+                info.ProcessMemoryLimit = per_proc as usize;
+            }
+            if per_job != 0 {
+                flags |= JOB_OBJECT_LIMIT_JOB_MEMORY;
+                info.JobMemoryLimit = per_job as usize;
             }
             info.BasicLimitInformation.LimitFlags = flags;
             let ok = unsafe {
@@ -254,6 +268,51 @@ mod imp {
 
         pub fn affinity(&self) -> usize {
             self.state.lock().0
+        }
+
+        /// Cap the committed memory of each process and of the whole job.
+        /// A process that tries to go past it has the allocation refused;
+        /// each such attempt is counted by [`JobObject::memory_events`].
+        pub fn set_memory_limit(&self, per_process: u64, per_job: u64) -> Result<()> {
+            use windows_sys::Win32::System::IO::CreateIoCompletionPort;
+            *self.mem.lock() = (per_process, per_job);
+            self.apply()?;
+            let mut port = self.port.lock();
+            if port.is_null() {
+                let p = unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, std::ptr::null_mut(), 0, 1) };
+                if p.is_null() {
+                    return Err(anyhow!("CreateIoCompletionPort failed: {}", std::io::Error::last_os_error()));
+                }
+                let assoc = JOBOBJECT_ASSOCIATE_COMPLETION_PORT { CompletionKey: std::ptr::null_mut(), CompletionPort: p };
+                let ok = unsafe { SetInformationJobObject(self.handle, JobObjectAssociateCompletionPortInformation, &assoc as *const _ as *const core::ffi::c_void, std::mem::size_of::<JOBOBJECT_ASSOCIATE_COMPLETION_PORT>() as u32) };
+                if ok == 0 {
+                    unsafe { CloseHandle(p) };
+                    return Err(anyhow!("could not attach a completion port: {}", std::io::Error::last_os_error()));
+                }
+                *port = p;
+            }
+            Ok(())
+        }
+
+        /// How many times a process in the job hit a memory cap so far.
+        pub fn memory_events(&self) -> u64 {
+            use windows_sys::Win32::System::IO::{GetQueuedCompletionStatus, OVERLAPPED};
+            const PROCESS_MEMORY_LIMIT: u32 = 9;
+            const JOB_MEMORY_LIMIT: u32 = 10;
+            let port = *self.port.lock();
+            if !port.is_null() {
+                loop {
+                    let (mut msg, mut key, mut ov): (u32, usize, *mut OVERLAPPED) = (0, 0, std::ptr::null_mut());
+                    let ok = unsafe { GetQueuedCompletionStatus(port, &mut msg, &mut key, &mut ov, 0) };
+                    if ok == 0 && ov.is_null() {
+                        break;
+                    }
+                    if msg == PROCESS_MEMORY_LIMIT || msg == JOB_MEMORY_LIMIT {
+                        self.mem_events.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+            }
+            self.mem_events.load(std::sync::atomic::Ordering::Relaxed)
         }
 
         /// Run every process this job starts from now on inside `policy`
@@ -335,6 +394,10 @@ mod imp {
         fn drop(&mut self) {
             unsafe {
                 CloseHandle(self.handle);
+                let port = *self.port.lock();
+                if !port.is_null() {
+                    CloseHandle(port);
+                }
             }
         }
     }
@@ -453,6 +516,46 @@ mod tests {
         let c = run_in_job(&job, Spawn { program: prog, args: &args, cwd: &dir, env: &[], timeout: Duration::from_secs(60) }, &tok).await.unwrap();
         assert!(c.killed);
         assert!(c.wall < Duration::from_secs(10));
+    }
+}
+
+/// Limit the memory of the processes `cmd` starts, and of what they start.
+/// Unix: `RLIMIT_DATA` (private writable memory; address space that is only
+/// reserved does not count, so runtimes that reserve a lot still start).
+/// Windows limits the job instead: see `JobObject::set_memory_limit`.
+pub fn limit_memory(cmd: &mut tokio::process::Command, bytes: u64) {
+    #[cfg(unix)]
+    unsafe {
+        cmd.pre_exec(move || {
+            let l = libc::rlimit { rlim_cur: bytes as libc::rlim_t, rlim_max: bytes as libc::rlim_t };
+            libc::setrlimit(libc::RLIMIT_DATA, &l);
+            Ok(())
+        });
+    }
+    #[cfg(not(unix))]
+    let _ = (cmd, bytes);
+}
+
+#[cfg(all(test, windows))]
+mod memory_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    /// A process that allocates past the cap is refused and counted; the
+    /// runner and the job carry on.
+    #[tokio::test]
+    async fn allocation_past_the_cap_is_refused_and_counted() {
+        let job = Arc::new(JobObject::new(0, false).unwrap());
+        job.set_memory_limit(1 << 30, 1 << 30).unwrap();
+        let args: Vec<String> = vec!["-NoProfile".into(), "-NonInteractive".into(), "-Command".into(), "try { $a = [byte[]]::new(1900000000); 'ALLOCATED' } catch { 'REFUSED' }".into()];
+        let tok = tokio_util_cancel::Token::default();
+        let c = run_in_job(&job, Spawn { program: "powershell", args: &args, cwd: &std::env::temp_dir(), env: &[], timeout: Duration::from_secs(120) }, &tok).await.unwrap();
+        assert!(!c.output.contains("ALLOCATED"), "output: {}", c.output);
+        assert!(job.memory_events() >= 1, "output: {}", c.output);
+        // The job still runs things afterwards.
+        let args: Vec<String> = vec!["/C".into(), "echo fine".into()];
+        let c = run_in_job(&job, Spawn { program: "cmd", args: &args, cwd: &std::env::temp_dir(), env: &[], timeout: Duration::from_secs(30) }, &tok).await.unwrap();
+        assert!(c.output.contains("fine"));
     }
 }
 

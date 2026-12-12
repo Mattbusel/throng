@@ -109,19 +109,12 @@ async fn claude_session(ctx: &ArmCtx, m: &ModelRef, prompt: &str, max_turns: u32
     let dir = tempfile::tempdir()?;
     let settings = crate::claude_code::worker_settings(&crate::claude_code::load_user_settings());
     let mut cmd = claude_command(&exe, dir.path(), &m.model, max_turns, &settings, &crate::claude_code::extra_args());
-    // The session and everything it starts live in a job, killed on timeout.
-    let job = throng_engine::proc::JobObject::new(0, false).ok();
-    throng_engine::proc::own_group(&mut cmd);
-    #[cfg(windows)]
-    {
-        // No console window; start suspended so it enters the job first.
-        cmd.creation_flags(0x0800_0000 | if job.is_some() { 0x0000_0004 } else { 0 });
-    }
+    // The session and everything it starts live in one job with a memory
+    // cap, killed when the session ends; its temp is inside its folder.
+    let job = crate::contain::Contained::prepare(&mut cmd, dir.path(), &std::env::var_os("PATH").unwrap_or_default());
     let mut child = cmd.spawn().context("could not start Claude Code")?;
-    if let Some(j) = &job {
-        if let Err(e) = j.adopt(&child) {
-            tracing::warn!("eval: could not tie Claude Code to a job: {e:#}");
-        }
+    if let Err(e) = job.adopt(&child) {
+        tracing::warn!("eval: could not tie Claude Code to a job: {e:#}");
     }
     let stdin = child.stdin.take();
     let run = async {
@@ -132,11 +125,9 @@ async fn claude_session(ctx: &ArmCtx, m: &ModelRef, prompt: &str, max_turns: u32
         child.wait_with_output().await
     };
     let out = tokio::time::timeout(ctx.session_timeout, run).await;
-    if let Some(j) = &job {
-        j.terminate();
-    }
-    drop(job);
-    let mut record = json!({"session": session, "model": m.label, "effort": effort, "prompt": prompt});
+    let script_killed_mem = job.finish();
+    ctx.meter.add_script_killed_mem(script_killed_mem);
+    let mut record = json!({"session": session, "model": m.label, "effort": effort, "prompt": prompt, "script_killed_mem": script_killed_mem});
     let Ok(out) = out else {
         record["error"] = json!(format!("session timed out after {} s; its cost is unknown", ctx.session_timeout.as_secs()));
         ctx.meter.record_external(1, &Usage::default(), 0.0, true, record);

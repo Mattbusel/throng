@@ -109,6 +109,33 @@ timed-out Claude Code session reports no usage, so its row understates spend;
 the output file says so. A session that runs out of turns keeps its spend and
 usually has no answer.
 
+### Containing scripts
+
+The scripts a session writes and runs (also those of `throng run` workers)
+are contained, the same way for every arm, so arms are compared under the same
+limits:
+
+* The session and every process it starts run in one OS job. On Windows that
+  is a job object with kill-on-close and a memory cap per process and per job;
+  ending or timing out the session, or closing throng, kills every descendant,
+  including a real interpreter started through a launcher such as the
+  WindowsApps `python3` alias. On Unix the session leads its own process group
+  (killed with it) and each process gets an `RLIMIT_DATA` cap (Linux and
+  macOS; no cgroup).
+* The cap is 8 GB; `THRONG_SCRIPT_MEM_GB` changes it (a positive number). A
+  process that tries to commit more is refused the memory, so a runaway script
+  fails instead of exhausting the machine; the session continues. The `python`
+  tool of non-Claude-Code sessions has the same cap.
+* The session's `TEMP`, `TMP` and `TMPDIR` are `.throng/tmp` inside its
+  folder, deleted when it ends, not the shared system temp.
+* When `THRONG_PYTHON` is set, its directory is first on `PATH`, and
+  `python` and `python3` both resolve to it (a launcher is written for a name
+  that directory lacks), instead of the system alias.
+
+Cap hits are counted in each results row as `metrics.script_killed_mem` and in
+each session record as `script_killed_mem`. Windows reports them; on Unix the
+count is always 0 because the kernel gives no notification.
+
 Output files hold the transcript: every model call and tool run, or for Claude
 Code the session's messages, with calls (turns), tokens and cost.
 
