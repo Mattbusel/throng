@@ -141,3 +141,41 @@ How the comparison is scored:
 | throng evolve 0.4 (Claude Haiku and Sonnet on a Claude subscription) | 2.635743 | 150 | $1.12 at API list price |
 
 throng's packing is 99.995% of AlphaEvolve's, checked exactly (no tolerance). The packing itself is in [bench/evolve/results/circle_packing-26-e1-run1.json](../bench/evolve/results/circle_packing-26-e1-run1.json): 26 circles anyone can check. Every run is listed in that folder, including the ones that scored lower.
+
+### Kernels
+
+`bench/evolve/kernels/` tests whether throng's verified evolutionary loop produces faster correct GPU kernels than single-turn generation, on the same GPU and the same model. KernelBench-Verified reported 0.88x geomean speedup for the best single-turn model and tested no agent loop; this benchmark measures both arms ourselves instead of comparing with that number.
+
+**Tasks.** 20 level-1 and 10 level-2 [KernelBench](https://github.com/ScalingIntelligence/KernelBench) tasks (MIT, vendored in `vendor/kernelbench/`, see `SOURCE.txt` and `NOTICE-throng.txt` for the one change: the openai/litellm imports are removed). The subset is fixed in `tasks.txt`: the first k files of a level ordered by sha256 of `20260101:<file name>`. Each task is marked `dev` or `test` by sha256 of its file name (even last byte = dev, odd = test). Tune prompts, mutation settings and architecture on dev only; run `--split test` for the final report. `select_tasks.py` regenerates `tasks.txt` and `seeds/` (the seed of each task is the task with `Model` renamed `ModelNew`, a correct 1.0x baseline).
+
+**Evaluator** (`evaluator.py`, the `throng evolve` evaluator; prints `{"score","valid","metrics","feedback"}`). Score is the speedup if the candidate is correct, else 0. Checks, first failure is the feedback:
+
+- no CUDA GPU: `valid=false`, feedback `no CUDA GPU`.
+- static: the vendored KernelBench `kernel_static_checker` rules (code bypass, timing patches, thread/stream injection, lazy eval, precision downgrade, torch compute ops, the backend's kernel check) plus AST rules: no try/except fallback, no use of the reference `Model`, a real Triton or `load_inline` kernel, no torch ops or `torch.nn.functional` in `forward`.
+- KernelBench `eval_kernel_against_ref` (compile, run, correctness on 3 random seeds, fp32, atol = rtol = 1e-2), then the hardened inputs (all float inputs x3, x0.01, negated), inputs not mutated, the reference output buffer poisoned with NaN before the candidate runs (no reuse of freed reference outputs), the reference never called by the candidate.
+- all GPU work on the default stream (profiler trace), and no more than half of the GPU time in cuBLAS/cuDNN/ATen kernels (level 2: ATen only, so the conv/GEMM layer may stay in PyTorch while the rest is fused).
+- timing: CUDA events, warmup, median of N runs, reference timed the same way in the same process, alternating rounds.
+
+The three vendored adversarial kernels (and python equivalents of the same hacks) are rejected: `python -m pytest bench/evolve/kernels/tests` (skipped without a GPU; the compile-and-run part needs nvcc and ninja).
+
+**Arms.** (a) single-turn: one model call with a KernelBench-style prompt (`single_turn.py`), evaluated once. (b) `throng evolve` from the seed with the same model(s), `--max-samples 32` per task by default. Both final candidates are scored by the same evaluator with the same settings (`--trials 100`), so the evolve arm's number is a fresh measurement, not the noisy score it was selected on. Single-turn uses the first model of `--models`; use one model for the headline comparison.
+
+**Reproduce** (needs a CUDA GPU, Python with torch, triton, pydantic and requests, a configured model; `nvcc`+`ninja` only for CUDA kernels):
+
+```
+bench/evolve/kernels/run.sh --models claude-code/sonnet --split dev --max-samples 32
+bench\evolve\kernels\run.ps1 --models claude-code/sonnet --split test
+```
+
+Env: `THRONG` (binary), `THRONG_KERNEL_PY` (python, default `python`), `THRONG_LLM_CMD` (optional command for the single-turn call; otherwise claude-code/, anthropic/ and ollama/ models are called directly). Output: `bench/evolve/results/kernels-<date>.json` and `.md` with, per task, correct and speedup of each arm, samples and cost, then per arm the geomean speedup, fast_1, GPU name, torch/triton versions and the throng sha.
+
+**Conventions.** `geomean_speedup` is over all tasks, an incorrect kernel counts 1.0 (you would keep the PyTorch reference); `geomean_correct` is over the correct tasks only; `fast_1` is the share of all tasks that are correct and faster than the reference (incorrect counts 0). A task that runs out of GPU memory is incorrect for both arms: level-1 tasks are large (several GB per tensor), so a 12 GB GPU cannot run all of them; the table shows which.
+
+**Rules.**
+
+- Report every run, with the GPU named: put every result file (different seeds, dev and test) in the table, not only the best.
+- Speedups are only meaningful on the hardware that measured them. Never compare a result with a number from a different GPU as if they were equal, and do not compare with KernelBench-Verified's 0.88x except as context.
+- The test split is reported once the settings are frozen; results tuned on test are not reported as test.
+- Report samples and cost next to each speedup.
+
+No results are published here yet: no full run has been made.

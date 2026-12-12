@@ -3,8 +3,6 @@
 ########################
 
 import multiprocessing
-from dotenv import load_dotenv
-load_dotenv()  # Load variables from .env early so query_server can see them
 import subprocess
 import re
 import random
@@ -14,13 +12,19 @@ import re
 import math
 import os
 import json
-from tqdm import tqdm
+try:
+    from tqdm import tqdm
+except ImportError:  # throng: optional
+    def tqdm(x=None, *a, **k):
+        return x
 import torch
 from importlib.resources import files, as_file
 
 # API clients
-from openai import OpenAI
-from litellm import completion
+# throng: the openai and litellm imports were removed (see NOTICE-throng.txt).
+# query_server below needs them and now raises when called.
+OpenAI = None
+completion = None
 
 import numpy as np
 from contextlib import contextmanager
@@ -108,6 +112,7 @@ def query_server(
     Done through liteLLM:
     - Local Server (SGLang, vLLM, Tokasaurus)
     """
+    raise RuntimeError("query_server is disabled in the throng vendored copy (no LLM client libraries)")
     # Local Server (SGLang, vLLM, Tokasaurus) - special handling
     if server_type == "local":
         url = f"http://{server_address}:{server_port}"

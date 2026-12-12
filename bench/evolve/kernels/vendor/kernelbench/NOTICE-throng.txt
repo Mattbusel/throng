@@ -1,0 +1,10 @@
+Changes made by throng to the vendored KernelBench copy (MIT, see LICENSE and SOURCE.txt):
+
+src/utils.py
+  - removed `from openai import OpenAI` and `from litellm import completion`
+    (and the python-dotenv `load_dotenv()` call); `OpenAI` and `completion` are
+    None and `query_server` raises RuntimeError, so the module imports without
+    the LLM client libraries. throng's own model calls go through `throng evolve`.
+  - `tqdm` is optional (a no-op stand-in is used when it is not installed).
+
+Nothing else under src/, tasks/ or LICENSE was changed.
