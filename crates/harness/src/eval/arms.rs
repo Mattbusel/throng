@@ -168,12 +168,14 @@ pub struct ArmCtx {
     /// Wall-clock cap of one agent session.
     pub session_timeout: Duration,
     pub(super) meter: Arc<Meter>,
+    /// Refused sessions so far and the last refusal's text.
+    refusals: Mutex<(u64, Option<String>)>,
 }
 
 impl ArmCtx {
     pub fn new(suite: Arc<Suite>, sched: Arc<LlmScheduler>, models: Vec<ModelRef>, limits: Limits, seed: u64) -> ArmCtx {
         let meter = Arc::new(Meter { sched, limits, state: BudgetState::new(Budget::default()), spent: Mutex::default() });
-        ArmCtx { suite, models, limits, seed, cluster_model: None, session_timeout: Duration::from_secs(super::agent::SESSION_TIMEOUT_S), meter }
+        ArmCtx { suite, models, limits, seed, cluster_model: None, session_timeout: Duration::from_secs(super::agent::SESSION_TIMEOUT_S), meter, refusals: Mutex::default() }
     }
 
     pub fn prompt(&self, task: &Task) -> String {
@@ -221,6 +223,18 @@ impl ArmCtx {
         }
         let timeout = Duration::from_secs(self.suite.meta.timeout_s.max(1));
         checkers::run_tests(checker, task, tests, answer, timeout).await.ok().map(|v| v.pass)
+    }
+
+    /// A session was refused: the arm goes on with the others.
+    pub fn record_refusal(&self, message: &str) {
+        let mut r = self.refusals.lock();
+        r.0 += 1;
+        r.1 = Some(message.to_string());
+    }
+
+    /// (refused sessions, the last refusal).
+    pub fn refusals(&self) -> (u64, Option<String>) {
+        self.refusals.lock().clone()
     }
 
     /// Add a record to the transcript.

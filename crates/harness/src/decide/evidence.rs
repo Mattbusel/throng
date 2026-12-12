@@ -224,6 +224,9 @@ struct EvalRow {
     #[serde(default)]
     rescore_command: Option<String>,
     commit: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    failure: Option<serde_json::Value>,
 }
 
 /// Import a `throng eval` results file (relative to the current directory or

@@ -284,11 +284,12 @@ fn row(arm: &str, task: usize, pass: u8, latency_s: f64) -> Row {
         arm: arm.into(),
         trial: 0,
         models: vec!["script/m".into()],
-        metrics: Metrics { pass, score: pass as f64, calls: 2, tokens_in: 90, tokens_out: 10, cost_usd: 0.5, latency_s },
+        metrics: Metrics { pass, score: pass as f64, calls: 2, tokens_in: 90, tokens_out: 10, cost_usd: 0.5, latency_s, ..Default::default() },
         output_file: String::new(),
         output_blake3: String::new(),
         rescore_command: String::new(),
         commit: String::new(),
+        failure: None,
     }
 }
 

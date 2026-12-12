@@ -139,6 +139,10 @@ pub fn normalize(checker: Checker, text: &str) -> Option<String> {
 pub async fn check(suite: &Suite, task: &Task, output_file: &Path) -> Result<Verdict> {
     let raw = std::fs::read_to_string(output_file).with_context(|| format!("output {}", output_file.display()))?;
     let v: Value = serde_json::from_str(&raw).context("output file is not JSON")?;
+    if v.get("failure").is_some_and(|f| f.is_object()) {
+        // A terminal failure has no answer; the checker is not called.
+        return Ok(Verdict { pass: false, score: 0.0, detail: "terminal failure".into() });
+    }
     let text = v.get("answer_text").and_then(Value::as_str).context("output file has no answer_text")?;
     let timeout = Duration::from_secs(suite.meta.timeout_s.max(1));
     let expected = || task.answer_text().with_context(|| format!("task {} has no answer", task.id));

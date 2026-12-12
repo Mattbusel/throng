@@ -2,6 +2,7 @@
 
 use super::arms::{self, ArmCtx, Limits, ModelRef};
 use super::checkers::{self, Verdict};
+use super::failure::{self, Failure, Kind};
 use super::heldout;
 use super::report;
 use super::suite::{Split, Suite, Task};
@@ -83,6 +84,12 @@ pub struct Metrics {
     pub tokens_out: u64,
     pub cost_usd: f64,
     pub latency_s: f64,
+    /// 1 when the run ended in a refusal or safeguard block, else 0.
+    #[serde(default)]
+    pub refused: u8,
+    /// Sessions of a multi-session arm that were refused.
+    #[serde(default)]
+    pub refused_sessions: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -98,6 +105,9 @@ pub struct Row {
     pub output_blake3: String,
     pub rescore_command: String,
     pub commit: String,
+    /// Set when the run ended in a terminal failure; its metrics are pass 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<Failure>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -232,21 +242,69 @@ async fn one(sh: &Shared, job: &Job) -> Result<()> {
     let t0 = Instant::now();
     let solved = job.arm.solve(&job.task.public(), &ctx).await;
     let latency_s = t0.elapsed().as_secs_f64();
-    let output = solved?;
     // The context's counts, not the arm's own report.
     let spent = ctx.spent();
+    let (refused_sessions, _) = ctx.refusals();
+    let mut fail: Option<Failure> = None;
+    let mut answer = String::new();
+    let mut transcript: Vec<serde_json::Value> = spent.transcript.iter().map(|t| t.1.clone()).collect();
+    match solved {
+        Ok(o) => {
+            answer = o.answer_text;
+            transcript = o.transcript;
+            if answer.trim().is_empty() {
+                let out_of_turns = transcript.iter().any(|t| t["subtype"] == "error_max_turns");
+                if out_of_turns || (spent.calls > 0 && ctx.budget_open().is_err()) {
+                    fail = Some(Failure::new(Kind::Budget, "the session exhausted its budget without an answer"));
+                }
+            }
+        }
+        Err(e) => {
+            let msg = format!("{e:#}");
+            match failure::classify(&msg) {
+                Some(f) => {
+                    transcript.push(json!({"error": msg}));
+                    fail = Some(f);
+                }
+                None => return Err(e),
+            }
+        }
+    }
     let dir = sh.out.join("outputs").join(file_name(&name));
     std::fs::create_dir_all(&dir)?;
     let file = dir.join(format!("{}-{}.json", file_name(&job.task.id), job.trial));
-    let body = serde_json::to_string_pretty(&json!({
+    let mut body = json!({
         "run_id": info.run_id, "suite": info.suite, "task": job.task.id, "arm": name, "trial": job.trial,
-        "answer_text": output.answer_text, "calls": spent.calls, "call_errors": spent.errors,
-        "usage": spent.usage, "cost_usd": spent.cost_usd, "latency_s": latency_s, "transcript": output.transcript,
-    }))?;
+        "answer_text": answer, "calls": spent.calls, "call_errors": spent.errors,
+        "usage": spent.usage, "cost_usd": spent.cost_usd, "latency_s": latency_s, "transcript": transcript,
+    });
+    if let Some(f) = &fail {
+        body["failure"] = json!(f);
+        body["error"] = json!(f.message);
+    }
+    let body = serde_json::to_string_pretty(&body)?;
     std::fs::write(&file, &body)?;
     let full = sh.suite.task(&job.task.id).context("task vanished")?;
-    let verdict = checkers::check(&sh.suite, full, &file).await?;
+    let verdict = if fail.is_some() {
+        checkers::Verdict { pass: false, score: 0.0, detail: String::new() }
+    } else {
+        match checkers::check(&sh.suite, full, &file).await {
+            Ok(v) => v,
+            Err(e) => {
+                // A checker that crashes on a well-formed output will crash again.
+                let f = Failure::new(Kind::Arm, &format!("checker failed: {e:#}"));
+                let mut v: serde_json::Value = serde_json::from_str(&body)?;
+                v["failure"] = json!(f);
+                v["error"] = json!(f.message);
+                std::fs::write(&file, serde_json::to_string_pretty(&v)?)?;
+                fail = Some(f);
+                checkers::Verdict { pass: false, score: 0.0, detail: String::new() }
+            }
+        }
+    };
+    let body = std::fs::read_to_string(&file)?;
     let output_file = file.to_string_lossy().into_owned();
+    let refused = fail.as_ref().is_some_and(|f| f.refused()) as u8;
     let row = Row {
         run_id: info.run_id.clone(),
         suite: info.suite.clone(),
@@ -254,11 +312,12 @@ async fn one(sh: &Shared, job: &Job) -> Result<()> {
         arm: name,
         trial: job.trial,
         models: info.models.clone(),
-        metrics: Metrics { pass: verdict.pass as u8, score: verdict.score, calls: spent.calls, tokens_in: spent.usage.prompt_tokens(), tokens_out: spent.usage.output_tokens, cost_usd: spent.cost_usd, latency_s },
+        metrics: Metrics { pass: verdict.pass as u8, score: verdict.score, calls: spent.calls, tokens_in: spent.usage.prompt_tokens(), tokens_out: spent.usage.output_tokens, cost_usd: spent.cost_usd, latency_s, refused, refused_sessions },
         rescore_command: format!("throng eval rescore --suite {} --task {} --output {}", quoted(&sh.suite.dir.to_string_lossy()), quoted(&job.task.id), quoted(&output_file)),
         output_file,
         output_blake3: blake3::hash(body.as_bytes()).to_hex().to_string(),
         commit: info.commit.clone(),
+        failure: fail,
     };
     let line = format!("{}\n", serde_json::to_string(&row)?);
     sh.results.lock().write_all(line.as_bytes())?;

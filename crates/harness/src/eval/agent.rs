@@ -399,7 +399,7 @@ impl Job {
 /// under one, so no session starts once it is spent.
 pub(super) async fn sessions(ctx: &ArmCtx, jobs: &[Job], max_turns: u32) -> Vec<Result<Option<String>>> {
     let l = ctx.limits;
-    if l.calls.is_some() || l.tokens.is_some() || l.cost_usd.is_some() {
+    let raw = if l.calls.is_some() || l.tokens.is_some() || l.cost_usd.is_some() {
         let mut v = Vec::new();
         for j in jobs {
             v.push(j.run(ctx, max_turns).await);
@@ -407,7 +407,20 @@ pub(super) async fn sessions(ctx: &ArmCtx, jobs: &[Job], max_turns: u32) -> Vec<
         v
     } else {
         futures::future::join_all(jobs.iter().map(|j| j.run(ctx, max_turns))).await
-    }
+    };
+    // A refused session is an outcome: it is recorded and the arm goes on.
+    raw.into_iter()
+        .zip(jobs)
+        .map(|(r, j)| match r {
+            Err(e) if super::failure::is_refusal(&format!("{e:#}")) => {
+                let msg = format!("{e:#}");
+                ctx.note(json!({"session": j.number, "refused": msg}));
+                ctx.record_refusal(&msg);
+                Ok(None)
+            }
+            r => r,
+        })
+        .collect()
 }
 
 struct Agent {
@@ -457,6 +470,12 @@ impl Arm for ScAgent {
             }
         }
         if answers.is_empty() {
+            // Every session refused: the task is refused.
+            if let (n, Some(msg)) = ctx.refusals() {
+                if n > 0 && failure.is_none() {
+                    return Err(anyhow!("{msg}"));
+                }
+            }
             return match failure {
                 Some(e) => Err(e),
                 None => Ok(ctx.output(String::new())),
