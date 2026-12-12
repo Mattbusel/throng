@@ -1767,7 +1767,9 @@ impl Engine {
                 return (false, units.len());
             }
             let all_arts = rust::parse_artifacts(&lines);
-            let multi = rust::is_multi_package(&all_arts);
+            // Ids must match the model's: a partial build may compile only one
+            // of the workspace's packages.
+            let multi = _job.project.model().map(|m| m.multi).unwrap_or_else(|| rust::is_multi_package(&all_arts));
             for a in all_arts {
                 if let (Some((uid, _, _)), Some(exe)) = (rust::unit_id_for(&a, multi), a.executable.clone()) {
                     exes.insert(uid, exe);

@@ -54,6 +54,22 @@ pub struct RustModel {
     /// Package owning the root `tests/` directory.
     #[serde(default)]
     pub root_pkg: String,
+    /// Workspace members under the root, as cargo reported them.
+    #[serde(default)]
+    pub members: Vec<Member>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Member {
+    /// Relative directory with a trailing slash; empty for the root package.
+    pub dir: String,
+    pub package: String,
+}
+
+impl Member {
+    fn tests_dir(&self) -> String {
+        format!("{}tests/", self.dir)
+    }
 }
 
 /// One compiler-artifact line from `cargo --message-format=json`.
@@ -62,6 +78,8 @@ pub struct Artifact {
     pub reason: String,
     #[serde(default)]
     pub package_id: String,
+    #[serde(default)]
+    pub manifest_path: String,
     #[serde(default)]
     pub target: Option<ArtTarget>,
     #[serde(default)]
@@ -128,6 +146,29 @@ pub fn make_unit_id(kind: &UnitKind, pkg: &str, target: &str, multi: bool) -> St
         (_, false) => format!("{prefix}:{target}"),
         (_, true) => format!("{prefix}:{pkg}:{target}"),
     }
+}
+
+fn read_manifest(state: &WorkspaceState, rel: &str) -> Option<toml::Value> {
+    toml::from_str(&String::from_utf8_lossy(&state.read(rel).ok()?)).ok()
+}
+
+/// The workspace members among the local packages of a build. A package with
+/// a test binary is one. In a virtual workspace without `default-members`,
+/// which builds every member, so is any other local package under the root.
+fn members_of(arts: &[Artifact], slot_root: &Path, state: &WorkspaceState) -> Vec<Member> {
+    let root = read_manifest(state, "Cargo.toml");
+    let workspace = root.as_ref().and_then(|v| v.get("workspace"));
+    let builds_all = root.as_ref().map(|v| v.get("package").is_none()).unwrap_or(false) && workspace.map(|w| w.get("default-members").is_none()).unwrap_or(false);
+    let excluded: Vec<String> = workspace.and_then(|w| w.get("exclude")?.as_array()).into_iter().flatten().filter_map(|e| e.as_str()).map(|e| format!("{}/", e.trim_end_matches('/'))).collect();
+    let mut out: Vec<Member> = Vec::new();
+    for a in arts.iter().filter(|a| is_local(a)) {
+        let Some(dir) = rel_of(&a.manifest_path, slot_root).strip_suffix("Cargo.toml").map(str::to_string) else { continue };
+        let tested = a.profile.as_ref().map(|p| p.test).unwrap_or(false);
+        if (tested || (builds_all && !excluded.iter().any(|e| dir.starts_with(e.as_str())))) && !out.iter().any(|m| m.dir == dir) {
+            out.push(Member { dir, package: package_name(&a.package_id) });
+        }
+    }
+    out
 }
 
 /// Unit id for a test-profile artifact. `multi` = workspace with several local packages.
@@ -340,6 +381,7 @@ impl RustModel {
         let mut m = RustModel::default();
         let multi = is_multi_package(arts);
         m.multi = multi;
+        m.members = members_of(arts, slot_root, state);
         for f in state.files() {
             let p = f.0;
             let file = p.rsplit('/').next().unwrap_or(&p);
@@ -418,7 +460,8 @@ impl RustModel {
     }
 
     /// Units present in this state: the model's units plus any new top-level
-    /// integration test files the agent created, minus deleted ones.
+    /// integration test files (of the root package or a workspace member) the
+    /// agent created, minus deleted ones.
     pub fn units_for(&self, state: &WorkspaceState) -> Vec<UnitSpec> {
         let mut units: Vec<UnitSpec> = self
             .units
@@ -430,26 +473,51 @@ impl RustModel {
             .cloned()
             .collect();
         for p in state.changed() {
-            if let Some(name) = p.strip_prefix("tests/").and_then(|r| r.strip_suffix(".rs")) {
-                if !name.contains('/') && state.exists(&p) && !units.iter().any(|u| u.kind == UnitKind::Test && u.name == name && (u.src == p || u.src.is_empty())) {
-                    units.push(UnitSpec {
-                        id: make_unit_id(&UnitKind::Test, &self.root_pkg, name, self.multi),
-                        kind: UnitKind::Test,
-                        name: name.to_string(),
-                        src: p.clone(),
-                        deps: [p.clone()].into_iter().collect(),
-                        needs_lib: true,
-                    });
-                }
+            let Some((pkg, tests_dir, name)) = self.new_test_target(&p) else { continue };
+            if !state.exists(&p) || !self.autotests(state, &tests_dir) {
+                continue;
             }
+            let id = make_unit_id(&UnitKind::Test, pkg, name, self.multi);
+            if units.iter().any(|u| u.kind == UnitKind::Test && (u.src == p || u.id == id)) {
+                continue;
+            }
+            // The compiler has not told us what a new test includes, so it
+            // depends on every helper file below its tests directory.
+            let mut deps: BTreeSet<String> = state.files().into_iter().map(|f| f.0).filter(|f| f.strip_prefix(&tests_dir).map(|r| r.contains('/')).unwrap_or(false)).collect();
+            deps.insert(p.clone());
+            units.push(UnitSpec { id, kind: UnitKind::Test, name: name.to_string(), src: p.clone(), deps, needs_lib: true });
         }
         units.sort_by(|a, b| a.id.cmp(&b.id));
         units
     }
 
+    /// `(package, tests dir, target name)` when `p` is where cargo would
+    /// discover an integration test: `<member>/tests/<name>.rs`.
+    fn new_test_target<'a>(&'a self, p: &'a str) -> Option<(&'a str, String, &'a str)> {
+        let stem = |dir: &str| p.strip_prefix(dir).and_then(|r| r.strip_suffix(".rs")).filter(|n| !n.contains('/'));
+        for m in &self.members {
+            let dir = m.tests_dir();
+            if let Some(name) = stem(&dir) {
+                return Some((&m.package, dir, name));
+            }
+        }
+        // A model that knows no members: the top-level tests/ of the root.
+        if self.members.is_empty() {
+            return stem("tests/").map(|name| (self.root_pkg.as_str(), "tests/".to_string(), name));
+        }
+        None
+    }
+
+    fn autotests(&self, state: &WorkspaceState, tests_dir: &str) -> bool {
+        let manifest = format!("{}Cargo.toml", tests_dir.trim_end_matches("tests/"));
+        read_manifest(state, &manifest).and_then(|v| v.get("package")?.get("autotests")?.as_bool()).unwrap_or(true)
+    }
+
     /// Changed files the dep-info does not account for, and which units they
     /// must be added to. Conservative: unknown Rust sources taint every unit.
-    fn extras(&self, state: &WorkspaceState) -> (Vec<String>, Vec<String>) {
+    /// Test-only files come with the member directory whose test units they
+    /// taint (empty: all test units).
+    fn extras(&self, state: &WorkspaceState) -> (Vec<String>, Vec<(String, String)>) {
         let mut all_units = Vec::new();
         let mut test_units = Vec::new();
         let overlay_literals: BTreeSet<String> =
@@ -459,9 +527,15 @@ impl RustModel {
                 continue;
             }
             if p.ends_with(".rs") {
-                if let Some(rest) = p.strip_prefix("tests/") {
+                let member = self.members.iter().filter(|m| !m.dir.is_empty()).find(|m| p.starts_with(&m.tests_dir()));
+                if let Some(m) = member {
+                    // top-level <member>/tests/*.rs are units of their own
+                    if self.new_test_target(&p).is_none() || !self.autotests(state, &m.tests_dir()) {
+                        test_units.push((m.dir.clone(), p.clone()));
+                    }
+                } else if let Some(rest) = p.strip_prefix("tests/") {
                     if rest.contains('/') {
-                        test_units.push(p.clone());
+                        test_units.push((String::new(), p.clone()));
                     }
                     // top-level tests/*.rs are units of their own
                 } else if p.starts_with("examples/") || p.starts_with("benches/") {
@@ -485,7 +559,7 @@ impl RustModel {
         units.iter().map(|u| self.unit_key_with(u, state, salt, &extras)).collect()
     }
 
-    fn unit_key_with(&self, unit: &UnitSpec, state: &WorkspaceState, salt: &[u8], extras: &(Vec<String>, Vec<String>)) -> Hash {
+    fn unit_key_with(&self, unit: &UnitSpec, state: &WorkspaceState, salt: &[u8], extras: &(Vec<String>, Vec<(String, String)>)) -> Hash {
         let (all_extra, test_extra) = extras;
         let mut files: BTreeSet<String> = BTreeSet::new();
         files.extend(self.common.iter().cloned());
@@ -495,7 +569,7 @@ impl RustModel {
         }
         files.extend(all_extra.iter().cloned());
         if unit.kind == UnitKind::Test {
-            files.extend(test_extra.iter().cloned());
+            files.extend(test_extra.iter().filter(|(dir, _)| unit.src.is_empty() || unit.src.starts_with(dir.as_str())).map(|(_, f)| f.clone()));
         }
         // Safety net: if dep-info was missing for anything this unit needs,
         // key on every Rust source rather than risk a stale cache hit.
@@ -544,7 +618,7 @@ impl RustModel {
             files.extend(u.deps.iter().cloned());
         }
         files.extend(all_extra);
-        files.extend(test_extra);
+        files.extend(test_extra.into_iter().map(|(_, f)| f));
         for f in files.iter().filter(|f| filter(f)) {
             h.update(f.as_bytes());
             h.update(&[0]);
