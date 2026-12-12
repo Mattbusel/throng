@@ -117,6 +117,24 @@ fn tools() -> Value {
             }}
         },
         {
+            "name": "throng_decide_run",
+            "description": "Decide between the arms of a `throng decide` spec from its measured evidence (adopt, reject or experiment) and write a replayable decision record. Returns the record. This is how arms are selected: run it, follow it, and check each action with throng_gate.",
+            "inputSchema": {"type": "object", "required": ["slug"], "properties": {
+                "repo": {"type": "string", "description": "Project root holding .throng/decide (default: current directory)."},
+                "slug": {"type": "string", "description": "Decision slug."}
+            }}
+        },
+        {
+            "name": "throng_gate",
+            "description": "Check that a decision record authorizes an action tag: the record hashes to its id, its evidence is intact, it replays, and no later record revokes the tag. An error result means: do not take the action.",
+            "inputSchema": {"type": "object", "required": ["slug", "decision", "tag"], "properties": {
+                "repo": {"type": "string", "description": "Project root holding .throng/decide (default: current directory)."},
+                "slug": {"type": "string", "description": "Decision slug."},
+                "decision": {"type": "string", "description": "Record id, d-<16 hex>."},
+                "tag": {"type": "string", "description": "Action tag."}
+            }}
+        },
+        {
             "name": "throng_forged",
             "description": "Tools throng has forged: name, what it does, usage, status (building, ready, failed), acceptance tests passed, and the installed binary's path. Ready tools can be run directly from that path.",
             "inputSchema": {"type": "object", "properties": {}}
@@ -352,6 +370,21 @@ async fn call(core: &Arc<Core>, name: &str, a: &Value) -> Result<Value> {
                 "next": "poll with throng_objective_status (pass this id)"
             }))?))
         }
+        "throng_decide_run" => {
+            let root = PathBuf::from(s("repo").unwrap_or_else(|| ".".into()));
+            let slug = s("slug").ok_or_else(|| anyhow!("slug is required"))?;
+            let r = tokio::task::spawn_blocking(move || throng_harness::decide::run(&root, &slug)).await??;
+            Ok(text(serde_json::to_string_pretty(&r)?))
+        }
+        "throng_gate" => {
+            let root = PathBuf::from(s("repo").unwrap_or_else(|| ".".into()));
+            let need = |k: &str| s(k).ok_or_else(|| anyhow!("{k} is required"));
+            let (slug, id, tag) = (need("slug")?, need("decision")?, need("tag")?);
+            Ok(match tokio::task::spawn_blocking(move || throng_harness::decide::gate::check(&root, &slug, &id, &tag)).await? {
+                Ok(ok) => text(serde_json::to_string_pretty(&ok)?),
+                Err(e) => error_text(e.to_string()),
+            })
+        }
         "throng_forged" => Ok(text(serde_json::to_string_pretty(&crate::forge::listing())?)),
         "throng_knowledge" => {
             let repo = PathBuf::from(s("repo").ok_or_else(|| anyhow!("repo is required"))?);
@@ -535,6 +568,19 @@ pub async fn serve(data_dir: Option<PathBuf>) -> Result<i32> {
     drop(tx);
     let _ = writer.await;
     Ok(0)
+}
+
+#[cfg(test)]
+mod decide_tests {
+    use super::*;
+
+    #[test]
+    fn tool_schemas_list_the_decide_tools() {
+        let t = tools();
+        let tool = |n: &str| t.as_array().unwrap().iter().find(|x| x["name"] == n).cloned().unwrap();
+        assert_eq!(tool("throng_decide_run")["inputSchema"]["required"], json!(["slug"]));
+        assert_eq!(tool("throng_gate")["inputSchema"]["required"], json!(["slug", "decision", "tag"]));
+    }
 }
 
 #[cfg(test)]

@@ -9,12 +9,14 @@
 //! * `swarm`   fan-out, map, pipeline and continuous patterns
 //! * `repo`    snapshots, patches and local result branches
 //! * `repomap` ranked outline of a repository's important symbols
+//! * `decide`  decisions from measured evidence, replay and the execution gate
 
 pub mod agent;
 pub mod brief;
 pub mod bus;
 pub mod claude_code;
 pub mod compact;
+pub mod decide;
 pub mod eval;
 pub mod events;
 pub mod evolve;

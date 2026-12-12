@@ -1,0 +1,106 @@
+# `throng decide` and `throng gate`
+
+`decide` selects, rejects or experiments between arms from measured evidence.
+`gate` lets an action run only when a replayable, unrevoked decision record
+authorizes its tag.
+
+## Commands
+
+```
+throng decide init <slug> --objective <text> --utility <expr> --incumbent <arm> \
+    --metric name:bernoulli|continuous ... [--constraint <expr>]...
+throng decide arm <slug> <arm> --origin llm|human|throng --description <text> [--tag <t>]...
+throng decide import <slug> --results <file.jsonl>
+throng decide run <slug>
+throng decide replay <slug> <id>          # exit 3 if it does not replay
+throng decide show <slug> [<id>]
+throng gate --slug <slug> --decision <id> --tag <tag> [--rescore <k>] [--json]
+```
+
+All take `--root <dir>` (default `.`). The MCP tools are `throng_decide_run`
+and `throng_gate`; the Rust entry points are
+`throng_harness::decide::{run, gate::check, evidence::append}`.
+
+## Files
+
+`<root>/.throng/decide/<slug>/`
+
+| file | content |
+|---|---|
+| `spec.toml` | objective, utility, incumbent, metrics, constraints (must be <= 0), `[params]` |
+| `candidates.jsonl` | arm, description, origin, tags, added_at |
+| `evidence.jsonl` | append-only hash chain: seq, ts, arm, task, kind, metrics, source, prev |
+| `decisions/<id>.json` | one record per distinct set of inputs |
+
+`[params]` (change them by editing `spec.toml`): `adopt_prob` 0.95,
+`reject_prob` 0.01, `min_trials` 20, `mc_samples` 20000, `seed` 1, `batch` 10,
+`top_two_beta` 0.5.
+
+## Evidence
+
+No command writes a measurement from typed-in numbers. Throng producers call
+`evidence::append`, or `decide import` reads a `throng eval` results file, one
+JSON object per line:
+
+```
+{"run_id","suite","task","arm","trial","models":[..],"metrics":{name:number},
+ "output_file","output_blake3","rescore_command" (optional),"commit"}
+```
+
+`output_file` is relative to the results file or the root. The whole file is
+refused if any row is malformed, lacks a spec metric, has a bernoulli value
+other than 0 or 1, names a missing or changed output, or repeats a
+(run_id, suite, arm, task, trial) already present. `hypothesis` rows are
+counted in the record and change no statistic.
+
+## The decision
+
+* bernoulli metric: Beta(1 + successes, 1 + failures). Continuous metric:
+  Bayesian bootstrap of the mean.
+* `mc_samples` seeded draws (xoshiro256**) give, per arm: P(best among
+  feasible arms), P(utility > incumbent's), P(feasible), mean utility and
+  5%/95% quantiles.
+* **reject** arms with `n >= min_trials` and P(best) < `reject_prob`. Their
+  tags are listed in `revokes`, and `reject:<arm>` is authorized. This applies
+  to the incumbent too, though it stays in later experiments as the baseline.
+* **adopt** a non-incumbent arm with `n >= min_trials`, P(lift) and
+  P(feasible) >= `adopt_prob`, and the highest P(best). Its tags are authorized.
+* otherwise, if a non-incumbent arm is not rejected, **experiment**: every
+  unmeasured arm gets one trial and the rest of `batch` goes by top-two
+  Thompson sampling (Russo 2016); `experiment:<arm>` is authorized. With more
+  unmeasured arms than `batch`, the allocations exceed `batch`.
+* otherwise the action is **reject**.
+
+Floats in records are rounded to 1e-6 (12 significant digits from 1e6 up).
+`id` is `d-` plus 16 hex digits of blake3 over the canonical JSON (sorted keys,
+no whitespace) without `id` and `created_at`.
+
+## The gate
+
+`gate` prints `ok` and exits 0, or prints one line naming the failed check and
+exits 3:
+
+| check | fails when |
+|---|---|
+| `record` | the record is missing or does not hash to its id |
+| `evidence` | the evidence prefix is shorter, edited or unchained |
+| `replay` | recomputing from the stored spec, candidates and params differs, or the engine version changed |
+| `tag` | the tag is not in `authorized_tags` |
+| `revoked` | a later record (more evidence, or written later on the same evidence) revokes the tag |
+| `revocation` | some record of the slug is altered, so revocations cannot be trusted |
+| `rescore` | a sampled row's `rescore_command` fails or disagrees |
+
+`--rescore k` picks `k` rows deterministically among those with a rescore
+command and runs it in the root. The command's last output line must be a JSON
+object of metrics. Rows without one are skipped and counted. These commands come
+from the imported results file, so only rescore evidence you trust to execute.
+
+## What this does not protect against
+
+The chain and ids detect edits to existing evidence and records. They are not
+signatures: anyone who can write the project folder can rewrite the whole
+chain, delete a later (revoking) record, write a results file by hand that
+passes the format checks, or loosen `spec.toml` before running `decide`. The
+spec used is stored in each record, so a loosened threshold is visible there.
+Keep `.throng/decide/` in version control, or somewhere agents cannot write,
+when that matters.
