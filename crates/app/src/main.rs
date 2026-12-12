@@ -16,6 +16,7 @@
 //!   throng evolve --evaluator "<cmd>" --seed <file> --models a,b   verified evolutionary search (docs/evolve.md)
 //!   throng eval run|rescore|report   benchmark arms over suites under matched budgets (docs/eval.md)
 //!   throng decide ... | gate ...  decisions from measured evidence, and the gate (docs/decide.md)
+//!   throng scout discover|import|probe|plan|status   open-source component pipeline (docs/scout.md)
 //!   throng bench-llm | bench-runtime
 
 #[cfg(feature = "arena")]
@@ -37,6 +38,7 @@ mod headless;
 mod mcp;
 mod objective_cli;
 mod repl;
+mod scout_cli;
 mod selftest;
 mod session_api;
 mod tui;
@@ -281,6 +283,12 @@ enum Cmd {
     /// Exit 0 only if a replayable, unrevoked decision record authorizes the
     /// action tag; exit 3 otherwise.
     Gate(decide_cli::GateArgs),
+    /// Discover, screen and plan open-source integrations: discover, import,
+    /// probe, plan, status (docs/scout.md).
+    Scout {
+        #[command(subcommand)]
+        cmd: scout_cli::ScoutCmd,
+    },
     /// Serve the UI and API on 127.0.0.1 (for headless testing or a browser).
     Serve {
         /// Port on 127.0.0.1; 0 picks a free one. The first stdout line is JSON
@@ -445,6 +453,7 @@ fn main() {
                     Cmd::Objective { cmd } => objective_cli::run(cmd),
                     Cmd::Decide { cmd } => decide_cli::run(cmd),
                     Cmd::Gate(a) => decide_cli::gate(a),
+                    Cmd::Scout { cmd } => scout_cli::run(cmd).await,
                     Cmd::Models { cmd, all, json } => cli::models(cmd, all, json, cli.data_dir.clone()).await,
                     Cmd::Stats { repo, json } => cli::stats(repo, json, cli.data_dir.clone()),
                     Cmd::Knowledge { repo, json } => cli::knowledge(repo, json, cli.data_dir.clone()),

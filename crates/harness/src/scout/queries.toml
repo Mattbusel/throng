@@ -1,0 +1,500 @@
+# Default `throng scout discover` queries. Copy, edit and pass with --queries.
+# source: github | crates | huggingface | pypi (for pypi the query is the package name).
+
+[[query]]
+source = "github"
+query = "theorem prover"
+domain = "theorem proving"
+limit = 8
+
+[[query]]
+source = "crates"
+query = "theorem prover"
+domain = "theorem proving"
+limit = 8
+
+[[query]]
+source = "github"
+query = "proof assistant"
+domain = "proof assistants"
+limit = 8
+
+[[query]]
+source = "crates"
+query = "proof assistant"
+domain = "proof assistants"
+limit = 8
+
+[[query]]
+source = "github"
+query = "SMT solver"
+domain = "SMT solvers"
+limit = 8
+
+[[query]]
+source = "crates"
+query = "smt solver"
+domain = "SMT solvers"
+limit = 8
+
+[[query]]
+source = "github"
+query = "SAT solver"
+domain = "SAT"
+limit = 8
+
+[[query]]
+source = "crates"
+query = "sat solver"
+domain = "SAT"
+limit = 8
+
+[[query]]
+source = "github"
+query = "constraint programming solver"
+domain = "constraint programming"
+limit = 8
+
+[[query]]
+source = "crates"
+query = "constraint solver"
+domain = "constraint programming"
+limit = 8
+
+[[query]]
+source = "github"
+query = "mixed integer programming solver"
+domain = "linear and integer programming"
+limit = 8
+
+[[query]]
+source = "crates"
+query = "linear programming"
+domain = "linear and integer programming"
+limit = 8
+
+[[query]]
+source = "github"
+query = "computer algebra system"
+domain = "computer algebra"
+limit = 8
+
+[[query]]
+source = "crates"
+query = "computer algebra"
+domain = "computer algebra"
+limit = 8
+
+[[query]]
+source = "github"
+query = "e-graph equality saturation"
+domain = "e-graphs"
+limit = 8
+
+[[query]]
+source = "crates"
+query = "egraph"
+domain = "e-graphs"
+limit = 8
+
+[[query]]
+source = "github"
+query = "program synthesis"
+domain = "program synthesis"
+limit = 8
+
+[[query]]
+source = "crates"
+query = "program synthesis"
+domain = "program synthesis"
+limit = 8
+
+[[query]]
+source = "github"
+query = "symbolic regression"
+domain = "symbolic regression"
+limit = 8
+
+[[query]]
+source = "crates"
+query = "symbolic regression"
+domain = "symbolic regression"
+limit = 8
+
+[[query]]
+source = "github"
+query = "evolutionary computation"
+domain = "evolutionary computation"
+limit = 8
+
+[[query]]
+source = "crates"
+query = "genetic algorithm"
+domain = "evolutionary computation"
+limit = 8
+
+[[query]]
+source = "github"
+query = "quality diversity MAP-Elites"
+domain = "quality diversity"
+limit = 8
+
+[[query]]
+source = "crates"
+query = "map-elites"
+domain = "quality diversity"
+limit = 8
+
+[[query]]
+source = "github"
+query = "CMA-ES"
+domain = "CMA-ES"
+limit = 8
+
+[[query]]
+source = "crates"
+query = "cma-es"
+domain = "CMA-ES"
+limit = 8
+
+[[query]]
+source = "github"
+query = "bayesian optimization"
+domain = "Bayesian optimization"
+limit = 8
+
+[[query]]
+source = "crates"
+query = "bayesian optimization"
+domain = "Bayesian optimization"
+limit = 8
+
+[[query]]
+source = "github"
+query = "monte carlo tree search"
+domain = "MCTS"
+limit = 8
+
+[[query]]
+source = "crates"
+query = "mcts"
+domain = "MCTS"
+limit = 8
+
+[[query]]
+source = "github"
+query = "automated planning PDDL"
+domain = "planning"
+limit = 8
+
+[[query]]
+source = "crates"
+query = "pddl planner"
+domain = "planning"
+limit = 8
+
+[[query]]
+source = "github"
+query = "causal inference"
+domain = "causal inference"
+limit = 8
+
+[[query]]
+source = "crates"
+query = "causal inference"
+domain = "causal inference"
+limit = 8
+
+[[query]]
+source = "github"
+query = "probabilistic programming"
+domain = "probabilistic programming"
+limit = 8
+
+[[query]]
+source = "crates"
+query = "probabilistic programming"
+domain = "probabilistic programming"
+limit = 8
+
+[[query]]
+source = "github"
+query = "graph algorithms library"
+domain = "graph algorithms"
+limit = 8
+
+[[query]]
+source = "crates"
+query = "graph algorithms"
+domain = "graph algorithms"
+limit = 8
+
+[[query]]
+source = "github"
+query = "distributed dataflow"
+domain = "dataflow and distributed computing"
+limit = 8
+
+[[query]]
+source = "crates"
+query = "dataflow"
+domain = "dataflow and distributed computing"
+limit = 8
+
+[[query]]
+source = "github"
+query = "vector similarity search"
+domain = "vector search"
+limit = 8
+
+[[query]]
+source = "crates"
+query = "vector search"
+domain = "vector search"
+limit = 8
+
+[[query]]
+source = "github"
+query = "knowledge graph"
+domain = "knowledge graphs"
+limit = 8
+
+[[query]]
+source = "crates"
+query = "knowledge graph"
+domain = "knowledge graphs"
+limit = 8
+
+[[query]]
+source = "github"
+query = "LLM agent memory"
+domain = "agent memory"
+limit = 8
+
+[[query]]
+source = "crates"
+query = "agent memory"
+domain = "agent memory"
+limit = 8
+
+[[query]]
+source = "github"
+query = "LLM multi-agent framework"
+domain = "multi-agent systems"
+limit = 8
+
+[[query]]
+source = "crates"
+query = "multi-agent"
+domain = "multi-agent systems"
+limit = 8
+
+[[query]]
+source = "github"
+query = "rust formal verification"
+domain = "Rust formal verification"
+limit = 8
+
+[[query]]
+source = "crates"
+query = "model checker"
+domain = "Rust formal verification"
+limit = 8
+
+[[query]]
+source = "github"
+query = "property based testing fuzzing"
+domain = "fuzzing and property testing"
+limit = 8
+
+[[query]]
+source = "crates"
+query = "property testing"
+domain = "fuzzing and property testing"
+limit = 8
+
+[[query]]
+source = "github"
+query = "mutation testing"
+domain = "mutation testing"
+limit = 8
+
+[[query]]
+source = "crates"
+query = "mutation testing"
+domain = "mutation testing"
+limit = 8
+
+[[query]]
+source = "github"
+query = "LLM inference engine"
+domain = "local LLM inference"
+limit = 8
+
+[[query]]
+source = "crates"
+query = "llm inference"
+domain = "local LLM inference"
+limit = 8
+
+[[query]]
+source = "github"
+query = "prompt optimization"
+domain = "prompt optimization"
+limit = 8
+
+[[query]]
+source = "crates"
+query = "prompt optimization"
+domain = "prompt optimization"
+limit = 8
+
+[[query]]
+source = "huggingface"
+query = "theorem prover"
+domain = "theorem proving"
+limit = 8
+
+[[query]]
+source = "huggingface"
+query = "lean prover"
+domain = "proof assistants"
+limit = 8
+
+[[query]]
+source = "huggingface"
+query = "code"
+domain = "program synthesis"
+limit = 8
+
+[[query]]
+source = "huggingface"
+query = "math"
+domain = "local LLM inference"
+limit = 8
+
+[[query]]
+source = "huggingface"
+query = "gguf"
+domain = "local LLM inference"
+limit = 8
+
+[[query]]
+source = "huggingface"
+query = "embedding"
+domain = "vector search"
+limit = 8
+
+[[query]]
+source = "pypi"
+query = "z3-solver"
+domain = "SMT solvers"
+limit = 1
+
+[[query]]
+source = "pypi"
+query = "cvc5"
+domain = "SMT solvers"
+limit = 1
+
+[[query]]
+source = "pypi"
+query = "python-sat"
+domain = "SAT"
+limit = 1
+
+[[query]]
+source = "pypi"
+query = "ortools"
+domain = "constraint programming"
+limit = 1
+
+[[query]]
+source = "pypi"
+query = "highspy"
+domain = "linear and integer programming"
+limit = 1
+
+[[query]]
+source = "pypi"
+query = "sympy"
+domain = "computer algebra"
+limit = 1
+
+[[query]]
+source = "pypi"
+query = "egglog"
+domain = "e-graphs"
+limit = 1
+
+[[query]]
+source = "pypi"
+query = "pysr"
+domain = "symbolic regression"
+limit = 1
+
+[[query]]
+source = "pypi"
+query = "deap"
+domain = "evolutionary computation"
+limit = 1
+
+[[query]]
+source = "pypi"
+query = "ribs"
+domain = "quality diversity"
+limit = 1
+
+[[query]]
+source = "pypi"
+query = "cma"
+domain = "CMA-ES"
+limit = 1
+
+[[query]]
+source = "pypi"
+query = "optuna"
+domain = "Bayesian optimization"
+limit = 1
+
+[[query]]
+source = "pypi"
+query = "unified-planning"
+domain = "planning"
+limit = 1
+
+[[query]]
+source = "pypi"
+query = "dowhy"
+domain = "causal inference"
+limit = 1
+
+[[query]]
+source = "pypi"
+query = "numpyro"
+domain = "probabilistic programming"
+limit = 1
+
+[[query]]
+source = "pypi"
+query = "networkx"
+domain = "graph algorithms"
+limit = 1
+
+[[query]]
+source = "pypi"
+query = "hypothesis"
+domain = "fuzzing and property testing"
+limit = 1
+
+[[query]]
+source = "pypi"
+query = "mutmut"
+domain = "mutation testing"
+limit = 1
+
+[[query]]
+source = "pypi"
+query = "dspy"
+domain = "prompt optimization"
+limit = 1

@@ -10,6 +10,7 @@
 //! * `repo`    snapshots, patches and local result branches
 //! * `repomap` ranked outline of a repository's important symbols
 //! * `decide`  decisions from measured evidence, replay and the execution gate
+//! * `scout`   discovery, screening and planning of open-source integrations
 
 pub mod agent;
 pub mod brief;
@@ -32,6 +33,7 @@ pub mod redact;
 pub mod repo;
 pub mod repomap;
 pub mod requests;
+pub mod scout;
 pub mod session;
 pub mod strategy;
 pub mod swarm;
