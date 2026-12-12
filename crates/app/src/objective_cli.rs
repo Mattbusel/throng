@@ -72,6 +72,10 @@ pub enum ObjectiveCmd {
         /// Stop at this RFC3339 time.
         #[arg(long)]
         until: Option<String>,
+        /// Model lane (provider:model) for research actions; default the spec's first model.
+        /// Without either, research actions fail and the rest of the loop runs.
+        #[arg(long)]
+        model: Option<String>,
         #[arg(long, default_value = ".")]
         repo: PathBuf,
     },
@@ -89,6 +93,23 @@ fn lane(spec: &Spec, model: Option<&str>) -> Result<objective::ProviderLane> {
     let (kind, name) = m.split_once(':').unwrap_or((m.as_str(), ""));
     let cfg = throng_harness::llm::ProviderConfig { kind: kind.into(), base_url: None, api_key: None, model: name.into(), concurrency: None, rpm: None, price_in: None, price_out: None };
     Ok(objective::ProviderLane { provider: throng_harness::llm::build_provider(&cfg)?, model: name.into() })
+}
+
+/// Research actions: one model call per brief, which must cite its sources (the executor checks).
+struct ResearchLane(objective::ProviderLane);
+
+const RESEARCH_SYSTEM: &str =
+    "You research one question for an objective-optimisation loop. Answer only from sources you can name; cite each claim with its URL or file path. Say plainly what you could not verify.";
+
+impl objective::executor::ModelLane for ResearchLane {
+    fn ask(&self, brief: &str) -> Result<String> {
+        let l = objective::ProviderLane { provider: self.0.provider.clone(), model: self.0.model.clone() };
+        let b = brief.to_string();
+        block(async move {
+            use objective::ModelLane as _;
+            l.complete(RESEARCH_SYSTEM, &b).await
+        })
+    }
 }
 
 /// Run a future to completion on its own runtime thread (the CLI may already be inside one).
@@ -188,11 +209,14 @@ pub fn run(cmd: ObjectiveCmd) -> Result<i32> {
             }
             Ok(0)
         }
-        ObjectiveCmd::Run { slug, cycles, until, repo } => {
+        ObjectiveCmd::Run { slug, cycles, until, model, repo } => {
             let slug = objective::resolve_slug(&repo, slug.as_deref())?;
             let dir = objective::objectives_dir(&repo).join(&slug);
+            let spec = Spec::load(&dir)?;
             let backend = objective::executor::ProcessBackend::current()?;
-            let s = objective::run::run(&repo, &dir, &backend, &objective::executor::NoModel, &objective::run::RunOpts { cycles, until })?;
+            let research: Box<dyn objective::executor::ModelLane> =
+                if model.is_some() || !spec.models.is_empty() { Box::new(ResearchLane(lane(&spec, model.as_deref())?)) } else { Box::new(objective::executor::NoModel) };
+            let s = objective::run::run(&repo, &dir, &backend, research.as_ref(), &objective::run::RunOpts { cycles, until })?;
             println!("{} cycle(s): {}; report {}", s.cycles_run, s.stop_reason, s.report.display());
             Ok(if s.all_met { 0 } else { 1 })
         }
