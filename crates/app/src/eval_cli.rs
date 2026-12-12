@@ -31,7 +31,8 @@ pub struct RunOpts {
     /// Folder with suite.toml and tasks.jsonl.
     #[arg(long)]
     suite: PathBuf,
-    /// single, sc:<k>, bon:<k>, agent[:<max_turns>] or sc-agent:<k> (repeatable).
+    /// single, sc:<k>, bon:<k>, agent[:<max_turns>], sc-agent:<k>, refute:<k>,
+    /// claims:<k> or collective:<k> (repeatable).
     #[arg(long = "arm", required = true)]
     arms: Vec<String>,
     /// Models every arm gets, e.g. ollama/qwen3.5:9b,claude-code/haiku.

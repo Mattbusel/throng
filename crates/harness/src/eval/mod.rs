@@ -7,6 +7,8 @@
 //! * `arms`     the `Arm` trait, the registry and `single`, `sc:k`, `bon:k`
 //! * `agent`    `agent` and `sc-agent:k`: native-harness sessions with Python
 //! * `cluster`  grouping final answers by mathematical equivalence
+//! * `evidence` model-written scripts that throng executes itself
+//! * `collective` the `refute:k`, `claims:k` and `collective:k` arms
 //! * `runner`   arm x task x trial, resume, output files and result rows
 //! * `report`   summary.md from results.jsonl
 
@@ -14,6 +16,8 @@ pub mod agent;
 pub mod arms;
 pub mod checkers;
 pub mod cluster;
+pub mod collective;
+pub mod evidence;
 pub mod python;
 pub mod report;
 pub mod runner;

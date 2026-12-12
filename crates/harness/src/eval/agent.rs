@@ -360,22 +360,54 @@ async fn loop_session(ctx: &ArmCtx, m: &ModelRef, kind: &str, prompt: &str, max_
     })
 }
 
-/// One session of `models[session % len]`; `None` when the budget allows no
-/// new one.
-async fn session(ctx: &ArmCtx, task: &Task, max_turns: u32, session: u64) -> Result<Option<String>> {
+/// One session of `m` on `task_prompt`; `None` when the budget allows no new
+/// one.
+async fn session(ctx: &ArmCtx, m: &ModelRef, task_prompt: &str, max_turns: u32, session: u64) -> Result<Option<String>> {
     if let Err(why) = ctx.budget_open() {
         ctx.note(json!({"session": session, "not_started": why.to_string()}));
         return Ok(None);
     }
-    let m = ctx.models[session as usize % ctx.models.len()].clone();
     let kind = ctx.meter.sched().lane(&m.lane).with_context(|| format!("no provider lane '{}'", m.lane))?.provider.kind().to_string();
-    let prompt = session_prompt(&ctx.prompt(task));
+    let prompt = session_prompt(task_prompt);
     let answer = if kind == "claude-code" {
-        claude_session(ctx, &m, &prompt, max_turns, session).await?
+        claude_session(ctx, m, &prompt, max_turns, session).await?
     } else {
-        loop_session(ctx, &m, &kind, &prompt, max_turns, session).await?
+        loop_session(ctx, m, &kind, &prompt, max_turns, session).await?
     };
     Ok(Some(answer))
+}
+
+/// One session to start.
+pub(super) struct Job {
+    pub number: u64,
+    pub model: ModelRef,
+    pub prompt: String,
+}
+
+impl Job {
+    /// Session `number` on the model it gets round-robin.
+    pub(super) fn round_robin(ctx: &ArmCtx, number: u64, prompt: &str) -> Job {
+        Job { number, model: ctx.models[number as usize % ctx.models.len()].clone(), prompt: prompt.to_string() }
+    }
+
+    async fn run(&self, ctx: &ArmCtx, max_turns: u32) -> Result<Option<String>> {
+        session(ctx, &self.model, &self.prompt, max_turns, self.number).await
+    }
+}
+
+/// Run `jobs`, results in their order: together without a budget, one at a time
+/// under one, so no session starts once it is spent.
+pub(super) async fn sessions(ctx: &ArmCtx, jobs: &[Job], max_turns: u32) -> Vec<Result<Option<String>>> {
+    let l = ctx.limits;
+    if l.calls.is_some() || l.tokens.is_some() || l.cost_usd.is_some() {
+        let mut v = Vec::new();
+        for j in jobs {
+            v.push(j.run(ctx, max_turns).await);
+        }
+        v
+    } else {
+        futures::future::join_all(jobs.iter().map(|j| j.run(ctx, max_turns))).await
+    }
 }
 
 struct Agent {
@@ -393,7 +425,7 @@ impl Arm for Agent {
     }
 
     async fn solve(&self, task: &Task, ctx: &ArmCtx) -> Result<ArmOutput> {
-        let answer = session(ctx, task, self.max_turns, 0).await?;
+        let answer = Job::round_robin(ctx, 0, &ctx.prompt(task)).run(ctx, self.max_turns).await?;
         Ok(ctx.output(answer.unwrap_or_default()))
     }
 }
@@ -409,18 +441,9 @@ impl Arm for ScAgent {
     }
 
     async fn solve(&self, task: &Task, ctx: &ArmCtx) -> Result<ArmOutput> {
-        let one = |i: u64| session(ctx, task, DEFAULT_MAX_TURNS, i);
-        let l = ctx.limits;
-        // A budget is only enforceable one session at a time.
-        let results = if l.calls.is_some() || l.tokens.is_some() || l.cost_usd.is_some() {
-            let mut v = Vec::new();
-            for i in 0..self.k {
-                v.push(one(i).await);
-            }
-            v
-        } else {
-            futures::future::join_all((0..self.k).map(one)).await
-        };
+        let prompt = ctx.prompt(task);
+        let jobs: Vec<Job> = (0..self.k).map(|i| Job::round_robin(ctx, i, &prompt)).collect();
+        let results = sessions(ctx, &jobs, DEFAULT_MAX_TURNS).await;
         let mut answers = Vec::new();
         let mut failure = None;
         for r in results {

@@ -61,6 +61,9 @@ models in a container or VM. `THRONG_PYTHON` picks the interpreter.
 * `sc-agent:<k>`: k `agent` sessions, round-robin over the models; their final
   answers are clustered and the answer is the earliest response of the largest
   cluster. Compare every multi-session arm with this at the same spend.
+* `refute:<k>`, `claims:<k>`, `collective:<k>`: candidate collective
+  architectures, each described below. They are hypotheses to benchmark against
+  `agent` and `sc-agent:<k>` at matched spend, not established improvements.
 
 New arms implement `eval::Arm` and call `eval::register_arm` in their own file.
 They reach models only through `ArmCtx::call`, which counts every call and
@@ -109,6 +112,75 @@ different choices and different programs are not asked about. The judge is
 (local models count as free). These calls count against the arm's budget and are
 in its transcript. The larger cluster wins; a tie goes to the earliest sample.
 
+## Executed evidence
+
+The three collective arms use the same agent sessions and answer clustering as
+`agent` and `sc-agent:<k>`. throng executes every script they take from a
+reply, with `python -I` in a fresh temporary folder, a 120 s timeout and proxy
+and credential variables removed (not a network sandbox, see above). The exit
+code and output throng saw are recorded; what a model says its script printed
+is never evidence. An evidence item is `{kind: "counterexample" | "check" |
+"refutation-failed", claim, script, stdout, exit_code, passed}`. The arms need
+`python`. The transcript records each session's role and model, every model
+call, every executed script and every decision. Under a budget their sessions
+run one at a time and none starts once it is spent; the arm then decides with
+what it has.
+
+## Arm `refute:<k>`: adversarial refutation
+
+1. k solver `agent` sessions, round-robin over the models.
+2. Their answers are clustered.
+3. Each of the largest min(3, clusters) candidates gets one refuter session in a
+   fresh context, on a different model from that candidate's solver when more
+   than one model is given. It gets the problem, the answer and the argument,
+   and must end with a Python script or reply `NO REFUTATION FOUND`.
+4. A candidate is refuted only by a script that exits 0 and prints a line
+   starting `REFUTED:`. Prose, a failing script or a silent one refute nothing.
+   Whether the script really demonstrates the failure is up to its author:
+   throng checks that it ran and what it printed, not its logic.
+5. The largest unrefuted cluster wins. If every candidate is refuted, one repair
+   round runs max(1, k/2) solvers with the verified counterexamples, and the
+   answer is picked by (unrefuted, cluster size).
+
+A task whose prompt starts "Try to prove" is a proof task: solvers end with
+`VERDICT: PROVED` or `VERDICT: DISPROVED`, and refuters attack the statement
+itself. After a verified counterexample the response says the statement as
+written is false, with the script, its output and the nearest true statement a
+solver proposed, if any; every claimed proof counts as refuted.
+
+The response ends with an "Evidence" section: each executed script's claim, exit
+code and last output line.
+
+## Arm `claims:<k>`: executable claim graph
+
+1. k solver sessions end with their answer and a `CLAIMS` block: 2-6 claims (at
+   most 6 are read), each with a self-contained Python check that exits 0 iff
+   the claim holds.
+2. throng runs every check. A solver with failed or crashing checks gets one
+   revision: a new session on the same model with its previous reply, the exit
+   codes and the output. A revision without claims is ignored.
+3. Answers are clustered. A cluster weighs the sum over its members of passed /
+   total checks (no claims: 0); ties go to the larger cluster.
+4. The response is that of the top cluster's best-checked member, without its
+   CLAIMS block, followed by its verified claims.
+
+## Arm `collective:<k>`: reliability-weighted consensus
+
+`refute:<k>` with votes weighted per model. A model's weight is its pass rate
+under a Beta(1, 1) prior for the task kind (`eval-answer`, `eval-code` or
+`eval-proof`) in throng's outcome table (`outcomes.jsonl` under `THRONG_HOME`,
+default `~/.throng`, plus project ladders), so models without a record weigh the
+same. A cluster weighs the sum over its members. The transcript gives the
+weights used. After each task, every solver whose answer was examined appends
+one outcome: passed if its cluster survived refutation. Answers no refuter saw
+record nothing.
+
+Reliability carries across tasks and runs, so results depend on task order and
+on what the outcome table already held, and resuming a run does not restore it.
+Use a fresh `THRONG_HOME` (with your model registry) per benchmark run to start
+from uniform weights. "Survived refutation" is not "correct": hidden answers are
+never used.
+
 ## Matched resources
 
 Every arm gets the same tasks, models, budgets and per-task seed, and the arms
@@ -122,7 +194,8 @@ are drawn one at a time.
 
 `--budget-usd` is a list-price budget per arm, task and trial. No new call or
 session starts once the spend has reached it, so the last one can overshoot.
-Under any budget, `sc-agent` runs its sessions one at a time.
+Under any budget, `sc-agent` and the collective arms run their sessions one at
+a time.
 
 `cost_usd` is Claude Code's `total_cost_usd` on the claude-code lane and the
 list price (llm-prices) of the reported usage elsewhere; local models cost 0.

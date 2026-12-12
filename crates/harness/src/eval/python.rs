@@ -66,6 +66,12 @@ async fn exec(dir: &Path, code: &str, stdin: &str, flags: &[&str], timeout: Dura
     Ok((PyRun { exit_code: c.exit_code, timed_out: c.timed_out, stdout, marked: false }, c.output))
 }
 
+/// [`run`] without input, also returning what went to stderr.
+pub async fn run_isolated(code: &str, timeout: Duration) -> Result<(PyRun, String)> {
+    let dir = tempfile::tempdir()?;
+    exec(dir.path(), code, "", &["-I", "-X", "utf8"], timeout).await
+}
+
 /// Run `code` with `stdin`; `marker` is a file name to look for afterwards.
 pub async fn run(code: &str, stdin: &str, marker: Option<&str>, timeout: Duration) -> Result<PyRun> {
     let dir = tempfile::tempdir()?;
