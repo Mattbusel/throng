@@ -254,3 +254,122 @@ fn a_goal_queue_gives_build_actions_priced_from_run_logs() {
         assert!(gate::check(t.path(), "discover", &r.id, "build:01-crate-foo.sonnet.txt").is_ok());
     }
 }
+
+// ---- scout slugs of unbuilt goals --------------------------------------
+
+fn scout(root: &Path, name: &str, tags: &[&str]) {
+    let spec = Spec { objective: "pass more".into(), utility: "pass".into(), incumbent: "without".into(), metrics: vec![Metric { name: "pass".into(), kind: MetricKind::Bernoulli }], constraints: vec![], params: Params { mc_samples: 2000, ..Params::default() } };
+    decide::init(root, name, &spec).unwrap();
+    for a in ["without", "with"] {
+        let c = Candidate { arm: a.to_string(), description: format!("arm {a}"), origin: Origin::Llm, tags: tags.iter().map(|t| t.to_string()).collect(), added_at: 1 };
+        decide::add_arm(root, name, &c).unwrap();
+    }
+}
+
+fn queue(t: &Path, ids: &[&str]) -> PathBuf {
+    let q = t.join("queue");
+    std::fs::create_dir_all(&q).unwrap();
+    for (i, id) in ids.iter().enumerate() {
+        std::fs::write(q.join(format!("{:02}-{id}.sonnet.txt", i + 1)), format!("Integrate {id} into throng with a feature flag and measure it.")).unwrap();
+    }
+    q
+}
+
+fn fake_run(t: &Path, name: &str, goal: &str, status: &str, ok: bool) {
+    let run = t.join("runs").join(name);
+    std::fs::create_dir_all(&run).unwrap();
+    std::fs::write(run.join("result.json"), format!(r#"{{"id":"{name}","status":"{status}","winner":null,"applied":{ok},"verified_agents":{},"wall_ms":600000,"tokens":10,"cost_usd":0.3}}"#, ok as u8)).unwrap();
+    std::fs::write(run.join("events.jsonl"), format!("{{\"type\":\"swarm_started\",\"swarm\":\"{name}\",\"goal\":\"{goal}\"}}\n")).unwrap();
+}
+
+fn for_slug<'a>(r: &'a discover::Record, slug: &str) -> Vec<&'a discover::plan::Action> {
+    r.result.considered.iter().filter(|a| a.slug.as_deref() == Some(slug)).collect()
+}
+
+#[test]
+fn an_unbuilt_scout_slug_gets_one_build_action_and_no_measure_action() {
+    let t = project();
+    let q = queue(t.path(), &["foo"]);
+    scout(t.path(), "scout-foo", &[]);
+    discover::init(t.path(), "o", std::slice::from_ref(&q), Some(&t.path().join("runs"))).unwrap();
+    let r = discover::next(t.path(), Some(20.0), Some(100.0)).unwrap();
+    let mine = for_slug(&r, "scout-foo");
+    assert_eq!(mine.len(), 1, "{mine:?}");
+    assert_eq!((mine[0].kind.as_str(), mine[0].goal.as_deref()), ("build", Some("01-foo.sonnet.txt")));
+    assert!(mine[0].cost_basis.contains("plus 5 trials of without") || mine[0].cost_basis.contains("trials of without"), "{}", mine[0].cost_basis);
+    assert!(!r.result.actions.iter().any(|a| a.kind == "measure"));
+    assert!(r.result.actions.iter().any(|a| a.kind == "build"));
+}
+
+#[test]
+fn a_verified_run_without_a_manifest_still_only_builds_and_with_a_manifest_measures() {
+    let t = project();
+    let q = queue(t.path(), &["foo"]);
+    scout(t.path(), "scout-foo", &[]);
+    fake_run(t.path(), "r1", "Integrate foo into throng with a feature flag and measure it.", "verified", true);
+    discover::init(t.path(), "o", std::slice::from_ref(&q), Some(&t.path().join("runs"))).unwrap();
+    let r = discover::next(t.path(), Some(20.0), Some(100.0)).unwrap();
+    assert!(for_slug(&r, "scout-foo").iter().all(|a| a.kind == "build"), "no manifest: still unmeasurable");
+    std::fs::create_dir_all(t.path().join("bench/integrations")).unwrap();
+    std::fs::write(t.path().join("bench/integrations/foo.json"), r#"{"measure":"true","tasks":[]}"#).unwrap();
+    let r = discover::next(t.path(), Some(20.0), Some(100.0)).unwrap();
+    let mine = for_slug(&r, "scout-foo");
+    assert!(mine.iter().any(|a| a.kind == "measure" && a.arm.as_deref() == Some("without")), "{mine:?}");
+    assert!(mine.iter().any(|a| a.kind == "measure" && a.arm.as_deref() == Some("with")), "{mine:?}");
+    assert!(!mine.iter().any(|a| a.kind == "build"));
+    assert_eq!(discover::replay(t.path(), &r.id).unwrap().id, r.id);
+}
+
+#[test]
+fn a_family_members_evidence_changes_the_prior_of_unbuilt_siblings() {
+    let t = project();
+    let q = queue(t.path(), &["foo"]);
+    scout(t.path(), "scout-foo", &["kind:rust-crate"]);
+    scout(t.path(), "scout-done", &["kind:rust-crate"]);
+    discover::init(t.path(), "o", std::slice::from_ref(&q), Some(&t.path().join("runs"))).unwrap();
+    let before = discover::next(t.path(), Some(20.0), Some(100.0)).unwrap();
+    let b = |r: &discover::Record| for_slug(r, "scout-foo").into_iter().find(|a| a.kind == "build").unwrap().clone();
+    assert!(b(&before).prior_basis.contains("weak uniform prior"), "{}", b(&before).prior_basis);
+    measure(t.path(), "scout-done", "without", 0, 20, 4, 30.0, 0.05);
+    measure(t.path(), "scout-done", "with", 0, 20, 18, 30.0, 0.05);
+    let after = discover::next(t.path(), Some(20.0), Some(100.0)).unwrap();
+    let a = b(&after);
+    assert!(a.prior_basis.contains("kind:rust-crate") && !a.prior_basis.contains("weak uniform"), "{}", a.prior_basis);
+    assert!(a.value != b(&before).value, "evidence must move the value");
+}
+
+#[test]
+fn ties_between_unbuilt_builds_break_by_the_seeded_hash_of_the_goal_name() {
+    let hash = |seed: u64, goal: &str| {
+        let mut h = blake3::Hasher::new();
+        h.update(&seed.to_le_bytes());
+        for p in ["tie", goal] {
+            h.update(p.as_bytes());
+            h.update(&[0]);
+        }
+        u64::from_le_bytes(h.finalize().as_bytes()[..8].try_into().unwrap())
+    };
+    let mut orders = Vec::new();
+    for seed in [1u64, 2, 3, 4, 5, 6] {
+        let t = project();
+        let q = queue(t.path(), &["aaa", "bbb", "ccc"]);
+        for id in ["aaa", "bbb", "ccc"] {
+            scout(t.path(), &format!("scout-{id}"), &["kind:python-pkg"]);
+        }
+        discover::init(t.path(), "o", std::slice::from_ref(&q), Some(&t.path().join("runs"))).unwrap();
+        let sp = t.path().join(".throng/discover/spec.toml");
+        let text = std::fs::read_to_string(&sp).unwrap();
+        std::fs::write(&sp, format!("{text}\n").replace("seed = 1", &format!("seed = {seed}"))).unwrap();
+        let r = discover::next(t.path(), Some(20.0), Some(100.0)).unwrap();
+        assert_eq!(r.result.tie_seed, seed);
+        let builds: Vec<&discover::plan::Action> = r.result.considered.iter().filter(|a| a.kind == "build").collect();
+        assert_eq!(builds.len(), 3);
+        assert!(builds.windows(2).all(|w| w[0].score == w[1].score), "identical candidates tie exactly");
+        let got: Vec<String> = builds.iter().map(|a| a.goal.clone().unwrap()).collect();
+        let mut want = got.clone();
+        want.sort_by_key(|g| hash(seed, g));
+        assert_eq!(got, want, "seed {seed}");
+        orders.push(got);
+    }
+    assert!(orders.iter().any(|o| o != &orders[0]), "the seed changes the order: {orders:?}");
+}

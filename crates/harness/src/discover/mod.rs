@@ -88,6 +88,10 @@ pub struct DSpec {
     /// `throng run` logs; default `%LOCALAPPDATA%/throng/runs`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runs_dir: Option<String>,
+    /// Git repository holding the integration builds (tags `int/<goal stem>`,
+    /// `bench/integrations/<id>.json`). Default none: the root is searched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
     #[serde(default)]
     pub params: DParams,
 }
@@ -157,6 +161,7 @@ pub fn init(root: &Path, objective: &str, queues: &[PathBuf], runs_dir: Option<&
         objective: objective.into(),
         queues: queues.iter().map(|q| q.to_string_lossy().replace('\\', "/")).collect(),
         runs_dir: runs_dir.map(|p| p.to_string_lossy().replace('\\', "/")),
+        repo: None,
         params: DParams::default(),
     };
     spec.validate()?;
@@ -191,6 +196,17 @@ pub struct RunStat {
     pub cost_usd: f64,
 }
 
+/// What the build tree of a queue goal holds, read once and hashed into the record.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BuildFact {
+    pub goal: String,
+    /// The tag `int/<goal file without .txt>` exists in `repo`.
+    pub tag: bool,
+    /// `bench/integrations/<id>.json` exists in the tagged tree, or (with a successful run)
+    /// in the repo's working tree, or the root's when no repo is given.
+    pub manifest: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SlugInput {
     pub slug: String,
@@ -207,6 +223,8 @@ pub struct Inputs {
     pub spec_blake3: String,
     pub goals: Vec<Goal>,
     pub runs: Vec<RunStat>,
+    #[serde(default)]
+    pub builds: Vec<BuildFact>,
     pub slugs: Vec<SlugInput>,
     /// Slugs under `.throng/decide` that could not be read, and why.
     pub skipped: Vec<(String, String)>,
@@ -323,12 +341,34 @@ fn read_slugs(root: &Path) -> (Vec<SlugInput>, Vec<(String, String)>) {
     (ok, skipped)
 }
 
+fn git_ok(repo: &Path, args: &[&str]) -> bool {
+    std::process::Command::new("git").arg("-C").arg(repo).args(args).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
+}
+
+fn read_builds(root: &Path, spec: &DSpec, goals: &[Goal], runs: &[RunStat]) -> Vec<BuildFact> {
+    let repo = spec.repo.as_ref().map(PathBuf::from);
+    goals
+        .iter()
+        .map(|g| {
+            let stem = g.name.strip_suffix(".txt").unwrap_or(&g.name);
+            let id = g.name.strip_suffix(".sonnet.txt").unwrap_or(&g.name).trim_start_matches(|c: char| c.is_ascii_digit()).trim_start_matches('-');
+            let rel = format!("bench/integrations/{id}.json");
+            let tag = repo.as_ref().is_some_and(|r| git_ok(r, &["rev-parse", "--verify", "--quiet", &format!("refs/tags/int/{stem}")]));
+            let in_tag = tag && repo.as_ref().is_some_and(|r| git_ok(r, &["cat-file", "-e", &format!("int/{stem}:{rel}")]));
+            let run_ok = runs.iter().any(|r| r.goal.as_deref() == Some(g.name.as_str()) && r.success);
+            let on_disk = run_ok && repo.as_deref().unwrap_or(root).join(&rel).is_file();
+            BuildFact { goal: g.name.clone(), tag, manifest: in_tag || on_disk }
+        })
+        .collect()
+}
+
 fn collect(root: &Path) -> Result<Inputs> {
     let (text, spec) = load_spec(root)?;
     let (goals, texts) = read_goals(&spec)?;
     let runs = read_runs(&spec, &texts);
+    let builds = read_builds(root, &spec, &goals, &runs);
     let (slugs, skipped) = read_slugs(root);
-    Ok(Inputs { spec_blake3: hex(text.as_bytes()), spec: text, goals, runs, slugs, skipped })
+    Ok(Inputs { spec_blake3: hex(text.as_bytes()), spec: text, goals, runs, builds, slugs, skipped })
 }
 
 /// The evidence prefix of each slug input, chain verified against the head.

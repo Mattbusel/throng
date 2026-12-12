@@ -66,6 +66,9 @@ pub struct Plan {
     pub dropped: Vec<Dropped>,
     pub slugs: Vec<SlugNote>,
     pub unmatched_goals: Vec<String>,
+    /// Seed of the tie-break among equal-score actions: blake3(seed, goal name).
+    #[serde(default)]
+    pub tie_seed: u64,
     pub hours_budget: f64,
     pub usd_budget: f64,
     pub hours_planned: f64,
@@ -190,6 +193,8 @@ struct LiftObs {
     tags: BTreeSet<String>,
     n: u64,
     per_metric: BTreeMap<String, f64>,
+    /// Mean of the measured arm itself, per metric (family-level prior for siblings without a baseline).
+    level: BTreeMap<String, f64>,
 }
 
 fn rate(rows: &[&Row], metric: &str) -> Option<(f64, u64)> {
@@ -197,10 +202,11 @@ fn rate(rows: &[&Row], metric: &str) -> Option<(f64, u64)> {
     (!v.is_empty()).then(|| (v.iter().sum::<f64>() / v.len() as f64, v.len() as u64))
 }
 
-fn prior(ctx_spec: &Spec, arms: &[Arm], inc: usize, shared: &BTreeSet<String>, lifts: &[LiftObs], dp: &DParams) -> (Vec<Posterior>, String) {
+fn prior(ctx_spec: &Spec, arms: &[Arm], inc: usize, is_inc: bool, shared: &BTreeSet<String>, lifts: &[LiftObs], dp: &DParams) -> (Vec<Posterior>, String) {
     let sharing: Vec<&LiftObs> = lifts.iter().filter(|l| !l.tags.is_disjoint(shared)).collect();
     let measured: Vec<&Arm> = arms.iter().filter(|a| a.n > 0).collect();
     let mut used = BTreeSet::new();
+    let mut pooled = BTreeSet::new();
     let post = ctx_spec
         .metrics
         .iter()
@@ -215,6 +221,17 @@ fn prior(ctx_spec: &Spec, arms: &[Arm], inc: usize, shared: &BTreeSet<String>, l
                 }
             }
             let lift = (lw > 0.0).then(|| lsum / lw);
+            let (mut vw, mut vsum) = (0.0, 0.0);
+            if !is_inc {
+                for l in &sharing {
+                    if let Some(v) = l.level.get(&m.name) {
+                        vw += l.n as f64;
+                        vsum += *v * l.n as f64;
+                        pooled.insert(l.tags.intersection(shared).cloned().collect::<Vec<_>>().join("+"));
+                    }
+                }
+            }
+            let level = (vw > 0.0).then(|| vsum / vw);
             let base_arm = if arms[inc].n > 0 { Some(&arms[inc]) } else { None };
             match m.kind {
                 MetricKind::Bernoulli => {
@@ -222,6 +239,10 @@ fn prior(ctx_spec: &Spec, arms: &[Arm], inc: usize, shared: &BTreeSet<String>, l
                     match (base, lift) {
                         (Some(b), Some(l)) => {
                             let p = (b + l).clamp(0.02, 0.98);
+                            Posterior::Beta(1.0 + dp.prior_strength * p, 1.0 + dp.prior_strength * (1.0 - p))
+                        }
+                        (None, _) if level.is_some() => {
+                            let p = level.unwrap().clamp(0.02, 0.98);
                             Posterior::Beta(1.0 + dp.prior_strength * p, 1.0 + dp.prior_strength * (1.0 - p))
                         }
                         _ => Posterior::Beta(1.0, 1.0),
@@ -246,7 +267,9 @@ fn prior(ctx_spec: &Spec, arms: &[Arm], inc: usize, shared: &BTreeSet<String>, l
             }
         })
         .collect();
-    let basis = if used.is_empty() {
+    let basis = if used.is_empty() && !pooled.is_empty() {
+        format!("family prior pooled from {} measured arm(s) sharing {}: no baseline of its own, so their mean level (strength {})", sharing.len(), pooled.into_iter().collect::<Vec<_>>().join(" "), dp.prior_strength)
+    } else if used.is_empty() {
         "weak uniform prior: no measured arm shares a family:/kind: tag (Beta(1,1) per bernoulli metric, pooled samples per continuous one)".to_string()
     } else {
         format!("tag-shared prior from {} measured arm(s) sharing {}: their lift over their incumbent shifts this slug's incumbent, strength {}", sharing.len(), used.into_iter().collect::<Vec<_>>().join(" "), dp.prior_strength)
@@ -261,7 +284,8 @@ fn prior(ctx_spec: &Spec, arms: &[Arm], inc: usize, shared: &BTreeSet<String>, l
 /// with n >= min_trials).
 fn gain(c: &Ctx, a: usize, n: u64, dp: &DParams, inc_draws: &[(bool, f64)]) -> (f64, f64) {
     let spec = c.spec;
-    let mut rng = Rng::new(seed_for(dp.seed, &[&c.input.slug, &c.arms[a].name, &n.to_string()]));
+    let key = if c.arms[a].n == 0 && c.arms[c.inc].n == 0 { "" } else { c.input.slug.as_str() };
+    let mut rng = Rng::new(seed_for(dp.seed, &[key, &c.arms[a].name, &n.to_string()]));
     let pms: Vec<f64> = c.arms.iter().map(|x| point(&c.model, &x.post)).collect();
     let credited = |i: usize| c.arms[i].n > 0;
     let others = (0..c.arms.len()).filter(|&i| i != a && credited(i)).map(|i| pms[i]).fold(f64::NEG_INFINITY, f64::max);
@@ -341,12 +365,10 @@ pub fn plan(spec: &DSpec, inputs: &Inputs, all_rows: &[Vec<Row>], hours: f64, us
     // Lift observations of measured arms, for tag-shared priors.
     let mut lifts: Vec<LiftObs> = Vec::new();
     for c in &ctxs {
-        if c.arms[c.inc].n == 0 {
-            continue;
-        }
         for (i, a) in c.arms.iter().enumerate().filter(|(i, a)| *i != c.inc && a.n > 0) {
-            let per_metric = c.spec.metrics.iter().enumerate().map(|(j, m)| (m.name.clone(), metric_mean(&a.post[j]) - metric_mean(&c.arms[c.inc].post[j]))).collect();
-            lifts.push(LiftObs { tags: c.tags[i].clone(), n: a.n, per_metric });
+            let per_metric = if c.arms[c.inc].n == 0 { BTreeMap::new() } else { c.spec.metrics.iter().enumerate().map(|(j, m)| (m.name.clone(), metric_mean(&a.post[j]) - metric_mean(&c.arms[c.inc].post[j]))).collect() };
+            let level = c.spec.metrics.iter().enumerate().map(|(j, m)| (m.name.clone(), metric_mean(&a.post[j]))).collect();
+            lifts.push(LiftObs { tags: c.tags[i].clone(), n: a.n, per_metric, level });
         }
     }
     // Priors for unmeasured arms.
@@ -357,7 +379,7 @@ pub fn plan(spec: &DSpec, inputs: &Inputs, all_rows: &[Vec<Row>], hours: f64, us
             if c.arms[i].n > 0 {
                 basis[i] = format!("own evidence ({} rows)", c.arms[i].n);
             } else {
-                let (post, b) = prior(c.spec, &c.arms, c.inc, &c.tags[i], &lifts, dp);
+                let (post, b) = prior(c.spec, &c.arms, c.inc, i == c.inc, &c.tags[i], &lifts, dp);
                 basis[i] = b;
                 fills.push((i, post));
             }
@@ -409,7 +431,18 @@ pub fn plan(spec: &DSpec, inputs: &Inputs, all_rows: &[Vec<Row>], hours: f64, us
             None => unmatched.push(g.name.clone()),
         }
     }
-    let unbuilt_arms: BTreeSet<(usize, usize)> = goal_arm.iter().filter(|(g, _)| !built(g)).map(|(_, v)| *v).collect();
+    // A scout slug's arms exist only once the goal is built AND its manifest is in the tree;
+    // before that neither arm can be measured. Other goals: built = a successful run.
+    let ready = |g: &str, ci: usize| -> bool {
+        if ctxs[ci].input.slug.starts_with("scout-") {
+            let f = inputs.builds.iter().find(|f| f.goal == g);
+            (built(g) || f.is_some_and(|f| f.tag)) && f.is_some_and(|f| f.manifest)
+        } else {
+            built(g)
+        }
+    };
+    let unbuilt_arms: BTreeSet<(usize, usize)> = goal_arm.iter().filter(|(g, v)| !ready(g, v.0)).map(|(_, v)| *v).collect();
+    let unready_scout: BTreeSet<usize> = goal_arm.iter().filter(|(g, v)| ctxs[v.0].input.slug.starts_with("scout-") && !ready(g, v.0)).map(|(_, v)| v.0).collect();
 
     let mut dropped = Vec::new();
     let mut considered: Vec<Action> = Vec::new();
@@ -458,7 +491,7 @@ pub fn plan(spec: &DSpec, inputs: &Inputs, all_rows: &[Vec<Row>], hours: f64, us
         skip_slug.push(skip);
         // Incumbent posterior draws, once per slug.
         let inc_arm = &c.arms[c.inc];
-        let mut rng = Rng::new(seed_for(dp.seed, &[slug, "incumbent"]));
+        let mut rng = Rng::new(seed_for(dp.seed, &[if inc_arm.n == 0 { "" } else { slug.as_str() }, "incumbent"]));
         let draws: Vec<(bool, f64)> = if skip { Vec::new() } else { (0..dp.lift_samples).filter_map(|_| c.model.draw(c.inc, inc_arm, &mut rng).ok().map(|d| (d.1, d.2))).collect() };
         inc_draw_cache.push(draws);
         if skip {
@@ -474,7 +507,7 @@ pub fn plan(spec: &DSpec, inputs: &Inputs, all_rows: &[Vec<Row>], hours: f64, us
         };
         for (ai, a) in c.arms.iter().enumerate() {
             let rejected = outcome.rejected.contains(&a.name);
-            if rejected || is_dropped(&a.name) || unbuilt_arms.contains(&(ci, ai)) || (ai == c.inc && a.n >= sp.params.min_trials) {
+            if rejected || is_dropped(&a.name) || unbuilt_arms.contains(&(ci, ai)) || unready_scout.contains(&ci) || (ai == c.inc && a.n >= sp.params.min_trials) {
                 continue;
             }
             let mut best: Option<Action> = None;
@@ -495,7 +528,7 @@ pub fn plan(spec: &DSpec, inputs: &Inputs, all_rows: &[Vec<Row>], hours: f64, us
     // Builds.
     for g in &inputs.goals {
         let Some(&(ci, ai)) = goal_arm.get(&g.name) else { continue };
-        if built(&g.name) || skip_slug[ci] {
+        if ready(&g.name, ci) || skip_slug[ci] {
             continue;
         }
         let c = &ctxs[ci];
@@ -522,17 +555,29 @@ pub fn plan(spec: &DSpec, inputs: &Inputs, all_rows: &[Vec<Row>], hours: f64, us
         }
         let (lat, b1) = est("latency_s", &own, &slug_rows, &root_pool2, dp.default_latency_s, dp.prior_n);
         let (cost, b2) = est("cost_usd", &own, &slug_rows, &root_pool2, dp.default_cost_usd, dp.prior_n);
-        let (h, d) = (bh + need as f64 * lat / 3600.0, bu + need as f64 * cost);
+        let (mut h, mut d) = (bh + need as f64 * lat / 3600.0, bu + need as f64 * cost);
+        let mut both = String::new();
+        if unready_scout.contains(&ci) {
+            // The incumbent ("without") arm needs its min_trials too, after the build.
+            let need_inc = c.spec.params.min_trials.saturating_sub(c.arms[c.inc].n);
+            let own_inc: Vec<&Row> = slug_rows.iter().copied().filter(|r| r.arm == c.arms[c.inc].name).collect();
+            let (l2, _) = est("latency_s", &own_inc, &slug_rows, &root_pool2, dp.default_latency_s, dp.prior_n);
+            let (c2, _) = est("cost_usd", &own_inc, &slug_rows, &root_pool2, dp.default_cost_usd, dp.prior_n);
+            h += need_inc as f64 * l2 / 3600.0;
+            d += need_inc as f64 * c2;
+            both = format!("; plus {need_inc} trials of {}", c.arms[c.inc].name);
+        }
         let value = kg * reach * p_build;
         considered.push(scored(
-            Action { kind: "build".into(), slug: Some(slug.clone()), arm: Some(c.arms[ai].name.clone()), goal: Some(g.name.clone()), n: need, value, p_reach: reach, p_build: Some(p_build), hours: h, usd: d, value_per_hour: 0.0, value_per_usd: 0.0, score: 0.0, cost_basis: format!("build: {bbasis}; then {need} trials: {b1}; {b2}"), prior_basis: c.prior_basis[ai].clone(), tag: Some(format!("build:{}", g.name)), note: format!("knowledge gradient {kg:.6}") },
+            Action { kind: "build".into(), slug: Some(slug.clone()), arm: Some(c.arms[ai].name.clone()), goal: Some(g.name.clone()), n: need, value, p_reach: reach, p_build: Some(p_build), hours: h, usd: d, value_per_hour: 0.0, value_per_usd: 0.0, score: 0.0, cost_basis: format!("build: {bbasis}; then {need} trials: {b1}; {b2}{both}"), prior_basis: c.prior_basis[ai].clone(), tag: Some(format!("build:{}", g.name)), note: format!("knowledge gradient {kg:.6}{}", if unready_scout.contains(&ci) { "; neither arm is measurable before this build (no build, or no bench/integrations manifest)" } else { "" }) },
             hours,
             usd,
             dp,
         ));
     }
 
-    considered.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| (&a.kind, &a.slug, &a.arm, &a.goal).cmp(&(&b.kind, &b.slug, &b.arm, &b.goal))));
+    let tie = |a: &Action| seed_for(dp.seed, &["tie", a.goal.as_deref().unwrap_or("")]);
+    considered.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| tie(a).cmp(&tie(b))).then_with(|| (&a.kind, &a.slug, &a.arm, &a.goal).cmp(&(&b.kind, &b.slug, &b.arm, &b.goal))));
     let (mut h_left, mut u_left) = (hours, usd);
     let mut actions: Vec<Action> = Vec::new();
     for a in &considered {
@@ -559,7 +604,7 @@ pub fn plan(spec: &DSpec, inputs: &Inputs, all_rows: &[Vec<Row>], hours: f64, us
     debug_assert!(authorized.iter().all(|t| t.starts_with("measure:") || t.starts_with("build:") || t.starts_with("drop:")));
     notes.extend(skipped.into_iter().map(|(slug, e)| SlugNote { slug, incumbent: String::new(), decide_action: "skipped".into(), note: e }));
     let _ = decide::ENGINE_VERSION;
-    Ok(Plan { actions, authorized_tags: authorized.into_iter().collect(), considered, dropped, slugs: notes, unmatched_goals: unmatched, hours_budget: hours, usd_budget: usd, hours_planned: round(hours_planned), usd_planned: round(usd_planned) })
+    Ok(Plan { actions, authorized_tags: authorized.into_iter().collect(), considered, dropped, slugs: notes, unmatched_goals: unmatched, tie_seed: dp.seed, hours_budget: hours, usd_budget: usd, hours_planned: round(hours_planned), usd_planned: round(usd_planned) })
 }
 
 /// Fill in value per hour and per dollar and the weighted, budget-normalized score:

@@ -100,6 +100,25 @@ measurement the built arm then needs (`max(min_trials - n, 1)` trials).
 when a matching run succeeded; its arm (the candidate tagged
 `merge:int/<goal file without .txt>`, else `with` in `scout-<id>`) is measured only after that.
 
+**Integration (scout) slugs.** For `scout-<id>` slugs, an arm is measurable only
+when its measurement exists: the goal's build succeeded (a run log of that goal
+shows verified/applied, or the tag `int/<goal file without .txt>` exists in the
+spec's `repo`, default none) **and** that tree has `bench/integrations/<id>.json`
+(the tagged tree; with a successful run, the repo's working tree, or the root's
+when no `repo`). Otherwise both arms are unmeasurable and the slug contributes
+exactly one candidate, `build <goal file>`: KG of the `with` arm on the slug's
+prior x P_reach x P_build, cost = build cost + the `min_trials` measurement of
+both arms. These facts are hashed into the record (`inputs.builds`). Benchmark
+slugs (no queue goal) are unchanged.
+
+**Family prior.** A measured arm tagged `family:<x>` / `kind:<k>` informs unbuilt
+siblings with the same tag even when the sibling has no baseline: its mean level
+(n-weighted) becomes the prior, strength `prior_strength`. `prior_basis` says
+`family prior pooled ...`, `tag-shared prior ...` or `weak uniform prior`.
+
+**Ties.** Equal scores break by blake3(seed, "tie", goal name), never by file
+order; the plan records `tie_seed`.
+
 **Ranking.** Both are stored: `value_per_hour = value / max(hours, 1e-3)`,
 `value_per_usd = value / max(usd, 1e-2)`. The objective weight `w =
 weight_hours` (default 0.5) combines them after normalizing by the budget
@@ -156,7 +175,7 @@ still needs the held-out evaluation above.
 
 ## Files and parameters
 
-`<root>/.throng/discover/spec.toml`: `objective`, `queues`, `runs_dir`, and
+`<root>/.throng/discover/spec.toml`: `objective`, `queues`, `runs_dir`, `repo`, and
 `[params]`: `weight_hours` 0.5, `alpha` 0.01, `seed` 1, `kg_samples` 200,
 `lift_samples` 100, `prior_n` 5, `prior_strength` 4, `size_multiples` [1,2,4],
 `min_value` 1e-6, `max_actions` 8, `min_looks` 3, `default_hours` 8,
