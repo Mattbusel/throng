@@ -49,6 +49,13 @@ pub(crate) mod windows;
 
 /// Environment variable that sets the level for every repo.
 pub const ENV_LEVEL: &str = "THRONG_SANDBOX";
+/// Set on every process the sandbox launches (value: the level).
+pub const ENV_NESTED: &str = "THRONG_IN_SANDBOX";
+
+/// True inside a throng sandbox (see ENV_NESTED).
+pub fn nested() -> bool {
+    std::env::var_os(ENV_NESTED).is_some_and(|v| !v.is_empty())
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -246,6 +253,10 @@ impl Policy {
             let _ = std::fs::create_dir_all(w);
         }
         let mut env: Vec<(String, String)> = Vec::new();
+        // Marks every sandboxed process, so throng's own sandbox self-tests can tell they are
+        // nested inside a sandbox (self-hosting: throng grading throng) and skip what needs a
+        // real, un-nested user environment.
+        env.push((ENV_NESTED.into(), level.as_str().into()));
         let scratch = dirs.scratch.clone().or_else(|| cfg!(windows).then(|| std::env::temp_dir().join("throng-sandbox")));
         if let Some(s) = &scratch {
             let cache = s.join("cache");

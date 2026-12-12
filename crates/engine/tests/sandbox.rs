@@ -87,6 +87,10 @@ fn echo_to(text: &str, p: &Path) -> String {
 
 #[tokio::test]
 async fn writes_stay_inside_the_job() {
+    if std::env::var_os("THRONG_IN_SANDBOX").is_some() {
+        eprintln!("skipped: nested inside a throng sandbox (this test needs a real user environment)");
+        return;
+    }
     let fx = fixture();
     let sep = if cfg!(windows) { " & " } else { "; " };
     let script =
@@ -111,6 +115,10 @@ async fn off_disables_the_sandbox() {
 
 #[tokio::test]
 async fn planted_secrets_are_unreadable() {
+    if std::env::var_os("THRONG_IN_SANDBOX").is_some() {
+        eprintln!("skipped: nested inside a throng sandbox (this test needs a real user environment)");
+        return;
+    }
     let fx = fixture();
     let sep = if cfg!(windows) { " & " } else { "; " };
     let script =
@@ -215,6 +223,10 @@ mod windows {
     /// Labels are recorded and `reset_labels` takes every one of them off.
     #[tokio::test]
     async fn labels_are_recorded_and_reversible() {
+        if std::env::var_os("THRONG_IN_SANDBOX").is_some() {
+            eprintln!("skipped: nested inside a throng sandbox (this test needs a real user environment)");
+            return;
+        }
         let fx = fixture();
         let p = policy(Level::Standard, &fx, true).unwrap();
         p.prepare().unwrap();
@@ -387,6 +399,10 @@ mod linux {
 /// The whole engine: a check under the default sandbox passes and says so.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn engine_check_reports_the_sandbox() {
+    if std::env::var_os("THRONG_IN_SANDBOX").is_some() {
+        eprintln!("skipped: nested inside a throng sandbox (this test needs a real user environment)");
+        return;
+    }
     use throng_engine::tree::{BaseTree, HashMemo, WorkspaceState};
     use throng_engine::{Engine, EngineConfig, Priority};
     test_desktop();

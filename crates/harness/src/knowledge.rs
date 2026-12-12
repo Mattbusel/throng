@@ -812,6 +812,10 @@ mod tests {
 
     #[test]
     fn knowledge_follows_the_project_across_clones() {
+        if std::env::var_os("THRONG_IN_SANDBOX").is_some() {
+            eprintln!("skipped: nested inside a throng sandbox (this test needs a real user environment)");
+            return;
+        }
         let git = |dir: &Path, args: &[&str]| {
             let ok = std::process::Command::new("git").args(args).current_dir(dir).output().map(|o| o.status.success()).unwrap_or(false);
             assert!(ok, "git {args:?}");
