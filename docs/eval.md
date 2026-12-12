@@ -104,6 +104,25 @@ usually has no answer.
 Output files hold the transcript: every model call and tool run, or for Claude
 Code the session's messages, with calls (turns), tokens and cost.
 
+## Reasoning effort
+
+Claude Code's `--effort <low|medium|high|xhigh|max>` is a recorded setting, not
+a CLI default. A claude-code model spec may carry it as a suffix:
+`claude-code/opus@high`, `claude-code/sonnet@max`. `--effort <level>` on
+`throng eval run` and `sweep` is the default for every claude-code model in
+`--models` without a suffix; `THRONG_CLAUDE_EFFORT` is the default below that.
+Every claude-code call (the single-call lane, eval agent sessions, collective
+arms, swarm workers) passes `--effort` when a level is set. A level that is not
+one of the five, or a suffix on any other provider, is refused.
+
+The effective level is part of the model name, so `run.json`, every results
+row's `models` and the summary show `claude-code/opus@high`; rows at different
+levels are different evidence and resume refuses to mix them. Each agent
+session record also carries `effort`, and the summary has an `output
+tokens/task` column so effort differences are visible. Compare against published
+baselines (MathArena runs Opus 5.5 at high, Fable 5.2 at max) at the same
+level, then measure maximum capability separately through swarm scaling.
+
 ## Answer clustering
 
 `eval::cluster::cluster` groups final answers (the boxed or `ANSWER:` value,

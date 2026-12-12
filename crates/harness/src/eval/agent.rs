@@ -37,6 +37,9 @@ pub fn session_prompt(task_prompt: &str) -> String {
 
 /// The Claude Code command of one session; the prompt goes to its stdin.
 pub fn claude_command(exe: &Path, dir: &Path, model: &str, max_turns: u32, settings: &Value, extra: &[String]) -> tokio::process::Command {
+    // `opus@high` carries its effort; THRONG_CLAUDE_EFFORT applies without a suffix.
+    let (model, effort) = crate::claude_code::resolve_effort(model).unwrap_or_else(|_| (model.to_string(), None));
+    let model = model.as_str();
     let mut cmd = tokio::process::Command::new(exe);
     cmd.current_dir(dir)
         .arg("-p")
@@ -51,6 +54,7 @@ pub fn claude_command(exe: &Path, dir: &Path, model: &str, max_turns: u32, setti
         .args(["--disallowedTools", "WebSearch", "WebFetch", "Task"])
         .args(["--no-session-persistence", "--strict-mcp-config", "--disable-slash-commands"])
         .args(["--settings", &settings.to_string()])
+        .args(effort.iter().flat_map(|e| ["--effort".to_string(), e.clone()]))
         .args(extra)
         .env("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1")
         .env("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1")
@@ -98,6 +102,7 @@ pub fn parse_session(stdout: &str) -> Option<ClaudeSession> {
 
 async fn claude_session(ctx: &ArmCtx, m: &ModelRef, prompt: &str, max_turns: u32, session: u64) -> Result<String> {
     use tokio::io::AsyncWriteExt;
+    let (_, effort) = crate::claude_code::resolve_effort(&m.model).map_err(|e| anyhow::anyhow!(e))?;
     let exe = crate::claude_code::claude_exe().context("Claude Code (claude) was not found; install it or set THRONG_CLAUDE")?;
     let lane = ctx.meter.sched().lane(&m.lane).with_context(|| format!("no provider lane '{}'", m.lane))?;
     let _slot = lane.slot().await;
@@ -131,7 +136,7 @@ async fn claude_session(ctx: &ArmCtx, m: &ModelRef, prompt: &str, max_turns: u32
         j.terminate();
     }
     drop(job);
-    let mut record = json!({"session": session, "model": m.label, "prompt": prompt});
+    let mut record = json!({"session": session, "model": m.label, "effort": effort, "prompt": prompt});
     let Ok(out) = out else {
         record["error"] = json!(format!("session timed out after {} s; its cost is unknown", ctx.session_timeout.as_secs()));
         ctx.meter.record_external(1, &Usage::default(), 0.0, true, record);

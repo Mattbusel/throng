@@ -61,6 +61,10 @@ pub struct CommonOpts {
     /// Models every arm gets, e.g. ollama/qwen3.5:9b,claude-code/haiku.
     #[arg(long, value_delimiter = ',', required = true)]
     models: Vec<String>,
+    /// Reasoning effort (low, medium, high, xhigh, max) for every claude-code
+    /// model in --models without its own `@level` suffix (default: THRONG_CLAUDE_EFFORT).
+    #[arg(long)]
+    effort: Option<String>,
     #[arg(long, default_value_t = 1)]
     trials: u64,
     /// Model calls allowed per arm, task and trial.
@@ -137,6 +141,28 @@ pub async fn run(cmd: EvalCmd) -> Result<i32> {
     }
 }
 
+/// The model name with its effective effort spelled out: `opus` becomes
+/// `opus@high` under `--effort high` or THRONG_CLAUDE_EFFORT. Only claude-code
+/// has an effort setting; any other provider refuses a suffix.
+pub fn effective_model(spec: &ModelSpec, default: Option<&str>) -> std::result::Result<String, String> {
+    use throng_harness::claude_code::{parse_effort, resolve_effort, split_effort};
+    if spec.provider != "claude-code" {
+        if let Some((_, lvl)) = spec.model.rsplit_once('@') {
+            if parse_effort(lvl).is_ok() {
+                return Err(format!("{} has no effort setting; only claude-code models take an @{} suffix", spec.provider, lvl.trim()));
+            }
+        }
+        return Ok(spec.model.clone());
+    }
+    let (base, own) = split_effort(&spec.model)?;
+    let level = match (own, default) {
+        (Some(l), _) => Some(l),
+        (None, Some(d)) => Some(parse_effort(d)?),
+        (None, None) => resolve_effort(&base)?.1,
+    };
+    Ok(level.map_or(base.clone(), |l| format!("{base}@{l}")))
+}
+
 /// Scheduler lanes, models and the run configuration of the shared options.
 fn prepare(o: CommonOpts, arms: Vec<String>, default_out: &str) -> Result<(RunConfig, Arc<LlmScheduler>, Vec<ModelRef>)> {
     throng_harness::session::mock::register_from_env();
@@ -145,7 +171,8 @@ fn prepare(o: CommonOpts, arms: Vec<String>, default_out: &str) -> Result<(RunCo
     let mut models = Vec::new();
     let mut in_flight = 1;
     for m in o.models.iter().chain(&o.cluster_model) {
-        let spec = ModelSpec::parse(m).with_context(|| format!("not a model: '{m}'"))?;
+        let mut spec = ModelSpec::parse(m).with_context(|| format!("not a model: '{m}'"))?;
+        spec.model = effective_model(&spec, o.effort.as_deref()).map_err(|e| anyhow::anyhow!("{m}: {e}"))?;
         let cfg = config.provider_config(&spec);
         let concurrency = o.parallel.unwrap_or_else(|| default_concurrency(&spec.provider)).max(1);
         in_flight = in_flight.max(concurrency);
