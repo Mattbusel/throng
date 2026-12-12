@@ -26,6 +26,7 @@ mod ci;
 mod cli;
 mod core;
 mod evolve_cli;
+mod objective_cli;
 mod forge;
 #[cfg(feature = "desktop")]
 mod gui;
@@ -255,6 +256,12 @@ enum Cmd {
     /// score: seed files, an evaluator command, LLM mutations, a MAP-Elites
     /// archive. `throng evolve status <run>` reports a run.
     Evolve(evolve_cli::EvolveArgs),
+    /// General objective optimisation: init a spec, measure the scoreboard,
+    /// show status (docs/objective.md).
+    Objective {
+        #[command(subcommand)]
+        cmd: objective_cli::ObjectiveCmd,
+    },
     /// Serve the UI and API on 127.0.0.1 (for headless testing or a browser).
     Serve {
         /// Port on 127.0.0.1; 0 picks a free one. The first stdout line is JSON
@@ -415,6 +422,7 @@ fn main() {
                     Cmd::Check { repo, profile } => cli::check(repo, profile, cli.data_dir.clone()).await,
                     Cmd::Grade { repo, baseline, save, groups, json, agent } => cli::grade(repo, baseline, save, groups, json, agent, cli.data_dir.clone()).await,
                     Cmd::Evolve(a) => evolve_cli::run(a, cli.data_dir.clone()).await,
+                    Cmd::Objective { cmd } => objective_cli::run(cmd),
                     Cmd::Models { cmd, all, json } => cli::models(cmd, all, json, cli.data_dir.clone()).await,
                     Cmd::Stats { repo, json } => cli::stats(repo, json, cli.data_dir.clone()),
                     Cmd::Knowledge { repo, json } => cli::knowledge(repo, json, cli.data_dir.clone()),

@@ -23,6 +23,7 @@ pub mod knowledge;
 pub mod llm;
 pub mod mcp_client;
 pub mod models;
+pub mod objective;
 pub mod ollama_mgr;
 pub mod redact;
 pub mod repo;
