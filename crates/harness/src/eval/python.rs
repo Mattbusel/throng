@@ -3,7 +3,7 @@
 //! credential variables are removed before the code runs.
 
 use anyhow::{Context, Result};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use throng_engine::proc::{run_in_job, tokio_util_cancel::Token, JobObject, Spawn};
@@ -44,19 +44,32 @@ pub struct PyRun {
     pub marked: bool,
 }
 
+/// Run `code` in `dir`, which keeps its files between calls; also returns
+/// what went to stderr. User site packages are visible (no `-I`), so installed
+/// libraries can be imported.
+pub async fn run_in(dir: &Path, code: &str, timeout: Duration) -> Result<(PyRun, String)> {
+    exec(dir, code, "", &["-E", "-X", "utf8"], timeout).await
+}
+
+async fn exec(dir: &Path, code: &str, stdin: &str, flags: &[&str], timeout: Duration) -> Result<(PyRun, String)> {
+    let exe = find().context("python was not found on PATH")?;
+    std::fs::write(dir.join("_boot.py"), BOOT)?;
+    std::fs::write(dir.join("solution.py"), code)?;
+    std::fs::write(dir.join("stdin.txt"), stdin)?;
+    let _ = std::fs::remove_file(dir.join("stdout.txt"));
+    let job = Arc::new(JobObject::new(0, true)?);
+    let args: Vec<String> = flags.iter().chain(&["_boot.py"]).map(|s| s.to_string()).collect();
+    let program = exe.to_string_lossy().into_owned();
+    let c = run_in_job(&job, Spawn { program: &program, args: &args, cwd: dir, env: &[], timeout }, &Token::default()).await?;
+    job.terminate();
+    let stdout = std::fs::read(dir.join("stdout.txt")).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    Ok((PyRun { exit_code: c.exit_code, timed_out: c.timed_out, stdout, marked: false }, c.output))
+}
+
 /// Run `code` with `stdin`; `marker` is a file name to look for afterwards.
 pub async fn run(code: &str, stdin: &str, marker: Option<&str>, timeout: Duration) -> Result<PyRun> {
-    let exe = find().context("python was not found on PATH")?;
     let dir = tempfile::tempdir()?;
-    std::fs::write(dir.path().join("_boot.py"), BOOT)?;
-    std::fs::write(dir.path().join("solution.py"), code)?;
-    std::fs::write(dir.path().join("stdin.txt"), stdin)?;
-    let job = Arc::new(JobObject::new(0, true)?);
-    let args: Vec<String> = ["-I", "-X", "utf8", "_boot.py"].iter().map(|s| s.to_string()).collect();
-    let program = exe.to_string_lossy().into_owned();
-    let c = run_in_job(&job, Spawn { program: &program, args: &args, cwd: dir.path(), env: &[], timeout }, &Token::default()).await?;
-    job.terminate();
-    let stdout = std::fs::read(dir.path().join("stdout.txt")).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-    let marked = marker.is_some_and(|m| dir.path().join(m).exists());
-    Ok(PyRun { exit_code: c.exit_code, timed_out: c.timed_out, stdout, marked })
+    let (mut r, _) = exec(dir.path(), code, stdin, &["-I", "-X", "utf8"], timeout).await?;
+    r.marked = marker.is_some_and(|m| dir.path().join(m).exists());
+    Ok(r)
 }

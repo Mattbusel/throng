@@ -63,10 +63,11 @@ pub fn render(rows: &[Row], info: Option<&RunInfo>) -> String {
             i.suite, i.suite_version, i.suite_hash, i.run_id, i.throng_version, i.commit
         ));
         s.push_str(&format!(
-            "Models: {}. Budget per task: {} calls, {} tokens. Seed {}. {} run(s) in flight (latency includes queueing at this concurrency).\n\n",
+            "Models: {}. Budget per task: {} calls, {} tokens, {} dollars. Seed {}. {} run(s) in flight (latency includes queueing at this concurrency).\n\n",
             i.models.join(", "),
             opt(i.budget_calls),
             opt(i.budget_tokens),
+            i.budget_usd.map_or("unlimited".to_string(), |x| x.to_string()),
             i.seed,
             i.parallel
         ));
@@ -108,7 +109,39 @@ pub fn render(rows: &[Row], info: Option<&RunInfo>) -> String {
             mean(&|r| r.metrics.calls as f64),
         ));
     }
+    s.push_str(&matched(&arms, &by));
     s
+}
+
+/// Pass rate and spend of every pair of arms, over the runs both have.
+fn matched(arms: &[String], by: &BTreeMap<&str, BTreeMap<(&str, u64), &Row>>) -> String {
+    let present: Vec<&String> = arms.iter().filter(|a| by.contains_key(a.as_str())).collect();
+    let mut s = String::new();
+    for (i, a) in present.iter().enumerate() {
+        for b in &present[i + 1..] {
+            let (x, y) = (&by[a.as_str()], &by[b.as_str()]);
+            let pairs: Vec<(&Row, &Row)> = x.iter().filter_map(|(k, r)| y.get(k).map(|o| (*r, *o))).collect();
+            if pairs.is_empty() {
+                continue;
+            }
+            let n = pairs.len() as f64;
+            let mean = |f: &dyn Fn(&(&Row, &Row)) -> f64| pairs.iter().map(f).sum::<f64>() / n;
+            let (pa, pb) = (100.0 * mean(&|p| p.0.metrics.pass as f64), 100.0 * mean(&|p| p.1.metrics.pass as f64));
+            let (ca, cb) = (mean(&|p| p.0.metrics.cost_usd), mean(&|p| p.1.metrics.cost_usd));
+            let flag = if ca > 1.1 * cb {
+                format!("UNMATCHED: {a} spent more than 1.1x {b}")
+            } else if cb > 1.1 * ca {
+                format!("UNMATCHED: {b} spent more than 1.1x {a}")
+            } else {
+                "matched".to_string()
+            };
+            s.push_str(&format!("| `{a}` vs `{b}` | {} | {pa:.1}% / {pb:.1}% | {ca:.6} / {cb:.6} | {flag} |\n", pairs.len()));
+        }
+    }
+    if s.is_empty() {
+        return s;
+    }
+    format!("\n## Matched comparisons\n\nOver the runs both arms have; spend is matched when neither mean is above 1.1x the other.\n\n| arms | runs | pass rate | $/task | spend |\n|---|---|---|---|---|\n{s}")
 }
 
 /// Regenerate `<out>/summary.md`.

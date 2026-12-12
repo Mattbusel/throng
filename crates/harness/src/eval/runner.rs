@@ -14,7 +14,7 @@ use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Debug)]
 pub struct RunConfig {
@@ -30,6 +30,13 @@ pub struct RunConfig {
     pub out: PathBuf,
     pub seed: u64,
     pub max_output_tokens: u32,
+    /// List-price dollars per arm, task and trial.
+    pub budget_usd: Option<f64>,
+    /// Judge of answer equivalence; its lane must be registered. `None`: the
+    /// cheapest of the models.
+    pub cluster_model: Option<ModelRef>,
+    /// Wall-clock cap of one agent session.
+    pub session_timeout_s: u64,
 }
 
 impl RunConfig {
@@ -46,6 +53,9 @@ impl RunConfig {
             out: out.into(),
             seed: 0,
             max_output_tokens: 8192,
+            budget_usd: None,
+            cluster_model: None,
+            session_timeout_s: super::agent::SESSION_TIMEOUT_S,
         }
     }
 }
@@ -89,6 +99,12 @@ pub struct RunInfo {
     pub trials: u64,
     pub budget_calls: Option<u64>,
     pub budget_tokens: Option<u64>,
+    #[serde(default)]
+    pub budget_usd: Option<f64>,
+    #[serde(default)]
+    pub cluster_model: Option<String>,
+    #[serde(default = "default_session_timeout")]
+    pub session_timeout_s: u64,
     pub max_output_tokens: u32,
     pub parallel: usize,
     pub seed: u64,
@@ -97,6 +113,10 @@ pub struct RunInfo {
     /// Unix seconds.
     pub start: u64,
     pub end: Option<u64>,
+}
+
+fn default_session_timeout() -> u64 {
+    super::agent::SESSION_TIMEOUT_S
 }
 
 #[derive(Clone, Debug, Default)]
@@ -174,6 +194,7 @@ struct Shared {
     sched: Arc<LlmScheduler>,
     models: Vec<ModelRef>,
     limits: Limits,
+    cluster_model: Option<ModelRef>,
     info: RunInfo,
     out: PathBuf,
     results: Mutex<std::fs::File>,
@@ -188,7 +209,9 @@ async fn one(sh: &Shared, job: &Job) -> Result<()> {
     let mut first = [0u8; 8];
     first.copy_from_slice(&h.as_bytes()[..8]);
     let seed = u64::from_le_bytes(first) >> 16;
-    let ctx = ArmCtx::new(sh.suite.clone(), sh.sched.clone(), sh.models.clone(), sh.limits, seed);
+    let mut ctx = ArmCtx::new(sh.suite.clone(), sh.sched.clone(), sh.models.clone(), sh.limits, seed);
+    ctx.cluster_model = sh.cluster_model.clone();
+    ctx.session_timeout = Duration::from_secs(info.session_timeout_s.max(1));
     let t0 = Instant::now();
     let solved = job.arm.solve(&job.task.public(), &ctx).await;
     let latency_s = t0.elapsed().as_secs_f64();
@@ -230,6 +253,9 @@ pub async fn run(cfg: RunConfig, sched: Arc<LlmScheduler>, models: Vec<ModelRef>
     if models.is_empty() {
         bail!("no models");
     }
+    if cfg.budget_usd.is_some_and(|x| !x.is_finite() || x < 0.0) {
+        bail!("the dollar budget must be a number of at least 0");
+    }
     let mut arm_list: Vec<Arc<dyn arms::Arm>> = Vec::new();
     for a in &cfg.arms {
         let a = arms::arm(a)?;
@@ -260,6 +286,9 @@ pub async fn run(cfg: RunConfig, sched: Arc<LlmScheduler>, models: Vec<ModelRef>
         trials: cfg.trials.max(1),
         budget_calls: cfg.budget_calls,
         budget_tokens: cfg.budget_tokens,
+        budget_usd: cfg.budget_usd,
+        cluster_model: cfg.cluster_model.as_ref().map(|m| m.label.clone()),
+        session_timeout_s: cfg.session_timeout_s,
         max_output_tokens: cfg.max_output_tokens,
         parallel: cfg.parallel.max(1),
         seed: cfg.seed,
@@ -275,6 +304,9 @@ pub async fn run(cfg: RunConfig, sched: Arc<LlmScheduler>, models: Vec<ModelRef>
             && old.models == info.models
             && old.budget_calls == info.budget_calls
             && old.budget_tokens == info.budget_tokens
+            && old.budget_usd == info.budget_usd
+            && old.cluster_model == info.cluster_model
+            && old.session_timeout_s == info.session_timeout_s
             && old.max_output_tokens == info.max_output_tokens
             && old.seed == info.seed;
         if !same {
@@ -315,8 +347,8 @@ pub async fn run(cfg: RunConfig, sched: Arc<LlmScheduler>, models: Vec<ModelRef>
     if torn {
         results.write_all(b"\n")?;
     }
-    let limits = Limits { calls: cfg.budget_calls, tokens: cfg.budget_tokens, max_output_tokens: cfg.max_output_tokens };
-    let shared = Arc::new(Shared { suite: suite.clone(), sched, models, limits, info: info.clone(), out: out.clone(), results: Mutex::new(results) });
+    let limits = Limits { calls: cfg.budget_calls, tokens: cfg.budget_tokens, max_output_tokens: cfg.max_output_tokens, cost_usd: cfg.budget_usd };
+    let shared = Arc::new(Shared { suite: suite.clone(), sched, models, limits, cluster_model: cfg.cluster_model.clone(), info: info.clone(), out: out.clone(), results: Mutex::new(results) });
     let mut stream = futures::stream::iter(jobs.into_iter().map(|job| {
         let sh = shared.clone();
         async move { one(&sh, &job).await.map_err(|e| format!("{} {} trial {}: {e:#}", job.arm.name(), job.task.id, job.trial)) }

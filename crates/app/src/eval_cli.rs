@@ -31,7 +31,7 @@ pub struct RunOpts {
     /// Folder with suite.toml and tasks.jsonl.
     #[arg(long)]
     suite: PathBuf,
-    /// single, sc:<k> or bon:<k> (repeatable).
+    /// single, sc:<k>, bon:<k>, agent[:<max_turns>] or sc-agent:<k> (repeatable).
     #[arg(long = "arm", required = true)]
     arms: Vec<String>,
     /// Models every arm gets, e.g. ollama/qwen3.5:9b,claude-code/haiku.
@@ -45,6 +45,16 @@ pub struct RunOpts {
     /// Tokens allowed per arm, task and trial.
     #[arg(long)]
     budget_tokens: Option<u64>,
+    /// List-price dollars per arm, task and trial: no call or session starts
+    /// once this much is spent.
+    #[arg(long)]
+    budget_usd: Option<f64>,
+    /// Model that judges answer equivalence (default: the cheapest of --models).
+    #[arg(long)]
+    cluster_model: Option<String>,
+    /// Wall-clock cap of one agent session, in seconds.
+    #[arg(long, default_value_t = eval::agent::SESSION_TIMEOUT_S)]
+    session_timeout_s: u64,
     /// Only the first N tasks.
     #[arg(long)]
     limit: Option<usize>,
@@ -96,7 +106,7 @@ async fn start(o: RunOpts) -> Result<i32> {
     let sched = Arc::new(LlmScheduler::new());
     let mut models = Vec::new();
     let mut in_flight = 1;
-    for m in &o.models {
+    for m in o.models.iter().chain(&o.cluster_model) {
         let spec = ModelSpec::parse(m).with_context(|| format!("not a model: '{m}'"))?;
         let cfg = config.provider_config(&spec);
         let concurrency = o.parallel.unwrap_or_else(|| default_concurrency(&spec.provider)).max(1);
@@ -107,6 +117,8 @@ async fn start(o: RunOpts) -> Result<i32> {
         let num_ctx = config.provider(&spec.provider).num_ctx.or_else(|| spec.is_local().then_some(16_384));
         models.push(ModelRef { label: spec.label(), lane: spec.provider.clone(), model: spec.model.clone(), num_ctx });
     }
+    // The judge was set up last, after the arms' models.
+    let cluster_model = if o.cluster_model.is_some() { models.pop() } else { None };
     let out = match o.out {
         Some(out) => out,
         None => PathBuf::from(".throng").join("eval").join(Suite::load(&o.suite)?.meta.name),
@@ -123,6 +135,9 @@ async fn start(o: RunOpts) -> Result<i32> {
         out: out.clone(),
         seed: o.seed,
         max_output_tokens: o.max_output_tokens,
+        budget_usd: o.budget_usd,
+        cluster_model,
+        session_timeout_s: o.session_timeout_s,
     };
     let r = eval::run(cfg, sched, models).await?;
     print!("{}", std::fs::read_to_string(out.join("summary.md"))?);

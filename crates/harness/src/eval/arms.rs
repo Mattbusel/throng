@@ -4,7 +4,7 @@
 use super::checkers;
 use super::suite::{Suite, Task};
 use crate::llm::sched::{Budget, BudgetState, LlmScheduler};
-use crate::llm::{ChatRequest, Message, Usage};
+use crate::llm::{ChatRequest, ChatResponse, Message, Usage};
 use anyhow::{bail, Result};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -30,6 +30,8 @@ pub struct Limits {
     pub tokens: Option<u64>,
     /// Output cap of one request (0: 8192).
     pub max_output_tokens: u32,
+    /// List-price dollars. No call or session starts once this much is spent.
+    pub cost_usd: Option<f64>,
 }
 
 #[derive(Debug, Default)]
@@ -60,6 +62,100 @@ impl std::fmt::Display for CallError {
 
 impl std::error::Error for CallError {}
 
+/// Counts everything an arm spends on one task and enforces its budget.
+pub(super) struct Meter {
+    sched: Arc<LlmScheduler>,
+    limits: Limits,
+    state: BudgetState,
+    spent: Mutex<Spent>,
+}
+
+impl Meter {
+    fn check(&self, s: &Spent) -> std::result::Result<(), CallError> {
+        let l = &self.limits;
+        if let Some(k) = l.calls.filter(|k| s.calls >= *k) {
+            return Err(CallError::Budget(format!("call budget of {k} used")));
+        }
+        if let Some(t) = l.tokens.filter(|t| s.usage.total_tokens() >= *t) {
+            return Err(CallError::Budget(format!("token budget of {t} used")));
+        }
+        if let Some(x) = l.cost_usd.filter(|x| s.cost_usd >= *x) {
+            return Err(CallError::Budget(format!("dollar budget of {x} used")));
+        }
+        Ok(())
+    }
+
+    /// Whether another call or session may start.
+    pub fn open(&self) -> std::result::Result<(), CallError> {
+        self.check(&self.spent.lock())
+    }
+
+    /// `usage` at `m`'s list price; unpriced (local) models cost 0.
+    pub fn list_cost(&self, m: &ModelRef, usage: &Usage) -> f64 {
+        self.sched.lane(&m.lane).and_then(|l| l.provider.model_price(&m.model)).map_or(0.0, |p| usage.cost_usd(&p))
+    }
+
+    pub fn sched(&self) -> &LlmScheduler {
+        &self.sched
+    }
+
+    /// Spending that did not go through [`Meter::chat`] (a Claude Code session).
+    pub fn record_external(&self, calls: u64, usage: &Usage, cost_usd: f64, error: bool, mut record: Value) {
+        let mut s = self.spent.lock();
+        s.calls += calls;
+        s.errors += error as u64;
+        s.usage += usage;
+        s.cost_usd += cost_usd;
+        let seq = s.calls;
+        record["call"] = json!(seq);
+        s.transcript.push((seq, record));
+    }
+
+    /// One request to `m`, counted against the budget. The transcript gets the
+    /// messages from `log_from` on and the fields of `tag`.
+    pub async fn chat(&self, m: &ModelRef, mut req: ChatRequest, log_from: usize, tag: Value) -> std::result::Result<ChatResponse, CallError> {
+        let seq = {
+            let mut s = self.spent.lock();
+            self.check(&s)?;
+            if let Some(t) = self.limits.tokens {
+                req.max_tokens = req.max_tokens.min((t - s.usage.total_tokens()).min(u32::MAX as u64) as u32);
+            }
+            s.calls += 1;
+            s.calls
+        };
+        let r = self.sched.chat(&m.lane, &req, "eval", &self.state, &|_| {}).await;
+        let messages = &req.messages[log_from.min(req.messages.len())..];
+        let mut record = json!({"call": seq, "model": m.label, "seed": req.seed, "messages": messages});
+        if let (Some(to), Some(from)) = (record.as_object_mut(), tag.as_object()) {
+            to.extend(from.clone());
+        }
+        let mut s = self.spent.lock();
+        match r {
+            Ok(resp) => {
+                // The claude lane reports its own cost; others are priced by the list.
+                let cost = resp.raw.as_ref().and_then(|v| v.get("total_cost_usd")).and_then(Value::as_f64).unwrap_or_else(|| self.list_cost(m, &resp.usage));
+                s.usage += &resp.usage;
+                s.cost_usd += cost;
+                record["output"] = json!(resp.text);
+                record["usage"] = json!(resp.usage);
+                record["cost_usd"] = json!(cost);
+                record["total_ms"] = json!(resp.total_ms);
+                if !resp.tool_calls.is_empty() {
+                    record["tool_calls"] = json!(resp.tool_calls);
+                }
+                s.transcript.push((seq, record));
+                Ok(resp)
+            }
+            Err(e) => {
+                s.errors += 1;
+                record["error"] = json!(e.to_string());
+                s.transcript.push((seq, record));
+                Err(CallError::Model(e.to_string()))
+            }
+        }
+    }
+}
+
 /// What an arm may use: the models, the budget and the public tests.
 pub struct ArmCtx {
     pub suite: Arc<Suite>,
@@ -67,14 +163,17 @@ pub struct ArmCtx {
     pub limits: Limits,
     /// Seed of this task and trial (the same for every arm).
     pub seed: u64,
-    sched: Arc<LlmScheduler>,
-    state: BudgetState,
-    spent: Mutex<Spent>,
+    /// Judges answer equivalence; `None`: the cheapest of `models`.
+    pub cluster_model: Option<ModelRef>,
+    /// Wall-clock cap of one agent session.
+    pub session_timeout: Duration,
+    pub(super) meter: Arc<Meter>,
 }
 
 impl ArmCtx {
     pub fn new(suite: Arc<Suite>, sched: Arc<LlmScheduler>, models: Vec<ModelRef>, limits: Limits, seed: u64) -> ArmCtx {
-        ArmCtx { suite, models, limits, seed, sched, state: BudgetState::new(Budget::default()), spent: Mutex::default() }
+        let meter = Arc::new(Meter { sched, limits, state: BudgetState::new(Budget::default()), spent: Mutex::default() });
+        ArmCtx { suite, models, limits, seed, cluster_model: None, session_timeout: Duration::from_secs(super::agent::SESSION_TIMEOUT_S), meter }
     }
 
     pub fn prompt(&self, task: &Task) -> String {
@@ -83,50 +182,32 @@ impl ArmCtx {
 
     /// Calls still allowed, `None` when unlimited.
     pub fn calls_left(&self) -> Option<u64> {
-        self.limits.calls.map(|k| k.saturating_sub(self.spent.lock().calls))
+        self.limits.calls.map(|k| k.saturating_sub(self.meter.spent.lock().calls))
+    }
+
+    /// Whether the budget still allows a new call or session.
+    pub fn budget_open(&self) -> std::result::Result<(), CallError> {
+        self.meter.open()
     }
 
     /// One call to `models[model % len]`, counted against the budget.
     pub async fn call(&self, model: usize, messages: Vec<Message>, sample: u64) -> std::result::Result<String, CallError> {
-        let m = &self.models[model % self.models.len()];
-        let (seq, max_tokens) = {
-            let mut s = self.spent.lock();
-            if let Some(k) = self.limits.calls {
-                if s.calls >= k {
-                    return Err(CallError::Budget(format!("call budget of {k} used")));
-                }
-            }
-            let mut max = if self.limits.max_output_tokens == 0 { 8192 } else { self.limits.max_output_tokens };
-            if let Some(t) = self.limits.tokens {
-                let used = s.usage.total_tokens();
-                if used >= t {
-                    return Err(CallError::Budget(format!("token budget of {t} used")));
-                }
-                max = max.min((t - used).min(u32::MAX as u64) as u32);
-            }
-            s.calls += 1;
-            (s.calls, max)
-        };
+        self.call_model(&self.models[model % self.models.len()], messages, sample).await
+    }
+
+    /// [`ArmCtx::call`] to a model that need not be one of `models`.
+    pub async fn call_model(&self, m: &ModelRef, messages: Vec<Message>, sample: u64) -> std::result::Result<String, CallError> {
         let seed = self.seed.wrapping_add(sample);
-        let req = ChatRequest { model: m.model.clone(), messages, tools: vec![], native_tools: false, temperature: None, seed: Some(seed), max_tokens, num_ctx: m.num_ctx };
-        let r = self.sched.chat(&m.lane, &req, "eval", &self.state, &|_| {}).await;
-        let mut s = self.spent.lock();
-        match r {
-            Ok(resp) => {
-                // The claude lane reports its own cost; others are priced by the list.
-                let cost = resp.raw.as_ref().and_then(|v| v.get("total_cost_usd")).and_then(Value::as_f64).unwrap_or_else(|| {
-                    self.sched.lane(&m.lane).and_then(|l| l.provider.model_price(&m.model)).map_or(0.0, |p| resp.usage.cost_usd(&p))
-                });
-                s.usage += &resp.usage;
-                s.cost_usd += cost;
-                s.transcript.push((seq, json!({"call": seq, "model": m.label, "seed": seed, "messages": req.messages, "output": resp.text, "usage": resp.usage, "cost_usd": cost, "total_ms": resp.total_ms})));
-                Ok(resp.text)
-            }
-            Err(e) => {
-                s.errors += 1;
-                s.transcript.push((seq, json!({"call": seq, "model": m.label, "seed": seed, "messages": req.messages, "error": e.to_string()})));
-                Err(CallError::Model(e.to_string()))
-            }
+        let req = ChatRequest { model: m.model.clone(), messages, tools: vec![], native_tools: false, temperature: None, seed: Some(seed), max_tokens: self.max_output_tokens(), num_ctx: m.num_ctx };
+        self.meter.chat(m, req, 0, Value::Null).await.map(|r| r.text)
+    }
+
+    /// The output cap of one request.
+    pub(super) fn max_output_tokens(&self) -> u32 {
+        if self.limits.max_output_tokens == 0 {
+            8192
+        } else {
+            self.limits.max_output_tokens
         }
     }
 
@@ -144,12 +225,12 @@ impl ArmCtx {
 
     /// Add a record to the transcript.
     pub fn note(&self, note: Value) {
-        self.spent.lock().transcript.push((u64::MAX, note));
+        self.meter.spent.lock().transcript.push((u64::MAX, note));
     }
 
     /// What has been spent so far.
     pub fn spent(&self) -> Spent {
-        let s = self.spent.lock();
+        let s = self.meter.spent.lock();
         let mut transcript = s.transcript.clone();
         transcript.sort_by_key(|t| t.0);
         Spent { calls: s.calls, errors: s.errors, usage: s.usage.clone(), cost_usd: s.cost_usd, transcript }
@@ -193,6 +274,8 @@ static REGISTRY: LazyLock<Mutex<BTreeMap<String, Factory>>> = LazyLock::new(|| {
     );
     m.insert("sc".into(), Arc::new(|p: &str| Ok(Arc::new(Samples { k: count(p)?, best_of: false }) as Arc<dyn Arm>)));
     m.insert("bon".into(), Arc::new(|p: &str| Ok(Arc::new(Samples { k: count(p)?, best_of: true }) as Arc<dyn Arm>)));
+    m.insert("agent".into(), Arc::new(super::agent::agent_arm));
+    m.insert("sc-agent".into(), Arc::new(super::agent::sc_agent_arm));
     Mutex::new(m)
 });
 
@@ -265,8 +348,8 @@ impl Arm for Samples {
         let prompt = ctx.prompt(task);
         let k = ctx.calls_left().map_or(self.k, |left| self.k.min(left));
         let one = |i: u64| ctx.call(i as usize, vec![Message::user(prompt.clone())], i);
-        // A token budget is only enforceable one call at a time.
-        let results = if ctx.limits.tokens.is_some() {
+        // Token and dollar budgets are only enforceable one call at a time.
+        let results = if ctx.limits.tokens.is_some() || ctx.limits.cost_usd.is_some() {
             let mut v = Vec::new();
             for i in 0..k {
                 v.push(one(i).await);

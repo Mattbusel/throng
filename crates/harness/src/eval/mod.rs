@@ -5,11 +5,15 @@
 //! * `checkers` answer extraction and scoring (the only reader of hidden tests)
 //! * `python`   model code in a temp folder, inside a job that kills the tree
 //! * `arms`     the `Arm` trait, the registry and `single`, `sc:k`, `bon:k`
+//! * `agent`    `agent` and `sc-agent:k`: native-harness sessions with Python
+//! * `cluster`  grouping final answers by mathematical equivalence
 //! * `runner`   arm x task x trial, resume, output files and result rows
 //! * `report`   summary.md from results.jsonl
 
+pub mod agent;
 pub mod arms;
 pub mod checkers;
+pub mod cluster;
 pub mod python;
 pub mod report;
 pub mod runner;

@@ -228,6 +228,14 @@ pub struct LlmMetrics {
 
 type Shared = watch::Sender<Option<std::result::Result<ChatResponse, String>>>;
 
+impl Lane {
+    /// Hold one of the lane's slots, for work that reaches the provider
+    /// outside [`LlmScheduler::chat`] (a whole Claude Code session).
+    pub async fn slot(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        self.sem.clone().acquire_owned().await.ok()
+    }
+}
+
 pub struct LlmScheduler {
     lanes: Mutex<HashMap<String, Arc<Lane>>>,
     dedup: Mutex<HashMap<[u8; 32], Shared>>,

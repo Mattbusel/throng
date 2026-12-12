@@ -5,7 +5,7 @@
 use crate::compact;
 use crate::events::{AgentState, CheckBrief, SwarmEvent};
 use crate::llm::sched::{BudgetState, LlmError, LlmScheduler};
-use crate::llm::{ChatRequest, Message, ToolCall};
+use crate::llm::{ChatRequest, Message, ToolCall, ToolSpec};
 use crate::swarm::{changed_between, measurable_gain};
 use crate::tools::{self, Emit, ToolCtx};
 use regex::Regex;
@@ -309,7 +309,7 @@ fn parse_json_lenient(s: &str) -> Option<Value> {
 /// JSON a model broke, most often with an unescaped quote inside a string
 /// (`"new": "format!(\"a {}", x)"`): a value is taken to run up to where the
 /// next known key starts, not up to the first bare quote.
-const ARG_KEYS: &[&str] = &["path", "old", "new", "content", "pattern", "glob", "command", "summary", "text", "to", "profile", "query", "lessons", "start", "end", "limit", "focus", "max_tokens"];
+const ARG_KEYS: &[&str] = &["path", "old", "new", "code", "content", "pattern", "glob", "command", "summary", "text", "to", "profile", "query", "lessons", "start", "end", "limit", "focus", "max_tokens"];
 
 fn salvage_args(s: &str) -> Option<Value> {
     static KEY: OnceLock<Regex> = OnceLock::new();
@@ -581,6 +581,26 @@ pub fn diff_stats(state: &WorkspaceState) -> (usize, usize, usize) {
 }
 
 pub async fn run_agent(spec: AgentSpec, rt: Runtime) -> AgentResult {
+    run_agent_with(spec, rt, None).await
+}
+
+/// A toolset that stands in for the workspace tools.
+#[async_trait::async_trait]
+pub trait CustomTools: Send + Sync {
+    fn specs(&self) -> Vec<ToolSpec>;
+    async fn execute(&self, call: &ToolCall) -> tools::ToolOut;
+}
+
+/// A question to answer with its own opening messages and tools. There is no
+/// `finish` tool: the first reply without a tool call is the answer, returned
+/// whole as the summary.
+pub struct Custom {
+    pub messages: Vec<Message>,
+    pub tools: Arc<dyn CustomTools>,
+}
+
+/// [`run_agent`], optionally with a [`Custom`] prompt and toolset.
+pub async fn run_agent_with(spec: AgentSpec, rt: Runtime, custom: Option<Custom>) -> AgentResult {
     let t0 = Instant::now();
     let emit = rt.emit.clone();
     let id = spec.id.clone();
@@ -601,8 +621,13 @@ pub async fn run_agent(spec: AgentSpec, rt: Runtime) -> AgentResult {
         writable: spec.writable.clone(),
         target: spec.target.clone(),
     };
-    let mut msgs = initial_messages(&spec, &rt);
-    let tools = if rt.native_tools {
+    let mut msgs = match &custom {
+        Some(c) => c.messages.clone(),
+        None => initial_messages(&spec, &rt),
+    };
+    let tools = if let (true, Some(c)) = (rt.native_tools, &custom) {
+        c.tools.specs()
+    } else if rt.native_tools {
         let mut t = tools::specs();
         if rt.vault.is_some() {
             t.extend(tools::vault_specs());
@@ -634,6 +659,9 @@ pub async fn run_agent(spec: AgentSpec, rt: Runtime) -> AgentResult {
         // before their steps run out instead of exploring to the end.
         if steps == spec.max_steps && steps > 1 && matches!(spec.role, Role::Planner | Role::Reflector | Role::Explorer) && !finished {
             msgs.push(Message::user("This is your last step. Stop exploring and call finish now, with summary set to the JSON array you have so far."));
+        }
+        if custom.is_some() && steps == spec.max_steps && steps > 1 {
+            msgs.push(Message::user("This is your last turn. Do not call a tool; reply with your final answer now."));
         }
         // Keep the transcript inside the model's window: past ~80% of the
         // budget, older turns become a model-written digest (see crate::compact).
@@ -688,6 +716,19 @@ pub async fn run_agent(spec: AgentSpec, rt: Runtime) -> AgentResult {
         };
         let mut calls = if resp.tool_calls.is_empty() { parse_text_calls(&resp.text, steps * 10) } else { resp.tool_calls.clone() };
         calls.truncate(4);
+        if let Some(c) = &custom {
+            // Text that only looks like a call to another tool is part of the answer.
+            if resp.tool_calls.is_empty() {
+                let names: Vec<String> = c.tools.specs().into_iter().map(|t| t.name).collect();
+                calls.retain(|x| names.contains(&x.name));
+            }
+            if calls.is_empty() && !resp.text.trim().is_empty() {
+                msgs.push(Message::assistant(resp.text.clone(), vec![], resp.raw.clone()));
+                summary = resp.text.clone();
+                finished = true;
+                break;
+            }
+        }
         msgs.push(Message::assistant(resp.text.clone(), if rt.native_tools { calls.clone() } else { vec![] }, resp.raw.clone()));
         if calls.is_empty() {
             nudges += 1;
@@ -695,7 +736,9 @@ pub async fn run_agent(spec: AgentSpec, rt: Runtime) -> AgentResult {
                 summary = resp.text.chars().take(600).collect();
                 break;
             }
-            let hint = if rt.native_tools { "Use a tool to make progress, or call finish." } else { "Reply with a <tool name=\"...\">{...}</tool> block to use a tool, or call finish." };
+            let hint = if custom.is_some() {
+                "Reply with your final answer."
+            } else if rt.native_tools { "Use a tool to make progress, or call finish." } else { "Reply with a <tool name=\"...\">{...}</tool> block to use a tool, or call finish." };
             msgs.push(Message::user(hint));
             continue;
         }
@@ -723,6 +766,8 @@ pub async fn run_agent(spec: AgentSpec, rt: Runtime) -> AgentResult {
                 ))
             } else if let (true, Some(v)) = (tools::is_vault_tool(&c.name), rt.vault.as_ref()) {
                 tools::vault_tool(v, c)
+            } else if let Some(t) = &custom {
+                t.tools.execute(c).await
             } else {
                 ctx.execute(c).await
             };
