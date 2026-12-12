@@ -1,0 +1,17 @@
+{
+  "alphaevolve_score": 0.15667818611456275,
+  "alphaevolve_reported": null,
+  "reported_where": null,
+  "reproduces": null,
+  "seed_score": 0.08044026949599363,
+  "seed_valid": true,
+  "seed_origin": "notebook initial program",
+  "best_origin": "notebook",
+  "direction": "max",
+  "prior_human_best": null,
+  "n": 0,
+  "modifications": [
+    "seed: internal search time budgets cut to 10 s",
+    "the data cell calls a no-penalty scorer the notebook never defines; the max-min distance is computed here, after scaling roots within 1e-4 of the disk into it"
+  ]
+}

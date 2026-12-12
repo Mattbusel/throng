@@ -1,0 +1,16 @@
+{
+  "alphaevolve_score": 0.5555555555555556,
+  "alphaevolve_reported": "5/9",
+  "reported_where": "notebook cell 4",
+  "reproduces": true,
+  "seed_score": 0.5555551229313049,
+  "seed_valid": true,
+  "seed_origin": "notebook initial program",
+  "best_origin": "reconstructed by throng from the notebook's text (the notebook has no program)",
+  "direction": "max",
+  "prior_human_best": null,
+  "n": 3,
+  "modifications": [
+    "seed: internal search time budgets cut to 10 s"
+  ]
+}

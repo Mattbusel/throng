@@ -1,0 +1,823 @@
+{
+  "source": "https://github.com/google-deepmind/alphaevolve_repository_of_problems",
+  "commit": "8f447457957deac61e28bf1676746f0753b3b2f8",
+  "split_rule": "sha256(name) even = dev, odd = test",
+  "problems": [
+    {
+      "name": "finite_field_kakeya",
+      "pages": [
+        1
+      ],
+      "notebook": "experiments/finite_field_kakeya_problem",
+      "status": "ok",
+      "split": "dev",
+      "direction": "min",
+      "eval_timeout": 720
+    },
+    {
+      "name": "finite_field_nikodym",
+      "pages": [
+        1
+      ],
+      "notebook": "experiments/finite_field_nikodym_problem",
+      "status": "ok",
+      "split": "dev",
+      "direction": "min",
+      "eval_timeout": 720
+    },
+    {
+      "name": "autocorrelation_sidon",
+      "pages": [
+        2
+      ],
+      "notebook": "experiments/autocorrelation_problems",
+      "status": "ok",
+      "split": "test",
+      "direction": "min",
+      "eval_timeout": 660
+    },
+    {
+      "name": "autocorrelation_l2",
+      "pages": [
+        3
+      ],
+      "notebook": "experiments/autocorrelation_problems",
+      "status": "evaluator-mismatch",
+      "split": "dev",
+      "direction": "max",
+      "eval_timeout": 660
+    },
+    {
+      "name": "autocorrelation_difference_bases",
+      "pages": [
+        6
+      ],
+      "notebook": "experiments/autocorrelation_difference_bases",
+      "status": "failed (the notebook has no AlphaEvolve program or construction)",
+      "split": "dev",
+      "direction": "max",
+      "eval_timeout": 1200
+    },
+    {
+      "name": "difference_bases",
+      "pages": [
+        7
+      ],
+      "notebook": "experiments/difference_bases",
+      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "split": "test",
+      "direction": "min",
+      "eval_timeout": 720
+    },
+    {
+      "name": "kakeya_needle_2d",
+      "pages": [
+        9
+      ],
+      "notebook": "experiments/kakeya_needle_2d",
+      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "split": "dev",
+      "direction": "min",
+      "eval_timeout": 630
+    },
+    {
+      "name": "kakeya_needle_3d",
+      "pages": [
+        10
+      ],
+      "notebook": "experiments/kakeya_needle_3d",
+      "status": "needs-dependency (jax)",
+      "split": "dev",
+      "direction": "min",
+      "eval_timeout": 1200
+    },
+    {
+      "name": "uncertainty_principle",
+      "pages": [
+        11
+      ],
+      "notebook": "experiments/sphere_packing_uncertainty_principles",
+      "status": "evaluator-mismatch",
+      "split": "test",
+      "direction": "min",
+      "eval_timeout": 1200
+    },
+    {
+      "name": "sphere_packing_lp_bound",
+      "pages": [
+        12,
+        13
+      ],
+      "notebook": "experiments/sphere_packing_uncertainty_principles",
+      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "split": "test",
+      "direction": "min",
+      "eval_timeout": 1200
+    },
+    {
+      "name": "hausdorff_young",
+      "pages": [
+        14
+      ],
+      "notebook": "experiments/classical_inequalities",
+      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "split": "test",
+      "direction": "max",
+      "eval_timeout": 720
+    },
+    {
+      "name": "gagliardo_nirenberg",
+      "pages": [
+        15,
+        16
+      ],
+      "notebook": "experiments/classical_inequalities",
+      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "split": "dev",
+      "direction": "max",
+      "eval_timeout": 720
+    },
+    {
+      "name": "young_convolution",
+      "pages": [
+        17
+      ],
+      "notebook": "experiments/classical_inequalities",
+      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "split": "dev",
+      "direction": "max",
+      "eval_timeout": 900
+    },
+    {
+      "name": "ovals_problem",
+      "pages": [
+        19
+      ],
+      "notebook": "experiments/ovals_problem",
+      "status": "needs-dependency (jax)",
+      "split": "dev",
+      "direction": "min",
+      "eval_timeout": 720
+    },
+    {
+      "name": "sendov_conjecture",
+      "pages": [
+        20
+      ],
+      "notebook": "experiments/sendov_conjecture",
+      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "split": "test",
+      "direction": "max",
+      "eval_timeout": 630
+    },
+    {
+      "name": "schmeisser_conjecture",
+      "pages": [
+        21
+      ],
+      "notebook": "experiments/schmeisser_conjecture",
+      "status": "failed (the notebook has no AlphaEvolve program or construction)",
+      "split": "test",
+      "direction": "max",
+      "eval_timeout": 630
+    },
+    {
+      "name": "borcea_conjecture",
+      "pages": [
+        22
+      ],
+      "notebook": "experiments/borcea_conjecture",
+      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "split": "test",
+      "direction": "max",
+      "eval_timeout": 720
+    },
+    {
+      "name": "smale_problem",
+      "pages": [
+        23
+      ],
+      "notebook": "experiments/smale_problem",
+      "status": "ok",
+      "split": "test",
+      "direction": "max",
+      "eval_timeout": 720
+    },
+    {
+      "name": "de_bruijn_sharma",
+      "pages": [
+        24
+      ],
+      "notebook": "experiments/de_bruijn_sharma_problem",
+      "status": "failed (the notebook has no AlphaEvolve program or construction)",
+      "split": "dev",
+      "direction": "max",
+      "eval_timeout": 630
+    },
+    {
+      "name": "crouzeix_conjecture",
+      "pages": [
+        25
+      ],
+      "notebook": "experiments/crouzeix_conjecture",
+      "status": "ok",
+      "split": "dev",
+      "direction": "max",
+      "eval_timeout": 780
+    },
+    {
+      "name": "sidorenko_conjecture",
+      "pages": [
+        26
+      ],
+      "notebook": "experiments/sidorenko_conjecture",
+      "status": "failed (the notebook has no AlphaEvolve program or construction)",
+      "split": "dev",
+      "direction": "max",
+      "eval_timeout": 780
+    },
+    {
+      "name": "prime_number_theorem",
+      "pages": [
+        27
+      ],
+      "notebook": "experiments/prime_number_theorem",
+      "status": "needs-dependency (cma)",
+      "split": "dev",
+      "direction": "max",
+      "eval_timeout": 780
+    },
+    {
+      "name": "flat_polynomials_plus",
+      "pages": [
+        28
+      ],
+      "notebook": "experiments/flat_polynomials",
+      "status": "ok",
+      "split": "test",
+      "direction": "min",
+      "eval_timeout": 720
+    },
+    {
+      "name": "flat_polynomials_minus",
+      "pages": [
+        28
+      ],
+      "notebook": "experiments/flat_polynomials",
+      "status": "ok",
+      "split": "test",
+      "direction": "max",
+      "eval_timeout": 720
+    },
+    {
+      "name": "block_stacking",
+      "pages": [
+        29
+      ],
+      "notebook": "experiments/block_stacking_problem",
+      "status": "ok",
+      "split": "test",
+      "direction": "max",
+      "eval_timeout": 630
+    },
+    {
+      "name": "arithmetic_kakeya",
+      "pages": [
+        30
+      ],
+      "notebook": "experiments/arithmetic_kakeya_conjecture",
+      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "split": "dev",
+      "direction": "max",
+      "eval_timeout": 840
+    },
+    {
+      "name": "furstenberg_sarkozy",
+      "pages": [
+        31
+      ],
+      "notebook": "experiments/furstenberg_sarkozy_problem",
+      "status": "failed (the notebook has no AlphaEvolve program or construction)",
+      "split": "dev",
+      "direction": "max",
+      "eval_timeout": 630
+    },
+    {
+      "name": "spherical_t_designs",
+      "pages": [
+        32
+      ],
+      "notebook": "experiments/spherical_t_designs",
+      "status": "ok",
+      "split": "test",
+      "direction": "max",
+      "eval_timeout": 660
+    },
+    {
+      "name": "thomson_problem",
+      "pages": [
+        33
+      ],
+      "notebook": "experiments/thomson_problem",
+      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "split": "test",
+      "direction": "max",
+      "eval_timeout": 630
+    },
+    {
+      "name": "tammes_problem",
+      "pages": [
+        34
+      ],
+      "notebook": "experiments/tammes_problem",
+      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "split": "test",
+      "direction": "max",
+      "eval_timeout": 630
+    },
+    {
+      "name": "packing_unit_cubes",
+      "pages": [
+        35
+      ],
+      "notebook": "experiments/packing_unit_cubes",
+      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "split": "test",
+      "direction": "min",
+      "eval_timeout": 630
+    },
+    {
+      "name": "packing_circles_26",
+      "pages": [
+        36
+      ],
+      "notebook": "experiments/packing_circles_max_sum_of_radii",
+      "status": "ok",
+      "split": "test",
+      "direction": "max",
+      "eval_timeout": 630
+    },
+    {
+      "name": "packing_circles_32",
+      "pages": [
+        36
+      ],
+      "notebook": "experiments/packing_circles_max_sum_of_radii",
+      "status": "evaluator-mismatch",
+      "split": "test",
+      "direction": "max",
+      "eval_timeout": 630
+    },
+    {
+      "name": "packing_circles_rectangle_21",
+      "pages": [
+        36
+      ],
+      "notebook": "experiments/packing_circles_max_sum_of_radii",
+      "status": "ok",
+      "split": "dev",
+      "direction": "max",
+      "eval_timeout": 630
+    },
+    {
+      "name": "turan_tetrahedron",
+      "pages": [
+        37
+      ],
+      "notebook": "experiments/hypergraph_turan_tetrahedron",
+      "status": "ok",
+      "split": "test",
+      "direction": "max",
+      "eval_timeout": 660
+    },
+    {
+      "name": "factoring_n_factorial",
+      "pages": [
+        38
+      ],
+      "notebook": "experiments/factoring_n_factorial",
+      "status": "failed (the notebook has no AlphaEvolve program or construction)",
+      "split": "dev",
+      "direction": "max",
+      "eval_timeout": 720
+    },
+    {
+      "name": "beat_the_average_game",
+      "pages": [
+        39
+      ],
+      "notebook": "experiments/beat_the_average_game",
+      "status": "ok",
+      "split": "dev",
+      "direction": "max",
+      "eval_timeout": 1200
+    },
+    {
+      "name": "erdos_discrepancy",
+      "pages": [
+        40
+      ],
+      "notebook": "experiments/erdos_discrepancy_problem",
+      "status": "failed (the notebook has no AlphaEvolve program or construction)",
+      "split": "test",
+      "direction": "max",
+      "eval_timeout": 660
+    },
+    {
+      "name": "points_on_sphere_max_volume",
+      "pages": [
+        41
+      ],
+      "notebook": "experiments/points_on_sphere_max_volume",
+      "status": "failed (the notebook has no AlphaEvolve program or construction)",
+      "split": "dev",
+      "direction": "max",
+      "eval_timeout": 660
+    },
+    {
+      "name": "sum_difference_1",
+      "pages": [
+        42
+      ],
+      "notebook": "experiments/sums_differences_problems",
+      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "split": "test",
+      "direction": "max",
+      "eval_timeout": 660
+    },
+    {
+      "name": "sum_difference_2",
+      "pages": [
+        43
+      ],
+      "notebook": "experiments/sum_difference_problem_ii",
+      "status": "failed (the notebook has no AlphaEvolve program or construction)",
+      "split": "test",
+      "direction": "max",
+      "eval_timeout": 660
+    },
+    {
+      "name": "sum_difference_3",
+      "pages": [
+        44
+      ],
+      "notebook": "experiments/sums_differences_problems",
+      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "split": "test",
+      "direction": "max",
+      "eval_timeout": 900
+    },
+    {
+      "name": "finite_field_sum_product",
+      "pages": [
+        45
+      ],
+      "notebook": "experiments/finite_field_sum_product_problem",
+      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "split": "test",
+      "direction": "min",
+      "eval_timeout": 900
+    },
+    {
+      "name": "edges_vs_triangles",
+      "pages": [
+        46
+      ],
+      "notebook": "experiments/edges_vs_triangles",
+      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "split": "dev",
+      "direction": "max",
+      "eval_timeout": 660
+    },
+    {
+      "name": "matrix_multiplication_amgm",
+      "pages": [
+        47
+      ],
+      "notebook": "experiments/matrix_multiplication_amgm",
+      "status": "failed (the notebook has no AlphaEvolve program or construction)",
+      "split": "test",
+      "direction": "max",
+      "eval_timeout": 660
+    },
+    {
+      "name": "erdos_gyarfas",
+      "pages": [
+        51
+      ],
+      "notebook": "experiments/erdos_gyarfas_conjecture",
+      "status": "failed (the notebook has no AlphaEvolve program or construction)",
+      "split": "dev",
+      "direction": "max",
+      "eval_timeout": 660
+    },
+    {
+      "name": "erdos_squarefree",
+      "pages": [
+        52
+      ],
+      "notebook": "experiments/erdos_squarefree_problem",
+      "status": "ok",
+      "split": "test",
+      "direction": "max",
+      "eval_timeout": 660
+    },
+    {
+      "name": "equidistant_points",
+      "pages": [
+        53
+      ],
+      "notebook": "experiments/equidistant_points_in_convex_polygons",
+      "status": "evaluator-mismatch",
+      "split": "test",
+      "direction": "max",
+      "eval_timeout": 630
+    },
+    {
+      "name": "kissing_cylinders",
+      "pages": [
+        54
+      ],
+      "notebook": "experiments/kissing_cylinders",
+      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "split": "dev",
+      "direction": "max",
+      "eval_timeout": 720
+    },
+    {
+      "name": "erdos_squares_in_a_square",
+      "pages": [
+        55
+      ],
+      "notebook": "experiments/erdos_squares_in_a_square",
+      "status": "failed (the notebook has no AlphaEvolve program or construction)",
+      "split": "test",
+      "direction": "max",
+      "eval_timeout": 720
+    },
+    {
+      "name": "szemeredi_trotter",
+      "pages": [
+        56
+      ],
+      "notebook": "experiments/szemeredi_trotter_constructions",
+      "status": "failed (the notebook has no AlphaEvolve program or construction)",
+      "split": "test",
+      "direction": "max",
+      "eval_timeout": 660
+    },
+    {
+      "name": "rudin_problem",
+      "pages": [
+        57
+      ],
+      "notebook": "experiments/rudin_problem",
+      "status": "failed (the notebook has no AlphaEvolve program or construction)",
+      "split": "dev",
+      "direction": "min",
+      "eval_timeout": 720
+    },
+    {
+      "name": "erdos_szekeres",
+      "pages": [
+        58
+      ],
+      "notebook": "experiments/erdos_szekeres_happy_ending_problem",
+      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "split": "dev",
+      "direction": "min",
+      "eval_timeout": 720
+    },
+    {
+      "name": "no_isosceles_triangles",
+      "pages": [
+        59
+      ],
+      "notebook": "experiments/subsets_of_the_grid_with_no_isosceles_triangles",
+      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "split": "test",
+      "direction": "max",
+      "eval_timeout": 630
+    },
+    {
+      "name": "no_5_on_a_sphere",
+      "pages": [
+        60
+      ],
+      "notebook": "experiments/no_5_on_a_sphere",
+      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "split": "dev",
+      "direction": "max",
+      "eval_timeout": 1200
+    },
+    {
+      "name": "ring_loading",
+      "pages": [
+        61
+      ],
+      "notebook": "experiments/ring_loading_problem",
+      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "split": "dev",
+      "direction": "max",
+      "eval_timeout": 900
+    },
+    {
+      "name": "moving_sofa_2d",
+      "pages": [
+        62
+      ],
+      "notebook": "experiments/the_2d_moving_sofa",
+      "status": "ok",
+      "split": "dev",
+      "direction": "max",
+      "eval_timeout": 900
+    },
+    {
+      "name": "moving_sofa_ambidextrous",
+      "pages": [
+        63
+      ],
+      "notebook": "experiments/the_2d_moving_sofa",
+      "status": "ok",
+      "split": "test",
+      "direction": "max",
+      "eval_timeout": 900
+    },
+    {
+      "name": "moving_sofa_3d",
+      "pages": [
+        64
+      ],
+      "notebook": "experiments/the_3d_moving_sofa",
+      "status": "needs-dependency (jax)",
+      "split": "dev",
+      "direction": "max",
+      "eval_timeout": 1200
+    },
+    {
+      "name": "imo_2025_p6",
+      "pages": [
+        65
+      ],
+      "notebook": "experiments/imo_2025_p6",
+      "status": "failed (no AlphaEvolve value is stated in the notebook or page, so reproduction cannot be checked; the evaluator accepts the construction)",
+      "split": "dev",
+      "direction": "max",
+      "eval_timeout": 660
+    },
+    {
+      "name": "function_guessing_game",
+      "pages": [
+        66
+      ],
+      "notebook": "experiments/function_guessing_game",
+      "status": "needs-dependency (llm_oracle)",
+      "split": "dev",
+      "direction": "max",
+      "eval_timeout": 630
+    },
+    {
+      "name": "logic_puzzles",
+      "pages": [
+        67
+      ],
+      "notebook": "experiments/logic_puzzles",
+      "status": "needs-dependency (llm_guards)",
+      "split": "test",
+      "direction": "max",
+      "eval_timeout": 630
+    },
+    {
+      "name": "autocorrelation_signed",
+      "pages": [
+        4
+      ],
+      "notebook": null,
+      "status": "no-notebook",
+      "split": "dev",
+      "note": "the page links no notebook"
+    },
+    {
+      "name": "erdos_minimum_overlap",
+      "pages": [
+        5
+      ],
+      "notebook": null,
+      "status": "no-notebook",
+      "split": "test",
+      "note": "the page links the autocorrelation notebook, which has no prompt, code or data for this problem"
+    },
+    {
+      "name": "kissing_numbers",
+      "pages": [
+        8
+      ],
+      "notebook": null,
+      "status": "no-notebook",
+      "split": "test",
+      "note": "the page links no notebook"
+    },
+    {
+      "name": "hardy_littlewood_maximal",
+      "pages": [
+        18
+      ],
+      "notebook": null,
+      "status": "no-notebook",
+      "split": "test",
+      "note": "the page links the classical inequalities notebook, which has nothing for this problem"
+    },
+    {
+      "name": "heilbronn_fixed_box",
+      "pages": [
+        48
+      ],
+      "notebook": null,
+      "status": "no-notebook",
+      "split": "test",
+      "note": "the page links no notebook"
+    },
+    {
+      "name": "heilbronn_convex_box",
+      "pages": [
+        49
+      ],
+      "notebook": null,
+      "status": "no-notebook",
+      "split": "test",
+      "note": "the page links no notebook"
+    },
+    {
+      "name": "max_min_distance_ratio",
+      "pages": [
+        50
+      ],
+      "notebook": null,
+      "status": "no-notebook",
+      "split": "dev",
+      "note": "the page links no notebook"
+    }
+  ],
+  "other_notebooks": [
+    {
+      "notebook": "experiments/arithmetic_kakeya",
+      "same_problem_as": "arithmetic_kakeya"
+    },
+    {
+      "notebook": "experiments/autocorrelation_problems/problem_6.ipynb",
+      "same_problem_as": "autocorrelation_difference_bases"
+    },
+    {
+      "notebook": "experiments/beat_the_average",
+      "same_problem_as": "beat_the_average_game"
+    },
+    {
+      "notebook": "experiments/block_stacking",
+      "same_problem_as": "block_stacking"
+    },
+    {
+      "notebook": "experiments/erdos_discrepancy",
+      "same_problem_as": "erdos_discrepancy"
+    },
+    {
+      "notebook": "experiments/erdos_gyarfas",
+      "same_problem_as": "erdos_gyarfas"
+    },
+    {
+      "notebook": "experiments/erdos_squarefree",
+      "same_problem_as": "erdos_squarefree"
+    },
+    {
+      "notebook": "experiments/factoring_factorials",
+      "same_problem_as": "factoring_n_factorial"
+    },
+    {
+      "notebook": "experiments/fejes_toth",
+      "same_problem_as": "points_on_sphere_max_volume"
+    },
+    {
+      "notebook": "experiments/furstenberg_sarkozy",
+      "same_problem_as": "furstenberg_sarkozy"
+    },
+    {
+      "notebook": "experiments/llm_agents",
+      "same_problem_as": "function_guessing_game"
+    },
+    {
+      "notebook": "experiments/matrix_multiplication_am_gm",
+      "same_problem_as": "matrix_multiplication_amgm"
+    },
+    {
+      "notebook": "experiments/squares_in_square",
+      "same_problem_as": "erdos_squares_in_a_square"
+    },
+    {
+      "notebook": "experiments/szemeredi_trotter",
+      "same_problem_as": "szemeredi_trotter"
+    },
+    {
+      "notebook": "experiments/turan_hypergraph",
+      "same_problem_as": "turan_tetrahedron"
+    }
+  ]
+}

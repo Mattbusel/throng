@@ -1,0 +1,18 @@
+{
+  "alphaevolve_score": 0.32784991969517135,
+  "alphaevolve_reported": "0.321591",
+  "reported_where": "problem page 11 comments table",
+  "reproduces": false,
+  "seed_score": null,
+  "seed_valid": false,
+  "seed_origin": "notebook initial program",
+  "best_origin": "notebook",
+  "direction": "min",
+  "prior_human_best": "$0.353$ Goncalves-Oliveira e Silva-Steinerberger February 2016; $0.32831$ Cohn-Goncalves December 2017",
+  "n": 10,
+  "modifications": [
+    "seed: internal search time budgets cut to 10 s",
+    "score is the square of the notebook's get_score, which returns -sqrt(r / 2 pi)"
+  ],
+  "seed_feedback": "UFuncTypeError: Cannot cast ufunc 'add' output from dtype('float64') to dtype('int64') with casting rule 'same_kind'\ncent call last):\n  File \"C:\\Users\\Matthew\\AppData\\Local\\throng\\runs\\s78878951\\work\\w-0\\bench\\evolve\\alphaevolve\\uncertainty_principle\\evaluator.py\", line 222, in _child\n    result = c"
+}

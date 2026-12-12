@@ -1,0 +1,14 @@
+{
+  "alphaevolve_score": -45.0,
+  "alphaevolve_reported": null,
+  "reported_where": null,
+  "reproduces": null,
+  "seed_score": -1260.0,
+  "seed_valid": true,
+  "seed_origin": "seed written by throng: the notebook has no initial program",
+  "best_origin": "notebook",
+  "direction": "max",
+  "prior_human_best": null,
+  "n": 36,
+  "modifications": []
+}

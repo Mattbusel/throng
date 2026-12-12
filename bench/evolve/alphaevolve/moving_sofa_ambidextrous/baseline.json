@@ -1,0 +1,16 @@
+{
+  "alphaevolve_score": 1.6225574527796687,
+  "alphaevolve_reported": "1.622557452779667",
+  "reported_where": "notebook cell 12 output",
+  "reproduces": true,
+  "seed_score": 0.754972506136655,
+  "seed_valid": true,
+  "seed_origin": "notebook initial program",
+  "best_origin": "notebook",
+  "direction": "max",
+  "prior_human_best": null,
+  "n": 0,
+  "modifications": [
+    "seed: internal search time budgets cut to 10 s"
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "alphaevolve_score": 0.6973944371073398,
+  "alphaevolve_reported": "0.6973944379238484",
+  "reported_where": "notebook cell 4, c_minus_results[15] (stored value)",
+  "reproduces": true,
+  "seed_score": 0.2500000006341231,
+  "seed_valid": true,
+  "seed_origin": "notebook initial program",
+  "best_origin": "notebook",
+  "direction": "max",
+  "prior_human_best": null,
+  "n": 15,
+  "modifications": [
+    "seed: 'get_c_plus_score(' -> 'get_c_minus_score('",
+    "seed: 'curr_score < best_score' -> 'curr_score > best_score'",
+    "seed: internal search time budgets cut to 10 s"
+  ]
+}

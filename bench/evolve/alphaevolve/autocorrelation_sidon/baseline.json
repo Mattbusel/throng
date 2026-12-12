@@ -1,0 +1,16 @@
+{
+  "alphaevolve_score": 1.5031635546815607,
+  "alphaevolve_reported": "1.5032",
+  "reported_where": "problem page 2 comments table; notebook cell 60 title",
+  "reproduces": true,
+  "seed_score": 1.999812758593239,
+  "seed_valid": true,
+  "seed_origin": "notebook initial program",
+  "best_origin": "notebook",
+  "direction": "min",
+  "prior_human_best": "$1.50992$ Matolcsi-Vinuesa 8 Jul 2009",
+  "n": 0,
+  "modifications": [
+    "seed: internal search time budgets cut to 10 s"
+  ]
+}

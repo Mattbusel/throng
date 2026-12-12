@@ -1,0 +1,17 @@
+{
+  "alphaevolve_score": 1.1123630896136938,
+  "alphaevolve_reported": null,
+  "reported_where": null,
+  "reproduces": null,
+  "seed_score": 1.2835994874425145,
+  "seed_valid": true,
+  "seed_origin": "notebook initial program",
+  "best_origin": "notebook",
+  "direction": "max",
+  "prior_human_best": null,
+  "n": 0,
+  "modifications": [
+    "seed: internal search time budgets cut to 30 s",
+    "best: is_positive_definite_2x2, which the notebook uses but never defines, is added"
+  ]
+}

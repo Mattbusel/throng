@@ -1,0 +1,17 @@
+{
+  "alphaevolve_score": 25.936869435095424,
+  "alphaevolve_reported": null,
+  "reported_where": null,
+  "reproduces": null,
+  "seed_score": null,
+  "seed_valid": false,
+  "seed_origin": "notebook initial program",
+  "best_origin": "notebook",
+  "direction": "min",
+  "prior_human_best": null,
+  "n": 6,
+  "modifications": [
+    "seed: internal search time budgets cut to 10 s"
+  ],
+  "seed_feedback": "TypeError: 'float' object is not iterable\nTraceback (most recent call last):\n  File \"C:\\Users\\Matthew\\AppData\\Local\\throng\\runs\\s78878951\\work\\w-0\\bench\\evolve\\alphaevolve\\sphere_packing_lp_bound\\evaluator.py\", line 221, in _child\n    result = call(ns, n)\n             ^^^^^^^^^^^\n  File \"C:\\Users\\Ma"
+}

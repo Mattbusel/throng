@@ -1,0 +1,16 @@
+{
+  "alphaevolve_score": 0.961021077784054,
+  "alphaevolve_reported": "0.8962",
+  "reported_where": "problem page 3 comments table",
+  "reproduces": false,
+  "seed_score": 0.666666666666667,
+  "seed_valid": true,
+  "seed_origin": "seed written by throng: the notebook has no initial program",
+  "best_origin": "notebook",
+  "direction": "max",
+  "prior_human_best": "$0.901564$ Boyer-Li Nov 2024 / 10 Aug 2025",
+  "n": 0,
+  "modifications": [
+    "cell 92's top-level verification statements are wrapped in verify()"
+  ]
+}

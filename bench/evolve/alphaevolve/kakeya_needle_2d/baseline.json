@@ -1,0 +1,14 @@
+{
+  "alphaevolve_score": 0.121735177166418,
+  "alphaevolve_reported": null,
+  "reported_where": null,
+  "reproduces": null,
+  "seed_score": 0.25390625,
+  "seed_valid": true,
+  "seed_origin": "seed written by throng (the notebook gives its initial program only inside the prompt)",
+  "best_origin": "notebook",
+  "direction": "min",
+  "prior_human_best": null,
+  "n": 64,
+  "modifications": []
+}

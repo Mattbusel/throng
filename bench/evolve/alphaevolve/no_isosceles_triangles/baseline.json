@@ -1,0 +1,17 @@
+{
+  "alphaevolve_score": 112.0,
+  "alphaevolve_reported": null,
+  "reported_where": null,
+  "reproduces": null,
+  "seed_score": null,
+  "seed_valid": false,
+  "seed_origin": "notebook initial program",
+  "best_origin": "notebook",
+  "direction": "max",
+  "prior_human_best": null,
+  "n": 64,
+  "modifications": [
+    "the no-isosceles check is re-implemented (the notebook's data cell: no point has two others at equal distance)"
+  ],
+  "seed_feedback": "isosceles triangle with apex (0, 0)"
+}

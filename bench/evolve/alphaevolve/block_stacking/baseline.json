@@ -1,0 +1,15 @@
+{
+  "alphaevolve_score": 86.98013345818762,
+  "alphaevolve_reported": "C(n) = \\frac{1}{2} H_n",
+  "reported_where": "notebook cell 5 (the optimum is half the harmonic number)",
+  "reproduces": true,
+  "seed_score": null,
+  "seed_valid": false,
+  "seed_origin": "notebook initial program",
+  "best_origin": "notebook",
+  "direction": "max",
+  "prior_human_best": null,
+  "n": 0,
+  "modifications": [],
+  "seed_feedback": "unstable or malformed stack for n in [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]"
+}

@@ -1,0 +1,17 @@
+{
+  "alphaevolve_score": 1.9999999999999991,
+  "alphaevolve_reported": "2",
+  "reported_where": "notebook cell 5: did not find examples beyond matching the literature bound of 2",
+  "reproduces": true,
+  "seed_score": 1.2549358892162563,
+  "seed_valid": true,
+  "seed_origin": "notebook initial program",
+  "best_origin": "notebook",
+  "direction": "max",
+  "prior_human_best": null,
+  "n": 0,
+  "modifications": [
+    "best: internal search time budgets cut to 15 s",
+    "seed: internal search time budgets cut to 15 s"
+  ]
+}

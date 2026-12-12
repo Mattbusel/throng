@@ -1,0 +1,20 @@
+{
+  "alphaevolve_score": null,
+  "alphaevolve_reported": null,
+  "reported_where": null,
+  "reproduces": null,
+  "seed_score": null,
+  "seed_valid": false,
+  "seed_origin": "notebook initial program",
+  "best_origin": "notebook",
+  "direction": "min",
+  "prior_human_best": null,
+  "n": 20,
+  "modifications": [
+    "best: internal search time budgets cut to 20 s",
+    "seed: internal search time budgets cut to 20 s",
+    "the initial program is verbatim and has a syntax error in the notebook (a lost '<')"
+  ],
+  "alphaevolve_feedback": "needs dependency: jax",
+  "seed_feedback": "needs dependency: jax"
+}

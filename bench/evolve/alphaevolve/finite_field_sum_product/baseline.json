@@ -1,0 +1,14 @@
+{
+  "alphaevolve_score": 4396705.0,
+  "alphaevolve_reported": null,
+  "reported_where": null,
+  "reproduces": null,
+  "seed_score": 216742518.0,
+  "seed_valid": true,
+  "seed_origin": "notebook initial program",
+  "best_origin": "notebook",
+  "direction": "min",
+  "prior_human_best": null,
+  "n": 1000000009,
+  "modifications": []
+}

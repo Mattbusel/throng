@@ -1,0 +1,17 @@
+{
+  "alphaevolve_score": null,
+  "alphaevolve_reported": null,
+  "reported_where": null,
+  "reproduces": null,
+  "seed_score": null,
+  "seed_valid": false,
+  "seed_origin": "notebook initial program",
+  "best_origin": null,
+  "direction": "max",
+  "prior_human_best": null,
+  "n": 0,
+  "modifications": [
+    "seed: internal search time budgets cut to 10 s"
+  ],
+  "seed_feedback": "needs dependency: llm_oracle"
+}

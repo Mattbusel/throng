@@ -1,0 +1,14 @@
+{
+  "alphaevolve_score": null,
+  "alphaevolve_reported": null,
+  "reported_where": null,
+  "reproduces": null,
+  "seed_score": 0.5,
+  "seed_valid": true,
+  "seed_origin": "seed written by throng (the notebook's initial program needs DeepMind-internal mathopt)",
+  "best_origin": null,
+  "direction": "max",
+  "prior_human_best": null,
+  "n": 0,
+  "modifications": []
+}
