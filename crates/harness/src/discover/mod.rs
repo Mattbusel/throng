@@ -7,7 +7,9 @@
 //! Storage: `<root>/.throng/discover/{spec.toml, records/<id>.json}`.
 
 pub mod plan;
+pub mod policy;
 pub mod seq;
+pub mod sim;
 
 use crate::decide::{self, canonical_json, evidence, round_value, Candidate, Lock};
 use anyhow::{anyhow, bail, Context, Result};
@@ -226,6 +228,9 @@ pub struct Inputs {
     #[serde(default)]
     pub builds: Vec<BuildFact>,
     pub slugs: Vec<SlugInput>,
+    /// The scheduling policy this plan was made with.
+    #[serde(default)]
+    pub policy: Option<policy::Choice>,
     /// Slugs under `.throng/decide` that could not be read, and why.
     pub skipped: Vec<(String, String)>,
 }
@@ -322,7 +327,7 @@ fn read_slugs(root: &Path) -> (Vec<SlugInput>, Vec<(String, String)>) {
     let (mut ok, mut skipped) = (Vec::new(), Vec::new());
     let d = root.join(".throng").join("decide");
     let mut slugs: Vec<String> = match std::fs::read_dir(&d) {
-        Ok(rd) => rd.filter_map(|e| e.ok()).filter(|e| e.path().join("spec.toml").is_file()).filter_map(|e| e.file_name().into_string().ok()).collect(),
+        Ok(rd) => rd.filter_map(|e| e.ok()).filter(|e| e.path().join("spec.toml").is_file() && e.file_name() != policy::SLUG).filter_map(|e| e.file_name().into_string().ok()).collect(),
         Err(_) => Vec::new(),
     };
     slugs.sort();
@@ -368,7 +373,7 @@ fn collect(root: &Path) -> Result<Inputs> {
     let runs = read_runs(&spec, &texts);
     let builds = read_builds(root, &spec, &goals, &runs);
     let (slugs, skipped) = read_slugs(root);
-    Ok(Inputs { spec_blake3: hex(text.as_bytes()), spec: text, goals, runs, builds, slugs, skipped })
+    Ok(Inputs { spec_blake3: hex(text.as_bytes()), spec: text, goals, runs, builds, slugs, policy: Some(policy::current(root)), skipped })
 }
 
 /// The evidence prefix of each slug input, chain verified against the head.
@@ -587,6 +592,14 @@ pub struct Report {
     pub verified_gain: f64,
     pub gain_per_hour: Option<f64>,
     pub gain_per_usd: Option<f64>,
+    /// The scheduling policy `discover next` uses now (docs/discover.md).
+    pub policy: String,
+    /// Mean simulated gain per hour / dollar of that policy over its `discover simulate` seeds.
+    pub simulated_gain_per_hour: Option<f64>,
+    pub simulated_gain_per_usd: Option<f64>,
+    pub simulated_seeds: u64,
+    /// realized / simulated gain per hour: 1 means the simulator was calibrated.
+    pub calibration_per_hour: Option<f64>,
     pub note: &'static str,
 }
 
@@ -624,6 +637,19 @@ pub fn report(root: &Path) -> Result<Report> {
     let hours = out.iter().map(|s| s.hours).sum::<f64>() + bh;
     let usd = out.iter().map(|s| s.usd).sum::<f64>() + bu;
     let gain: f64 = out.iter().filter_map(|s| s.adoption.as_ref().map(|a| a.lift)).sum();
+    let choice = policy::current(root);
+    let (mut sh, mut su, mut sn) = (0.0, 0.0, 0u64);
+    if let Ok(chain) = evidence::read(root, policy::SLUG) {
+        for r in chain.rows.iter().filter(|r| r.kind == evidence::Kind::Measurement && r.arm == choice.name) {
+            if let (Some(h), Some(u)) = (r.metrics.get("verified_gain_per_hour"), r.metrics.get("verified_gain_per_dollar")) {
+                sh += h;
+                su += u;
+                sn += 1;
+            }
+        }
+    }
+    let sim_h = (sn > 0).then(|| decide::round(sh / sn as f64));
+    let realized_h = (hours > 0.0).then(|| decide::round(gain / hours));
     Ok(Report {
         slugs: out,
         build_hours: decide::round(bh),
@@ -633,6 +659,11 @@ pub fn report(root: &Path) -> Result<Report> {
         verified_gain: decide::round(gain),
         gain_per_hour: (hours > 0.0).then(|| decide::round(gain / hours)),
         gain_per_usd: (usd > 0.0).then(|| decide::round(gain / usd)),
+        policy: choice.name,
+        simulated_gain_per_hour: sim_h,
+        simulated_gain_per_usd: (sn > 0).then(|| decide::round(su / sn as f64)),
+        simulated_seeds: sn,
+        calibration_per_hour: realized_h.zip(sim_h).filter(|(_, s)| *s != 0.0).map(|(r, s)| decide::round(r / s)),
         note: "lift is decide's measured gain; a release still needs decide's adopt and a pre-registered fixed-n held-out evaluation (docs/discover.md)",
     })
 }

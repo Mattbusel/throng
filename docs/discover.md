@@ -181,3 +181,43 @@ still needs the held-out evaluation above.
 `min_value` 1e-6, `max_actions` 8, `min_looks` 3, `default_hours` 8,
 `default_budget_usd` 20, `default_latency_s` 60, `default_cost_usd` 0.10,
 `default_build_hours` 1, `default_build_usd` 2, `ranges`.
+
+## Optimizing the optimizer (`discover simulate`)
+
+```
+throng discover simulate --root R --policies <list> [--seeds N] [--hours H] [--out DIR] [--no-import]
+```
+
+Replays every decide slug's logged rows (each row costs its own `latency_s` and
+`cost_usd`) as a simulator. Per policy and seed, the policy picks the next arm
+from the rows the simulated run has drawn so far (the real planner runs on
+those rows only; `Step.rows_visible` records what it saw). The outcome comes
+from the arm's logged rows (seeded shuffle, without replacement), then from the
+posterior (Beta for bernoulli metrics, a resampled logged row for the rest). The
+draws of an arm are the same for every policy of a seed. A slug ends when decide
+(mc capped at 1000 samples) adopts or rejects, or early rejection drops every
+challenger. A run stops when every slug ended or after `--hours` (default: half
+the hours the logged rows cost). Slugs without logged rows for the incumbent and
+a challenger are skipped.
+
+Policies: `fifo` (queue order), `uniform` (fewest trials first), `thompson`
+(decide's top-two allocation), `kg-per-cost[:ps<prior strength>][:b<batch>]`
+(this document's value per hour/dollar; early rejection stays at 0.01), `grid`
+(ps 1,4,16 x batch 5,10,20) and `all`. Only kg-per-cost runs early rejection.
+
+Output: `results.jsonl` in the `throng eval` results format (suite
+`discover-sim`, arm = policy, task = seed; metrics `verified_gain_per_hour`,
+`verified_gain_per_dollar`, `wrong_drops`, `wrong_adopts`, `hours`, `usd`).
+Scoring uses the full-data answer (the feasible arm with the best mean utility,
+the incumbent on ties): gain is the full-data lift of each adopted arm, a wrong
+adopt is an adoption of any other arm, a wrong drop is a drop or rejection of
+the answer arm.
+
+The rows are imported into the decide slug `discover-policy` (utility
+`verified_gain_per_hour`, constraint `wrong_adopts <= 0`, incumbent
+`kg-per-cost`; created on first use, one arm per policy). `discover next` uses
+the policy that slug currently adopts (its latest replaying adoption, unless
+since rejected), kg-per-cost until then, and states it in `inputs.policy`
+(`name`, `source`). `discover report` adds the policy, its mean simulated
+gain per hour and dollar over its seeds, and `calibration_per_hour`: realized
+over simulated gain per hour. The `discover-policy` slug is not itself planned.

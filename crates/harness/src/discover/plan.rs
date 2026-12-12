@@ -1,6 +1,7 @@
 //! The value model: a pure function of the hashed inputs and a seed.
 //! See docs/discover.md for the formulas.
 
+use super::policy::Policy;
 use super::seq;
 use super::{DParams, DSpec, Inputs, RunStat};
 use crate::decide::engine::{self, Arm, Model, Posterior, Rng};
@@ -83,7 +84,7 @@ fn fin(x: f64) -> f64 {
     }
 }
 
-fn seed_for(seed: u64, parts: &[&str]) -> u64 {
+pub(crate) fn seed_for(seed: u64, parts: &[&str]) -> u64 {
     let mut h = blake3::Hasher::new();
     h.update(&seed.to_le_bytes());
     for p in parts {
@@ -340,7 +341,16 @@ fn est(metric: &str, own: &[&Row], slug: &[&Row], root: &BTreeMap<&str, (f64, u6
 }
 
 pub fn plan(spec: &DSpec, inputs: &Inputs, all_rows: &[Vec<Row>], hours: f64, usd: f64) -> Result<Plan> {
-    let dp = &spec.params;
+    let pol = inputs.policy.as_ref().map(|c| Policy::parse(&c.name)).transpose()?.unwrap_or_default();
+    let mut dp_owned = spec.params.clone();
+    if let Some(ps) = pol.prior_strength {
+        dp_owned.prior_strength = ps;
+    }
+    if !pol.is_kg() {
+        dp_owned.size_multiples = vec![1];
+    }
+    let dp = &dp_owned;
+    let mut allocs: Vec<BTreeMap<String, u64>> = Vec::new();
     let mut notes: Vec<SlugNote> = Vec::new();
     let mut skipped: Vec<(String, String)> = inputs.skipped.clone();
 
@@ -454,6 +464,7 @@ pub fn plan(spec: &DSpec, inputs: &Inputs, all_rows: &[Vec<Row>], hours: f64, us
         let sp = c.spec;
         let incumbent = &sp.incumbent;
         let outcome = engine::decide(sp, &c.input.candidates, c.rows)?;
+        allocs.push(outcome.allocations.clone());
         let mut note = String::new();
         let mut skip = false;
         if outcome.action == "adopt" {
@@ -475,7 +486,7 @@ pub fn plan(spec: &DSpec, inputs: &Inputs, all_rows: &[Vec<Row>], hours: f64, us
                 0.0
             }
         };
-        for a in c.arms.iter().filter(|a| a.name != *incumbent && a.n > 0) {
+        for a in c.arms.iter().filter(|a| pol.early_drop() && a.name != *incumbent && a.n > 0) {
             let order: Vec<(bool, f64)> = c.rows.iter().filter(full).filter(|r| r.arm == a.name || r.arm == *incumbent).map(|r| (r.arm == a.name, util(r))).collect();
             let stride = (order.len() / 200).max(1);
             if let Some(d) = seq::first_drop(&order, dp.alpha, dp.min_looks as usize, stride) {
@@ -512,11 +523,22 @@ pub fn plan(spec: &DSpec, inputs: &Inputs, all_rows: &[Vec<Row>], hours: f64, us
             }
             let mut best: Option<Action> = None;
             for m in &dp.size_multiples {
-                let n = sp.params.batch * m;
-                let (kg, reach) = gain(c, ai, n, dp, &inc_draw_cache[ci]);
+                let n = pol.batch.unwrap_or(sp.params.batch) * m;
+                let (kg, reach) = if pol.is_kg() { gain(c, ai, n, dp, &inc_draw_cache[ci]) } else { (0.0, 0.0) };
                 let value = kg * reach;
                 let (h, d, basis) = costs(ai, n);
                 let act = scored(Action { kind: "measure".into(), slug: Some(slug.clone()), arm: Some(a.name.clone()), goal: None, n, value, p_reach: reach, p_build: None, hours: h, usd: d, value_per_hour: 0.0, value_per_usd: 0.0, score: 0.0, cost_basis: basis, prior_basis: c.prior_basis[ai].clone(), tag: Some(format!("measure:{slug}:{}", a.name)), note: format!("knowledge gradient {kg:.6}") }, hours, usd, dp);
+                let mut act = act;
+                if !pol.is_kg() {
+                    // Baseline policies rank by their own rule, not by value.
+                    let pos = c.input.candidates.iter().position(|x| x.arm == a.name).map_or(0, |p| p + 1);
+                    act.score = match pol.kind {
+                        super::policy::Kind::Fifo => -((ci * 100_000 + pos) as f64),
+                        super::policy::Kind::Uniform => -(a.n as f64) - ci as f64 * 1e-6,
+                        _ => allocs[ci].get(&a.name).copied().unwrap_or(0) as f64 - ci as f64 * 1e-6,
+                    };
+                    act.note = format!("policy {}", pol.name());
+                }
                 if best.as_ref().is_none_or(|b| act.score > b.score) {
                     best = Some(act);
                 }
@@ -584,7 +606,7 @@ pub fn plan(spec: &DSpec, inputs: &Inputs, all_rows: &[Vec<Row>], hours: f64, us
         if actions.len() as u64 >= dp.max_actions {
             break;
         }
-        if a.value <= dp.min_value || a.hours > h_left || a.usd > u_left {
+        if (pol.is_kg() && a.value <= dp.min_value) || (!pol.is_kg() && a.kind == "build") || a.hours > h_left || a.usd > u_left {
             continue;
         }
         h_left -= a.hours;
