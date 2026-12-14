@@ -197,6 +197,7 @@ pub async fn run(a: RunArgs, data_dir: Option<PathBuf>) -> anyhow::Result<i32> {
     };
     println!();
     println!("status     {}", r.status);
+    println!("{}", done_line(r.done_claims, r.false_done_caught));
     if let Some(w) = &r.winner {
         println!("winner     {w}");
     }
@@ -574,4 +575,10 @@ pub async fn models(cmd: Option<crate::ModelsCmd>, all: bool, json_out: bool, da
             Ok(0)
         }
     }
+}
+
+/// The "false done" line of every run result: workers that handed in a change
+/// as done, and how many of those throng's check rejected.
+pub fn done_line(claims: usize, caught: usize) -> String {
+    format!("false done {caught} of {claims} done claim(s) caught by the check; none handed back")
 }

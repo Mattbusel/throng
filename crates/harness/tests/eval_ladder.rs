@@ -306,3 +306,29 @@ async fn a_slow_brute_force_keeps_the_cases_it_finished() {
     let n = v["cases"].as_array().unwrap().len();
     assert!(v["valid"] == true && (5..30).contains(&n), "{v}");
 }
+
+#[test]
+fn done_claims_count_workers_that_handed_in_a_checked_change() {
+    use throng_harness::events::AgentState;
+    use throng_harness::swarm::{done_counts, AgentRow};
+    let row = |role: &str, files: usize, check_ok: Option<bool>| AgentRow {
+        id: String::new(),
+        idx: 0,
+        role: role.into(),
+        state: AgentState::Done,
+        task: String::new(),
+        steps: 0,
+        tokens: 0,
+        last_tool: String::new(),
+        detail: String::new(),
+        summary: String::new(),
+        files,
+        added: 0,
+        removed: 0,
+        checks: 0,
+        check_ok,
+        blocked: 0,
+    };
+    let rows = vec![row("worker", 2, Some(true)), row("worker", 1, Some(false)), row("worker", 0, Some(false)), row("worker", 3, None), row("planner", 1, Some(false))];
+    assert_eq!(done_counts(&rows), (2, 1));
+}

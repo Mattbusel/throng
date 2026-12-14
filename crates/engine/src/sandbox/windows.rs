@@ -146,6 +146,34 @@ fn set_label(path: &Path, sddl: &str) -> std::io::Result<()> {
     }
 }
 
+/// Setting a label needs WRITE_OWNER. A folder made outside the user profile
+/// (e.g. a data dir at `C:\\work`) inherits only Modify for Authenticated
+/// Users, so labelling failed and every low-integrity job found no writable
+/// temp dir ("No usable temporary directory found"). The owner may always
+/// change the DACL: grant the current user full control on the folder, then
+/// label it.
+fn grant_owner_then_label(w: &Path, first: std::io::Error) -> std::io::Result<()> {
+    if first.raw_os_error() != Some(5) {
+        return Err(first);
+    }
+    let user = match (std::env::var("USERDOMAIN"), std::env::var("USERNAME")) {
+        (Ok(d), Ok(u)) if !d.is_empty() && !u.is_empty() => format!("{d}\\{u}"),
+        (_, Ok(u)) if !u.is_empty() => u,
+        _ => return Err(first),
+    };
+    let ok = std::process::Command::new("icacls")
+        .arg(w.to_string_lossy().trim_start_matches(r"\\?\"))
+        .args(["/grant", &format!("{user}:(OI)(CI)F"), "/Q"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !ok {
+        return Err(first);
+    }
+    set_label(w, "S:(ML;OICI;NW;;;LW)")
+}
+
 /// Give throng's separate low-integrity job desktop a low label so jobs can
 /// start on it. Never called on the shared desktop of normal jobs.
 pub(crate) fn label_desktop(desk: isize) {
@@ -258,7 +286,7 @@ pub(crate) fn prepare(p: &Policy) {
             let low = current_label(w).is_some_and(|l| l.contains("LW") && l.contains("OICI"));
             if !low {
                 record(p, w);
-                if let Err(e) = set_label(w, "S:(ML;OICI;NW;;;LW)") {
+                if let Err(e) = set_label(w, "S:(ML;OICI;NW;;;LW)").or_else(|e| grant_owner_then_label(w, e)) {
                     warn_once("label-low", || format!("could not let jobs write {}: {e}", w.display()));
                     continue;
                 }

@@ -190,6 +190,30 @@ fn d_kind() -> String {
     "ollama".into()
 }
 
+/// The default verified cost ladder of a provider when no model is pinned:
+/// on LiveCodeBench v6 (docs/benchmarks.md) the ladder with throng's checks
+/// passed 28/30 at $0.011 per pass against 24/30 at $0.040 for Claude Code on
+/// sonnet alone. Empty: no default ladder for this provider.
+pub fn default_ladder(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "claude-code" => &["claude-code/haiku", "claude-code/sonnet"],
+        _ => &[],
+    }
+}
+
+/// The verification gate when neither the run nor the repo config sets one:
+/// test and secrets, plus the mutation check on Rust repositories (the tests
+/// must catch small bugs injected into the changed lines, the repository
+/// counterpart of the eval stress check).
+pub fn default_gate_for(cfg: &throng_harness::session::config::Config, repo: &std::path::Path) -> Vec<String> {
+    let mut g = cfg.gate();
+    let configured = cfg.session.gate.as_ref().or(cfg.gate.as_ref()).is_some_and(|g| !g.is_empty());
+    if !configured && repo.join("Cargo.toml").is_file() && !g.iter().any(|p| p == "mutation") {
+        g.push("mutation".into());
+    }
+    g
+}
+
 pub fn default_model(kind: &str) -> &'static str {
     match kind {
         "anthropic" => throng_harness::llm::anthropic::DEFAULT_MODEL,
@@ -548,7 +572,7 @@ impl Core {
             spec.test_edits = Some(policy.as_str().to_string());
             spec.gate = Some(match a.gate.as_deref().map(throng_engine::gate::parse_list).filter(|g| !g.is_empty()) {
                 Some(g) => g,
-                None => cfg.gate(),
+                None => default_gate_for(&cfg, std::path::Path::new(&a.repo)),
             });
             if let Some(e) = a.escalation.clone().filter(|e| !e.is_empty()).or(cfg.session.escalation.clone()) {
                 spec.escalation = e.parse()?;
@@ -559,6 +583,11 @@ impl Core {
         if spec.worker.is_none() {
             let cfg = throng_harness::session::config::Config::load(&PathBuf::from(&a.repo));
             let mut specs: Vec<throng_harness::session::config::ModelSpec> = a.ladder.iter().filter_map(|m| throng_harness::session::config::ModelSpec::parse(m)).collect();
+            if specs.is_empty() && a.model.as_deref().is_none_or(|m| m.is_empty()) && cfg.models.pool.is_empty() {
+                // The verified cost ladder is the default: cheapest model first,
+                // the next rung only when throng's check rejects its work.
+                specs = default_ladder(&spec.provider.kind).iter().filter_map(|m| throng_harness::session::config::ModelSpec::parse(m)).collect();
+            }
             if specs.is_empty() && throng_harness::session::routing::Router::route_auto(&cfg) {
                 let r = throng_harness::session::routing::Router::new(&cfg, throng_harness::session::config::ModelSpec::new(&spec.provider.kind, &spec.provider.model));
                 if !cfg.models.pool.is_empty() {
@@ -951,5 +980,36 @@ pub fn process_memory() -> Value {
     match throng_engine::cpu::process_memory() {
         Some((resident, private)) => json!({"working_set": resident, "private": private}),
         None => Value::Null,
+    }
+}
+
+#[cfg(test)]
+mod verified_ladder_defaults {
+    use super::*;
+
+    #[test]
+    fn claude_code_defaults_to_the_haiku_then_sonnet_ladder() {
+        assert_eq!(default_ladder("claude-code"), &["claude-code/haiku", "claude-code/sonnet"]);
+        assert!(default_ladder("ollama").is_empty());
+    }
+
+    #[test]
+    fn rust_repos_get_the_mutation_gate_unless_configured() {
+        use throng_harness::session::config::Config;
+        let no_user = std::path::Path::new("Z:/no/such/user/config.toml");
+        let rust = tempfile::tempdir().unwrap();
+        std::fs::write(rust.path().join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
+        assert_eq!(default_gate_for(&Config::load_from(no_user, rust.path()), rust.path()), vec!["test", "secrets", "mutation"]);
+        let node = tempfile::tempdir().unwrap();
+        std::fs::write(node.path().join("package.json"), "{}").unwrap();
+        assert_eq!(default_gate_for(&Config::load_from(no_user, node.path()), node.path()), vec!["test", "secrets"]);
+        std::fs::create_dir_all(rust.path().join(".throng")).unwrap();
+        std::fs::write(rust.path().join(".throng/config.toml"), "[session]\ngate = [\"test\", \"secrets\"]\n").unwrap();
+        assert_eq!(default_gate_for(&Config::load_from(no_user, rust.path()), rust.path()), vec!["test", "secrets"]);
+    }
+
+    #[test]
+    fn every_run_result_prints_its_false_done_count() {
+        assert_eq!(crate::cli::done_line(3, 1), "false done 1 of 3 done claim(s) caught by the check; none handed back");
     }
 }

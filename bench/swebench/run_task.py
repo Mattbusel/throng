@@ -9,6 +9,11 @@ Arms A2 and B2: the same, with the test command in proof mode (devtest.py --proo
        test that fails without the change and passes with it.
 Arm C: throng solve (v0.3.0): `throng run --pattern solve` (2 reproduction agents, then 4 patch
        agents, then a selection matrix run through the engine), same check and Claude Code flags as B.
+Arm AH: arm A on Claude Code haiku (--model haiku).
+Arm L: throng verified cost ladder. `throng run --pattern fanout --agents 2 --escalation adaptive
+       --ladder claude-code/haiku --ladder claude-code/sonnet`, check in proof mode (as B2): wave 1 is one
+       haiku worker; only when the engine rejects its result does wave 2 run one sonnet worker with the
+       failure. Only a verified change is handed back.
 Arm B: throng fan-out. `throng run --provider claude-code --pattern fanout --agents 3 --apply`: three
        `claude -p` workers in private copies, same tools except the shell command is `throng grade`,
        which runs the same swebench-test script through throng's engine (throng.toml check). The first
@@ -185,14 +190,16 @@ def run_b(iid: str, out: Path, a) -> dict:
     arm = a.arm
     work = tdir(iid) / arm.lower()
     copy_base(iid, work)
-    (work / "throng.toml").write_text(throng_toml(iid, proof=arm == "B2"), encoding="utf-8")
+    (work / "throng.toml").write_text(throng_toml(iid, proof=arm in ("B2", "L")), encoding="utf-8")
     prompt = TASK_TEXT.format(ps=task["problem_statement"].strip())
     env = base_env(arm, iid, a.max_turns)
     env["THRONG_HOME"] = str(WORK / "th")
     env["THRONG_TOOLS_HOME"] = str(WORK / "tools")
     env["PATH"] = str(THRONG.parent) + os.pathsep + env["PATH"]
     cmd = [str(THRONG), "run", "--repo", str(work), "--goal", prompt, "--provider", "claude-code", "--model", a.model,
-           *(["--pattern", "solve"] if arm == "C" else ["--pattern", "fanout", "--agents", str(a.agents)]),
+           *(["--pattern", "solve"] if arm == "C" else
+             ["--pattern", "fanout", "--agents", "2", "--escalation", "adaptive", "--ladder", "claude-code/haiku", "--ladder", "claude-code/sonnet"] if arm == "L" else
+             ["--pattern", "fanout", "--agents", str(a.agents)]),
            "--apply", "--minutes", str(a.minutes)]
     t0 = time.time()
     timed_out = False
@@ -252,7 +259,7 @@ def run_b(iid: str, out: Path, a) -> dict:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--arm", required=True, choices=["A", "B", "A2", "B2", "C"])
+    ap.add_argument("--arm", required=True, choices=["A", "AH", "B", "A2", "B2", "C", "L"])
     ap.add_argument("--run", required=True)
     ap.add_argument("--model", default="sonnet")
     ap.add_argument("--max-turns", type=int, default=50)
@@ -270,10 +277,12 @@ def main() -> int:
     wait_for_ram(a.min_ram_gb, log)
     log("start")
     started = time.time()
-    rec = run_a(a.instance, out, a) if a.arm in ("A", "A2") else run_b(a.instance, out, a)
+    if a.arm == "AH":
+        a.model = "haiku"
+    rec = run_a(a.instance, out, a) if a.arm in ("A", "A2", "AH") else run_b(a.instance, out, a)
     rec["started_at"] = started
-    rec.update(settings={"model": a.model, "max_turns": a.max_turns, "minutes": a.minutes, "agents": a.agents if a.arm in ("B", "B2") else (6 if a.arm == "C" else 1),
-                         "proof_gate": a.arm in ("A2", "B2")})
+    rec.update(settings={"model": a.model, "max_turns": a.max_turns, "minutes": a.minutes, "agents": a.agents if a.arm in ("B", "B2") else (6 if a.arm == "C" else 2 if a.arm == "L" else 1),
+                         "proof_gate": a.arm in ("A2", "B2", "L"), "ladder": ["claude-code/haiku", "claude-code/sonnet"] if a.arm == "L" else None})
     (out / "record.json").write_text(json.dumps(rec, indent=1), encoding="utf-8")
     log(f"done in {rec['wall_s']:.0f}s, claimed_done={rec['claimed_done']}, files={len(rec['patch_files'])}, tokens={rec['tokens_total']}, cost_eq=${rec['cost_equiv_usd']}")
     return 0

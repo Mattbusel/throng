@@ -110,3 +110,37 @@ async fn an_npm_test_script_sees_the_installed_node_modules() {
     assert!(r.ok, "{}", dump(&r));
     assert!(r.units[0].output.contains("1 passed"), "{}", dump(&r));
 }
+
+/// A data dir outside the user profile (C:\work, as benchmark and CI setups
+/// use) inherits only Modify, not WRITE_OWNER; jobs there found no writable
+/// temp dir and every Python check failed before its tests ran.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn jobs_can_write_temp_under_a_data_dir_outside_the_profile() {
+    if !have("python", "--version") {
+        return;
+    }
+    let base = std::path::PathBuf::from(format!("C:\\throng-reg-{}", std::process::id()));
+    if std::fs::create_dir_all(&base).is_err() {
+        println!("skipped: cannot create a folder at C:\\");
+        return;
+    }
+    let repo = base.join("repo");
+    write(&repo, "pyproject.toml", "[tool.pytest.ini_options]\n");
+    write(&repo, "tests/test_tmp.py", "import tempfile\n\ndef test_tmp():\n    with tempfile.NamedTemporaryFile() as f:\n        f.write(b'x')\n");
+    let mut cfg = EngineConfig::default_in(base.join("data"));
+    cfg.sandbox = Some(throng_engine::sandbox::Level::Standard);
+    let engine = Engine::new(cfg);
+    let project = engine.open_project(&repo, "reg").unwrap();
+    let state = WorkspaceState::new(BaseTree::index(&repo, &HashMemo::default()).unwrap());
+    let r = engine.check(&project, &state, "test", "gate", Priority::Blocking, false).await.unwrap();
+    let ok = r.ok;
+    let text = dump(&r);
+    drop(engine);
+    let _ = std::process::Command::new("cmd").args(["/C", "rmdir", "/S", "/Q"]).arg(&base).status();
+    if text.contains("No module named pytest") {
+        println!("skipped: pytest is not installed");
+        return;
+    }
+    assert!(ok, "{text}");
+}

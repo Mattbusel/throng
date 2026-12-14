@@ -764,6 +764,10 @@ impl Git {
     }
 }
 
+/// The last line of every receipt: where the change was verified.
+pub const BADGE_LINE: &str =
+    "Verified by [throng](https://github.com/Mattbusel/throng): parallel coding agents that hand back a change only after your build and tests pass. Put the badge in your README with `throng badge`.";
+
 /// What a swarm handed back, as `throng ci` needs it.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Outcome {
@@ -780,6 +784,19 @@ pub struct Outcome {
     pub cost_usd: f64,
     pub wall_ms: u64,
     pub summary: String,
+    /// Tests the final check ran: passed and failed, summed over its units.
+    pub tests_passed: u64,
+    pub tests_failed: u64,
+    /// Units the final check ran (or found cached).
+    pub units: usize,
+    /// Each gate profile with its result, e.g. "secrets ok".
+    pub gates: Vec<String>,
+    /// Workers that handed in a change as done, and how many of those the
+    /// check rejected (false "done"s caught).
+    pub done_claims: usize,
+    pub false_done_caught: usize,
+    /// The worker models, cheapest first, when a cost ladder ran.
+    pub ladder: Vec<String>,
 }
 
 impl Outcome {
@@ -797,14 +814,52 @@ impl Outcome {
             cost_usd: r.cost_usd,
             wall_ms: r.wall_ms,
             summary: r.summary.clone(),
+            tests_passed: r.verified.as_ref().map_or(0, |v| v.units.iter().map(|u| u.passed as u64).sum()),
+            tests_failed: r.verified.as_ref().map_or(0, |v| v.units.iter().map(|u| u.failed as u64).sum()),
+            units: r.verified.as_ref().map_or(0, |v| v.units.len()),
+            gates: r.verified.as_ref().map_or(vec![], |v| v.gates.iter().map(|g| g.line()).collect()),
+            done_claims: r.done_claims,
+            false_done_caught: r.false_done_caught,
+            ladder: vec![],
         }
+    }
+
+    /// The verification receipt every pull request throng opens carries.
+    pub fn receipt(&self, p: &ProviderPick, run_url: Option<&str>) -> String {
+        let models = if self.ladder.is_empty() {
+            format!("{} {}", p.kind, p.model)
+        } else {
+            format!("{} (cheapest first; the next model runs only when the check rejects a change)", self.ladder.join(", then "))
+        };
+        let tests = if self.tests_passed + self.tests_failed > 0 {
+            format!("{} of {} passed, {} unit(s)", self.tests_passed, self.tests_passed + self.tests_failed, self.units)
+        } else {
+            format!("{} unit(s) passed", self.units)
+        };
+        let gates = if self.gates.is_empty() { "test".to_string() } else { format!("test, {}", self.gates.join(", ")) };
+        let run = run_url.map(|u| format!("\n| Run log | {u} |")).unwrap_or_default();
+        let (msg, color) = crate::badge::message(self.verified, self.tests_passed, self.tests_failed, self.units);
+        format!(
+            "### Verification receipt\n\n{}\n\n| | |\n|---|---|\n| Tests | {tests} |\n| Gate | {gates} |\n| Workers | {} started, {} verified; false \"done\" caught: {} of {} |\n| Models | {models} |\n| Cost | ${:.2}, {} tokens, {} |{run}\n\n{}",
+            crate::badge::static_markdown(&msg, color),
+            self.agents,
+            self.verified_agents,
+            self.false_done_caught,
+            self.done_claims,
+            self.cost_usd,
+            thousands(self.tokens),
+            duration(self.wall_ms),
+            BADGE_LINE
+        )
     }
 
     fn stats(&self, p: &ProviderPick) -> String {
         format!(
-            "Agents: {} ({} verified). Tokens: {}. Cost: ${:.2} ({} {}). Time: {}.",
+            "Agents: {} ({} verified; false \"done\" caught: {} of {}). Tokens: {}. Cost: ${:.2} ({} {}). Time: {}.",
             self.agents,
             self.verified_agents,
+            self.false_done_caught,
+            self.done_claims,
             thousands(self.tokens),
             self.cost_usd,
             p.kind,
@@ -868,11 +923,7 @@ pub async fn publish(gh: &Gh, git: &Git, task: &Task, out: &Outcome, base: &str,
                     (Some(n), true) => format!("Change for #{n}.\n\n"),
                     _ => String::new(),
                 };
-                let body = format!(
-                    "{closes}{}\n\nVerified: {}\n\n{stats}{run_line}\n\nOpened by [throng](https://throng.tensorust.com): parallel agents, and only changes that pass your build and tests.",
-                    quote(&clip(&task.goal, 1500)),
-                    out.check
-                );
+                let body = format!("{closes}{}\n\nVerified: {}\n\n{}", quote(&clip(&task.goal, 1500)), out.check, out.receipt(prov, run_url));
                 let title = format!("throng: {}", clip(if task.title.is_empty() { &task.goal } else { &task.title }, 90).lines().next().unwrap_or(""));
                 let (pr, created) = match gh.open_or_update_pr(branch, base, &title, &body).await {
                     Ok(x) => x,
@@ -955,6 +1006,11 @@ pub fn run_record(ctx: &Ctx, task: &Task, prov: &ProviderPick, out: &Outcome, p:
         "check": out.check,
         "agents": out.agents,
         "verified_agents": out.verified_agents,
+        "done_claims": out.done_claims,
+        "false_done_caught": out.false_done_caught,
+        "tests_passed": out.tests_passed,
+        "tests_failed": out.tests_failed,
+        "ladder": out.ladder,
         "tokens": out.tokens,
         "cost_usd": out.cost_usd,
         "wall_ms": out.wall_ms,
@@ -1189,6 +1245,10 @@ async fn execute(ctx: &Ctx, gh: &Gh, mut task: Task, branch: &str, data_dir: Opt
         "review_url": published.review_url,
         "agents": out.agents,
         "verified_agents": out.verified_agents,
+        "done_claims": out.done_claims,
+        "false_done_caught": out.false_done_caught,
+        "tests_passed": out.tests_passed,
+        "tests_failed": out.tests_failed,
         "tokens": out.tokens,
         "cost_usd": out.cost_usd,
         "wall_ms": out.wall_ms,
@@ -1206,8 +1266,12 @@ async fn run_swarm(ws: &Path, task: &Task, cfg: &CiConfig, prov: &ProviderPick, 
     let core: Arc<Core> = Core::new(data_dir);
     let t0 = Instant::now();
     let ws = std::fs::canonicalize(ws).unwrap_or_else(|_| ws.to_path_buf());
+    // The verified cost ladder unless the config pins a model.
+    let ladder: Vec<String> = if cfg.model.is_none() { crate::core::default_ladder(&prov.kind).iter().map(|m| m.to_string()).collect() } else { vec![] };
+    let agents = if ladder.is_empty() { cfg.agents } else { cfg.agents.max(2) };
     let args = json!({
-        "repo": ws, "goal": task.goal, "agents": cfg.agents, "provider": prov.kind, "model": prov.model,
+        "ladder": ladder, "escalation": if ladder.is_empty() { Value::Null } else { json!("adaptive") },
+        "repo": ws, "goal": task.goal, "agents": agents, "provider": prov.kind, "model": prov.model,
         "pattern": cfg.pattern, "max_steps": cfg.max_steps, "budget_usd": cfg.budget_usd, "minutes": cfg.minutes,
         "writable": cfg.writable, "test_edits": cfg.test_edits, "gate": cfg.gate.as_ref().map(|g| g.join(",")), "apply": false,
     });
@@ -1242,7 +1306,9 @@ async fn run_swarm(ws: &Path, task: &Task, cfg: &CiConfig, prov: &ProviderPick, 
     }
     for _ in 0..200 {
         if let Some(r) = core.result(&id) {
-            return Ok(Outcome::from_result(&r));
+            let mut o = Outcome::from_result(&r);
+            o.ladder = ladder;
+            return Ok(o);
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -1567,6 +1633,13 @@ mod tests {
             cost_usd: 0.8421,
             wall_ms: 372_000,
             summary: "done".into(),
+            tests_passed: 41,
+            tests_failed: 0,
+            units: 2,
+            gates: vec!["secrets ok".into()],
+            done_claims: 3,
+            false_done_caught: 1,
+            ladder: vec!["claude-code/haiku".into(), "claude-code/sonnet".into()],
         }
     }
 
@@ -1601,7 +1674,16 @@ mod tests {
         let body = prs[0]["body"].as_str().unwrap();
         assert!(body.starts_with("Closes #7."), "{body}");
         assert!(body.contains("Verified: 2 units ok, 41 tests passed"));
-        assert!(body.contains("Tokens: 123,456. Cost: $0.84 (claude-code sonnet). Time: 6m 12s."));
+        // The verification receipt: tests, gate, false "done"s caught, models, cost, link.
+        assert!(body.contains("### Verification receipt"), "{body}");
+        assert!(body.contains("| Tests | 41 of 41 passed, 2 unit(s) |"), "{body}");
+        assert!(body.contains("| Gate | test, secrets ok |"), "{body}");
+        assert!(body.contains("| Workers | 3 started, 2 verified; false \"done\" caught: 1 of 3 |"), "{body}");
+        assert!(body.contains("claude-code/haiku, then claude-code/sonnet"), "{body}");
+        assert!(body.contains("| Cost | $0.84, 123,456 tokens, 6m 12s |"), "{body}");
+        assert!(body.contains("| Run log | https://github.com/o/r/actions/runs/1 |"), "{body}");
+        assert!(body.contains("Verified by [throng](https://github.com/Mattbusel/throng)"), "{body}");
+        assert!(body.contains("[![verified by throng: 41/41 tests](https://img.shields.io/badge/verified%20by%20throng-41%2F41%20tests-2ea44f)](https://github.com/Mattbusel/throng)"), "{body}");
         let comments = m.find("POST", "/repos/o/r/issues/7/comments");
         assert_eq!(comments.len(), 1);
         assert!(comments[0]["body"].as_str().unwrap().starts_with("Opened #8 with a verified change."));

@@ -24,7 +24,8 @@ from common import DATASET, RESULTS, WORK, _git, load_index, make_patch, task_id
 
 MODEL = {"A": "claude-code-alone", "B": "throng-fanout", "gold": "gold", "B-unverified": "throng-unverified",
          "A2": "claude-code-alone-proof", "B2": "throng-fanout-proof", "B2-unverified": "throng-proof-unverified",
-         "C": "throng-solve", "C-unverified": "throng-solve-unverified"}
+         "C": "throng-solve", "C-unverified": "throng-solve-unverified",
+         "AH": "claude-code-alone-haiku", "L": "throng-ladder-proof", "L-unverified": "throng-ladder-unverified"}
 
 
 def throng_patch_to_git(iid: str, text: str) -> str:

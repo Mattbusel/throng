@@ -142,7 +142,7 @@ def main() -> int:
             g = json.loads(gold.read_text(encoding="utf-8")).get(iid, {})
             log(f"{iid}: gold resolved={g.get('resolved')}")
         for arm in a.arms:
-            throng_arm = arm in ("B", "B2", "C")
+            throng_arm = arm in ("B", "B2", "C", "L")
             for attempt in range(3):
                 if throng_arm and not (RESULTS / a.run / arm / iid / "record.json").exists() and not engine_ok(max_wait_s=0):
                     log(f"HELD: {arm} {iid} (throng --selftest fails); run the pipeline again later")
@@ -157,7 +157,7 @@ def main() -> int:
                     shutil.rmtree(RESULTS / a.run / arm / iid, ignore_errors=True)
                     continue
                 break
-        for arm in a.arms + [f"{b}-unverified" for b in ("B", "B2", "C") if b in a.arms]:
+        for arm in a.arms + [f"{b}-unverified" for b in ("B", "B2", "C", "L") if b in a.arms]:
             r = subprocess.run([PY, str(HERE / "grade.py"), "--run", a.run, "--arm", arm, iid], capture_output=True, text=True, encoding="utf-8", errors="replace")
             line = [l for l in r.stdout.splitlines() if l.startswith(f"{arm} {iid}:")]
             log(line[0] if line else f"{arm} {iid}: (not graded) {r.stdout[-300:]} {r.stderr[-300:]}")

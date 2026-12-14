@@ -24,6 +24,7 @@
 #[cfg(feature = "arena")]
 mod arena_cli;
 mod arena_view;
+mod badge;
 mod bench;
 mod bridge;
 mod cache_serve;
@@ -176,6 +177,21 @@ enum Cmd {
     /// Inside GitHub Actions: turn the event into a goal, run a swarm and open
     /// a pull request with the verified change. Exit 0 verified, 3 not, 1 error.
     Ci(ci::CiArgs),
+    /// Check a repo through the engine and write a README badge,
+    /// "verified by throng: N/N tests" (SVG, or shields.io endpoint JSON).
+    /// Exit 0 when the check passed, 2 when not.
+    Badge {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// Output file (default .github/throng-badge.svg, or .json for shields).
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// svg | shields
+        #[arg(long, default_value = "svg")]
+        format: String,
+        #[arg(long)]
+        profile: Option<String>,
+    },
     /// Run a verified check of a repo through the engine (cached by content).
     Check {
         #[arg(long, default_value = ".")]
@@ -469,6 +485,7 @@ fn main() {
                     Cmd::Run(a) => cli::run(a, cli.data_dir.clone()).await,
                     Cmd::Ci(a) => ci::run(a, cli.data_dir.clone()).await,
                     Cmd::Check { repo, profile } => cli::check(repo, profile, cli.data_dir.clone()).await,
+                    Cmd::Badge { repo, out, format, profile } => badge::run(repo, out, format, profile, cli.data_dir.clone()).await,
                     Cmd::Grade { repo, baseline, save, groups, json, agent } => cli::grade(repo, baseline, save, groups, json, agent, cli.data_dir.clone()).await,
                     Cmd::Evolve(a) => evolve_cli::run(a, cli.data_dir.clone()).await,
                     Cmd::Eval { cmd } => eval_cli::run(cmd).await,

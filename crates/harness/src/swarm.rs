@@ -415,6 +415,21 @@ pub struct SwarmResult {
     /// Solve: waves used, agents started, cost per phase, wave-1 proof.
     #[serde(default)]
     pub solve: Option<SolveReport>,
+    /// Workers that finished with a change that throng then checked: each one
+    /// handed in its work as done.
+    #[serde(default)]
+    pub done_claims: usize,
+    /// Of `done_claims`, the ones throng's check rejected: false "done"s that
+    /// a single agent would have handed you.
+    #[serde(default)]
+    pub false_done_caught: usize,
+}
+
+/// (done claims, false "done"s caught) over the workers of a run: a worker
+/// claims done when it finished with changed files and its final check ran.
+pub fn done_counts(rows: &[AgentRow]) -> (usize, usize) {
+    let claims: Vec<&AgentRow> = rows.iter().filter(|r| r.role == "worker" && r.files > 0 && r.check_ok.is_some()).collect();
+    (claims.len(), claims.iter().filter(|r| r.check_ok == Some(false)).count())
 }
 
 pub struct Swarm {
@@ -846,6 +861,8 @@ impl Swarm {
                 explorer_cost_usd: explorer.1,
                 brief_cached: explorer.2,
                 solve: self.solve_report.lock().clone(),
+                done_claims: done_counts(&self.snapshot.lock().agents).0,
+                false_done_caught: done_counts(&self.snapshot.lock().agents).1,
             },
         };
         self.emit(SwarmEvent::Metrics {
@@ -1068,6 +1085,7 @@ impl Swarm {
         };
         self.vault_write_helpful();
         let explorer = *self.explorer_usage.lock();
+        let (done_claims, false_done_caught) = done_counts(&self.snapshot.lock().agents);
         Ok(SwarmResult {
             id: self.id.clone(),
             status,
@@ -1091,6 +1109,8 @@ impl Swarm {
             explorer_cost_usd: explorer.1,
             brief_cached: explorer.2,
             solve: self.solve_report.lock().clone(),
+            done_claims,
+            false_done_caught,
         })
     }
 

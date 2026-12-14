@@ -4,6 +4,16 @@ Release notes come from this file: the release job publishes the section whose h
 
 ## Unreleased
 
+- The verified cost ladder is the default. When you don't pin a model, Claude plan runs start each task on haiku and move to sonnet only when throng's check rejects haiku's change. In `throng eval` on LiveCodeBench v6 (30 AtCoder medium and hard problems), the ladder passed 28/30 at $0.011 per pass; Claude Code on sonnet alone passed 24/30 at $0.040 (docs/benchmarks.md). Pin `--model` (or `model` in `.github/throng.toml`) to turn it off.
+- Every run result shows its false "done" count: how many workers handed in a change as done that throng's check then rejected. It appears in `throng run` output, the Action's outputs and every pull request.
+- Rust repositories get the mutation gate by default: a change is verified only if its tests catch small bugs injected into the changed lines. A gate set in `.throng/config.toml` replaces this default.
+- Every pull request the throng Action opens carries a verification receipt (tests passed, gate, workers, false "done"s caught, models, cost, run log) and a "verified by throng" badge.
+- `throng badge` checks a repository and writes a README badge, "verified by throng: N/N tests" (SVG, or shields.io endpoint JSON with `--format shields`), and prints the markdown to embed it.
+- `throng eval`: `ladder` and `ladder-stress` arms, `answered` and false "done" columns, and `throng eval compare` for head-to-head tables across runs.
+- Fix: `throng check` on a binary-only crate with a path-dependency library no longer fails on a doc step. Node projects get their `node_modules` in the check. vitest's colored summary is now counted. Bare `tests/test_*.py` projects are detected.
+- Fix: Windows jobs under a data dir outside the user profile (e.g. `C:\work`) can now write their temp dir. Before, every Python check there failed before its tests ran.
+- Fix: `throng run` workers on Rust repositories no longer hit the 8 GB job memory cap while building.
+
 ## 0.5.0 (2026-12-14)
 
 - Start with no setup. A bare `throng` finds a model by itself: an API key, then your Claude plan through a signed-in Claude Code, then a running Ollama. No `--model` flag and no API key needed.
