@@ -81,7 +81,8 @@ models in a container or VM. `THRONG_PYTHON` picks the interpreter.
   is asked once for a stress kit: `gen(rng)` (one small random input) and
   `brute(inp)` (an obviously correct, slow reference). The kit is trusted only
   if `brute` reproduces every public test; then the answer must also match
-  `brute` on 30 generated inputs, or the check fails with the counterexample
+  `brute` on up to 30 generated inputs (a slow brute force keeps the cases it
+  finished in 40 s, at least 5), or the check fails with the counterexample
   and the ladder moves on. An untrusted or broken kit is skipped and named in
   the transcript. Output with several valid answers ("print any") can make the
   stress check reject a right answer.

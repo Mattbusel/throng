@@ -32,7 +32,12 @@ use std::time::Duration;
 /// Random inputs per stress check.
 pub const STRESS_CASES: u64 = 30;
 /// Wall-clock cap of building the stress cases (generator and brute force).
-const STRESS_BUILD_TIMEOUT: Duration = Duration::from_secs(60);
+const STRESS_BUILD_TIMEOUT: Duration = Duration::from_secs(90);
+/// After this many seconds of case building, stop at the cases made so far
+/// (when there are at least [`STRESS_MIN_CASES`]) instead of running out the
+/// cap and losing the kit: a slow brute force still yields a check.
+pub const STRESS_CASE_BUDGET_S: u64 = 40;
+pub const STRESS_MIN_CASES: u64 = 5;
 
 pub struct Ladder {
     pub max_turns: u32,
@@ -58,6 +63,11 @@ Do not solve the task efficiently; correctness of brute is all that matters. Rep
 /// Runs `kit` (from [`STRESS_PROMPT`]) on the public tests and `n` seeds.
 /// Prints `@@STRESS@@ {"valid": bool, "why": .., "cases": [{stdin, stdout}]}`.
 pub fn stress_harness(kit: &str, public: &Value, n: u64) -> String {
+    stress_harness_with(kit, public, n, STRESS_CASE_BUDGET_S, STRESS_MIN_CASES)
+}
+
+/// [`stress_harness`] with the case-building budget and minimum spelled out.
+pub fn stress_harness_with(kit: &str, public: &Value, n: u64, budget_s: u64, min_cases: u64) -> String {
     format!(
         r#"import contextlib, io, json, random, sys
 {kit}
@@ -82,8 +92,13 @@ for _t in _public:
         _res["valid"] = False
         _res["why"] = "the brute force does not reproduce a public test (got %r, expected %r)" % (str(_got)[:200], _o[:200])
         break
+import time as _time
+_t0 = _time.monotonic()
 if _res["valid"]:
     for _s in range({n}):
+        # A slow brute force keeps the cases it finished in time.
+        if _time.monotonic() - _t0 > {budget} and len(_res["cases"]) >= {min_cases}:
+            break
         try:
             _i = str(_quiet(gen, random.Random(_s)))
             if not _i.endswith("\n"):
@@ -95,6 +110,8 @@ if _res["valid"]:
             break
 sys.stdout.write("@@STRESS@@ " + json.dumps(_res) + "\n")
 "#,
+        budget = budget_s,
+        min_cases = min_cases,
         // A JSON string literal is also a valid Python string literal.
         public = serde_json::to_string(&public.to_string()).unwrap_or_else(|_| "\"[]\"".into())
     )

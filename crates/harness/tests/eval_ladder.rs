@@ -291,3 +291,18 @@ async fn a_right_answer_passes_the_stress_check() {
     assert_eq!((rows[0].metrics.pass, rows[0].metrics.answered, rows[0].metrics.calls), (1, 1, 2));
     assert_eq!(eval::arm("ladder-stress:30").unwrap().name(), "ladder-stress:30");
 }
+
+#[tokio::test]
+async fn a_slow_brute_force_keeps_the_cases_it_finished() {
+    if !have_python() {
+        return;
+    }
+    let kit = "import time\ndef gen(rng):\n    return f\"{rng.randint(0, 9)} {rng.randint(0, 9)}\"\n\ndef brute(inp):\n    time.sleep(0.2)\n    a, b = map(int, inp.split())\n    return str(a + b)\n";
+    let public = serde_json::json!([{"stdin": "2 3", "stdout": "5"}]);
+    let code = throng_harness::eval::ladder::stress_harness_with(kit, &public, 30, 1, 5);
+    let r = eval::python::run(&code, "", None, std::time::Duration::from_secs(60)).await.unwrap();
+    let line = r.stdout.lines().find_map(|l| l.strip_prefix("@@STRESS@@ ")).unwrap_or_else(|| panic!("{}", r.stdout));
+    let v: Value = serde_json::from_str(line).unwrap();
+    let n = v["cases"].as_array().unwrap().len();
+    assert!(v["valid"] == true && (5..30).contains(&n), "{v}");
+}
