@@ -1,0 +1,52 @@
+{
+ "arm": "AH",
+ "instance_id": "matplotlib__matplotlib-26208",
+ "wall_s": 131.9,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "lib/matplotlib/axes/_base.py",
+  "lib/matplotlib/tests/test_axes.py"
+ ],
+ "patch_bytes": 2989,
+ "turns": 16,
+ "tool_calls": 15,
+ "tokens": {
+  "input_tokens": 24,
+  "output_tokens": 9734,
+  "cache_read_input_tokens": 242695,
+  "cache_creation_input_tokens": 22963,
+  "cache_write_5m": 0,
+  "cache_write_1h": 22963
+ },
+ "tokens_total": 275416,
+ "cost_equiv_usd": 0.0119,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.011888949999999999,
+ "model": "claude-haiku-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 5,
+  "Read": 7,
+  "Edit": 2,
+  "Bash": 1
+ },
+ "test_runs": {
+  "count": 1,
+  "seconds": 80.7
+ },
+ "final_text": "`ax1.dataLim` no longer turns into `inf` after `ax2.plot` on a twinx of a stackplot. The fix is in `lib/matplotlib/axes/_base.py`, and the project's test run passed (814 passed, 66 skipped, RESULT: PASS).\n\n**Cause:** `stackplot` builds its areas with `fill_between`, which adds a `PolyCollection` with `autolim=False` and updates `dataLim` by hand. Plotting on the twin axes with categorical x-values triggers a unit change on the shared x-axis, which calls `relim()` on `ax1`. `relim()` reset `dataLim` and skipped collections, so `ax1` ended up with a null box, which prints as `inf`/`-inf`.\n\n**Changes:**\n- `lib/matplotlib/axes/_base.py`: `relim()` now includes `Collection` children through a new helper, `_update_collection_limits`. It uses the same logic as `add_collection(autolim=True)`. I also removed the old comment saying collections were deliberately unsupported.\n- `lib/matplotlib/tests/test_axes.py`: added `test_twinx_stackplot_keeps_datalim`, which reproduces the issue's steps and checks that `ax1.dataLim` stays finite and unchanged.\n\n**Behavior change to be aware of:** `relim()` now also counts collections that were added with autolim (for example scatter), which previously got dropped on relim. This makes `relim()` consistent with what `add_collection` already does, but it is a visible change, so it is worth a look in review.\n\nI could not run the issue's script directly, because `swebench-test` was the only shell command I was allowed. The new test covers the same steps.\n\nDONE",
+ "started_at": 1797256639.7012944,
+ "settings": {
+  "model": "haiku",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": false,
+  "ladder": null
+ }
+}

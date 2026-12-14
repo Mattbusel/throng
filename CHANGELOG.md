@@ -4,6 +4,7 @@ Release notes come from this file: the release job publishes the section whose h
 
 ## Unreleased
 
+- `--verifier <provider/model>` (fan-out, off by default): an independent verifier. A second model writes acceptance tests from the goal alone, alongside wave 1 and blind to every fix. The tests are kept only if they fail on the untouched code. A worker change that passes its own check must also pass them, or it is rejected and the failures go to the next ladder rung. The tests are saved under the run's `acceptance/` folder. On a partial SWE-bench Verified run (6 tasks x 2 trials) it showed no gain over the ladder alone, so it stays off by default (docs/benchmarks.md).
 - The verified cost ladder is the default. When you don't pin a model, Claude plan runs start each task on haiku and move to sonnet only when throng's check rejects haiku's change. In `throng eval` on LiveCodeBench v6 (30 AtCoder medium and hard problems), the ladder passed 28/30 at $0.011 per pass; Claude Code on sonnet alone passed 24/30 at $0.040 (docs/benchmarks.md). Pin `--model` (or `model` in `.github/throng.toml`) to turn it off.
 - Every run result shows its false "done" count: how many workers handed in a change as done that throng's check then rejected. It appears in `throng run` output, the Action's outputs and every pull request.
 - Rust repositories get the mutation gate by default: a change is verified only if its tests catch small bugs injected into the changed lines. A gate set in `.throng/config.toml` replaces this default.

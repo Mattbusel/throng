@@ -1,0 +1,51 @@
+{
+ "arm": "A",
+ "instance_id": "scikit-learn__scikit-learn-10908",
+ "wall_s": 12.9,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "sklearn/feature_extraction/text.py"
+ ],
+ "patch_bytes": 553,
+ "turns": 4,
+ "tool_calls": 3,
+ "tokens": {
+  "input_tokens": 6,
+  "output_tokens": 808,
+  "cache_read_input_tokens": 24456,
+  "cache_creation_input_tokens": 3315,
+  "cache_write_5m": 0,
+  "cache_write_1h": 3315
+ },
+ "tokens_total": 28585,
+ "cost_equiv_usd": 0.0238,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.0237976,
+ "model": "claude-sonnet-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 1,
+  "Edit": 1,
+  "Bash": 1
+ },
+ "test_runs": {
+  "count": 1,
+  "seconds": 3.2
+ },
+ "final_text": "`get_feature_names` (and `inverse_transform`) no longer raise `NotFittedError` when `vocabulary` was passed to `CountVectorizer`. I haven't added a test for this case. `swebench-test` passes (48 tests), but those are the existing tests.\n\nThe fix is in `_check_vocabulary` in `sklearn/feature_extraction/text.py`. When `vocabulary_` isn't set yet, it now calls `_validate_vocabulary()` first. That is the same step `transform` already runs. A vectorizer with no `vocabulary` still raises `NotFittedError`.\n\nDONE",
+ "started_at": 1797265333.1836212,
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": false,
+  "ladder": null,
+  "verifier": null
+ }
+}

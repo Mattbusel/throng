@@ -1,0 +1,51 @@
+{
+ "arm": "A",
+ "instance_id": "django__django-13794",
+ "wall_s": 16.9,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "django/template/defaultfilters.py"
+ ],
+ "patch_bytes": 960,
+ "turns": 7,
+ "tool_calls": 6,
+ "tokens": {
+  "input_tokens": 12,
+  "output_tokens": 1103,
+  "cache_read_input_tokens": 48865,
+  "cache_creation_input_tokens": 2872,
+  "cache_write_5m": 0,
+  "cache_write_1h": 2872
+ },
+ "tokens_total": 52852,
+ "cost_equiv_usd": 0.0274,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.0274285,
+ "model": "claude-sonnet-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 1,
+  "Bash": 3,
+  "Edit": 2
+ },
+ "test_runs": {
+  "count": 1,
+  "seconds": 4.2
+ },
+ "final_text": "The `add` filter now handles lazy strings. In `django/template/defaultfilters.py`, if either operand is a lazy object (`Promise`), the filter converts it to `str` before concatenating. Before this, `value + arg` raised a `TypeError` that the filter swallowed, so it returned an empty string.\n\n`swebench-test` passes (24 tests). I didn't add a test for the lazy-string case, so the fix itself isn't covered by a new test.\n\nDONE",
+ "started_at": 1797264618.5306292,
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": false,
+  "ladder": null,
+  "verifier": null
+ }
+}

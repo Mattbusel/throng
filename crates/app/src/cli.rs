@@ -116,6 +116,11 @@ pub struct RunArgs {
     /// Do not run the explorer; workers explore on their own.
     #[arg(long)]
     pub no_brief: bool,
+    /// Independent verifier as provider/model (e.g. claude-code/sonnet), or
+    /// "off": a second model writes acceptance tests from the goal alone,
+    /// blind to every fix, and a result is verified only if it passes them.
+    #[arg(long)]
+    pub verifier: Option<String>,
 }
 
 fn stamp(t0: Instant) -> String {
@@ -137,6 +142,7 @@ pub async fn run(a: RunArgs, data_dir: Option<PathBuf>) -> anyhow::Result<i32> {
         "reviewer_model": a.reviewer_model, "reviewer_provider": a.reviewer_provider,
         "reflector_model": a.reflector_model, "reflector_provider": a.reflector_provider,
         "batch": a.batch, "ladder": a.ladder, "escalation": a.escalation, "gate": a.gate, "explorer_model": a.explorer_model, "no_brief": a.no_brief,
+        "verifier": a.verifier,
     });
     let id = core.start(args).await?;
     let swarm = core.swarm(Some(&id)).expect("swarm");

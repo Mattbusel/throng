@@ -1,0 +1,51 @@
+{
+ "arm": "A",
+ "instance_id": "django__django-16950",
+ "wall_s": 15.3,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "django/forms/models.py"
+ ],
+ "patch_bytes": 860,
+ "turns": 5,
+ "tool_calls": 4,
+ "tokens": {
+  "input_tokens": 8,
+  "output_tokens": 1078,
+  "cache_read_input_tokens": 34863,
+  "cache_creation_input_tokens": 2942,
+  "cache_write_5m": 0,
+  "cache_write_1h": 2942
+ },
+ "tokens_total": 38891,
+ "cost_equiv_usd": 0.0261,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.0260503,
+ "model": "claude-sonnet-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 1,
+  "Read": 1,
+  "Edit": 1,
+  "Bash": 1
+ },
+ "test_runs": {
+  "count": 1,
+  "seconds": 3.9
+ },
+ "final_text": "I fixed this in `BaseInlineFormSet.add_fields` in `django/forms/models.py`. `swebench-test` passes (3 tests), but I didn't add a test for this case.\n\n**Cause:** When the parent object is new, `add_fields` cleared the parent's default-generated value (here the UUID `id`) so it would be regenerated on save. That is fine when the field is the parent's primary key. In your models the inline's foreign key points at `id` via `to_field`, and `id` isn't the primary key. Clearing it left the new `SubThing` with a null `thing_id`.\n\n**Fix:** The value is now cleared only if the `to_field` is the parent's primary key, or if the form has no submitted data. A non-pk `to_field` with a default, such as your `id` UUID, now keeps its generated value when the form is submitted.\n\nDONE",
+ "started_at": 1797259362.5567102,
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": false,
+  "ladder": null
+ }
+}

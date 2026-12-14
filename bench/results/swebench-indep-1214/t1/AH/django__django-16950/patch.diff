@@ -1,0 +1,79 @@
+diff --git a/django/forms/models.py b/django/forms/models.py
+index 3fa04b8..070ab85 100644
+--- a/django/forms/models.py
++++ b/django/forms/models.py
+@@ -1170,14 +1170,17 @@ class BaseInlineFormSet(BaseModelFormSet):
+         if self.fk.remote_field.field_name != self.fk.remote_field.model._meta.pk.name:
+             kwargs["to_field"] = self.fk.remote_field.field_name
+ 
+-        # If we're adding a new object, ignore a parent's auto-generated key
+-        # as it will be regenerated on the save request.
++        # If we're adding a new object, ignore a parent's auto-generated pk
++        # as it will be regenerated on the save request. This only applies to
++        # the primary key: a non-pk to_field with a default (e.g. a UUID
++        # alternate key) is saved as-is, so clearing it would leave the
++        # inline's foreign key pointing at NULL.
+         if self.instance._state.adding:
+             if kwargs.get("to_field") is not None:
+                 to_field = self.instance._meta.get_field(kwargs["to_field"])
+             else:
+                 to_field = self.instance._meta.pk
+-            if to_field.has_default():
++            if to_field.primary_key and to_field.has_default():
+                 setattr(self.instance, to_field.attname, None)
+ 
+         form.fields[name] = InlineForeignKeyField(self.instance, **kwargs)
+diff --git a/tests/model_formsets/test_uuid.py b/tests/model_formsets/test_uuid.py
+index 2097bde..04c8607 100644
+--- a/tests/model_formsets/test_uuid.py
++++ b/tests/model_formsets/test_uuid.py
+@@ -80,14 +80,44 @@ class InlineFormsetTests(TestCase):
+         formset = FormSet()
+         self.assertIsNone(formset.forms[0].fields["parent"].initial)
+ 
+-    def test_inlineformset_factory_nulls_default_pks_alternate_key_relation(self):
++    def test_inlineformset_factory_keeps_default_alternate_key(self):
+         """
+-        #24958 - Variant of test_inlineformset_factory_nulls_default_pks for
+-        the case of a parent object with a UUID alternate key and a child
+-        object that relates to that alternate key.
++        When a new parent's to_field is a non-pk UUID alternate key with a
++        default, the generated value is kept (it's saved as-is, not
++        regenerated), so the inline's foreign key initial matches it.
+         """
+         FormSet = inlineformset_factory(
+             ParentWithUUIDAlternateKey, ChildRelatedViaAK, fields="__all__"
+         )
+         formset = FormSet()
+-        self.assertIsNone(formset.forms[0].fields["parent"].initial)
++        parent = formset.instance
++        self.assertIsNotNone(parent.uuid)
++        self.assertEqual(formset.forms[0].fields["parent"].initial, parent.uuid)
++
++    def test_new_parent_with_alternate_key_saves_children(self):
++        """
++        Saving a new UUID-alternate-key parent together with an inline child
++        must link the child to the parent's default UUID (issue: the parent's
++        uuid was being reset to None, causing an IntegrityError).
++        """
++        FormSet = inlineformset_factory(
++            ParentWithUUIDAlternateKey, ChildRelatedViaAK, fields="__all__", extra=1
++        )
++        formset = FormSet(
++            data={
++                "childrelatedviaak_set-TOTAL_FORMS": 1,
++                "childrelatedviaak_set-INITIAL_FORMS": 0,
++                "childrelatedviaak_set-MAX_NUM_FORMS": "",
++                "childrelatedviaak_set-0-name": "Child",
++            },
++            instance=ParentWithUUIDAlternateKey(name="Parent"),
++        )
++        self.assertTrue(formset.is_valid(), formset.errors)
++        parent = formset.instance
++        generated_uuid = parent.uuid
++        parent.save()
++        self.assertEqual(parent.uuid, generated_uuid)
++        formset.save()
++        child = ChildRelatedViaAK.objects.get()
++        self.assertEqual(child.parent_id, generated_uuid)
++        self.assertEqual(child.parent.name, "Parent")

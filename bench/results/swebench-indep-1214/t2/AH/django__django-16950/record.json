@@ -1,0 +1,52 @@
+{
+ "arm": "AH",
+ "instance_id": "django__django-16950",
+ "wall_s": 43.8,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "django/forms/models.py",
+  "tests/model_formsets/test_uuid.py"
+ ],
+ "patch_bytes": 4083,
+ "turns": 12,
+ "tool_calls": 11,
+ "tokens": {
+  "input_tokens": 22,
+  "output_tokens": 7560,
+  "cache_read_input_tokens": 181003,
+  "cache_creation_input_tokens": 18651,
+  "cache_write_5m": 0,
+  "cache_write_1h": 18651
+ },
+ "tokens_total": 207236,
+ "cost_equiv_usd": 0.0093,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.00932243,
+ "model": "claude-haiku-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 4,
+  "Read": 4,
+  "Edit": 2,
+  "Bash": 1
+ },
+ "test_runs": {
+  "count": 1,
+  "seconds": 4.1
+ },
+ "final_text": "The fix is in, but the exact admin scenario from the issue is not tested directly. The new regression test covers the same formset path at the model-formset level.\n\n**Cause:** `BaseInlineFormSet.add_fields` in `django/forms/models.py` cleared the parent's `to_field` value to `None` for any new parent whose `to_field` had a default. That reset is only needed for the primary key, which is regenerated on save. Here `to_field` is the non-primary-key `id` UUID, which is never regenerated, so the parent was saved with `id=NULL`.\n\n**Changes:**\n- `django/forms/models.py`: the reset now runs only when the `to_field` is the primary key (`to_field.primary_key and to_field.has_default()`). Non-pk defaults such as a UUID alternate key are kept.\n- `tests/model_formsets/test_uuid.py`:\n  - `test_inlineformset_factory_nulls_default_pks_alternate_key_relation` asserted the buggy `None` initial value. I renamed it to `test_inlineformset_factory_keeps_default_alternate_key` and changed it to expect the parent's UUID.\n  - Added `test_inlineformset_save_new_parent_alternate_key`, which saves a new parent with an inline child and checks the parent's UUID survives.\n\n**Test result:** `swebench-test` reported `RESULT: PASS`. Its output says 7 tests ran and OK, though its summary line mentions \"5 passed\". I took the RESULT line and the unittest output as the authoritative results.\n\nDONE",
+ "started_at": 1797259036.7679298,
+ "settings": {
+  "model": "haiku",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": false,
+  "ladder": null
+ }
+}

@@ -1,0 +1,46 @@
+diff --git a/django/template/defaultfilters.py b/django/template/defaultfilters.py
+index 1c84458..d2c8c77 100644
+--- a/django/template/defaultfilters.py
++++ b/django/template/defaultfilters.py
+@@ -15,6 +15,7 @@ from django.utils.html import (
+     avoid_wrapping, conditional_escape, escape, escapejs,
+     json_script as _json_script, linebreaks, strip_tags, urlize as _urlize,
+ )
++from django.utils.functional import Promise
+ from django.utils.safestring import SafeData, mark_safe
+ from django.utils.text import (
+     Truncator, normalize_newlines, phone2numeric, slugify as _slugify, wrap,
+@@ -680,6 +681,12 @@ def add(value, arg):
+         try:
+             return value + arg
+         except Exception:
++            # Lazy strings (Promise) can't be concatenated with str directly.
++            if isinstance(value, Promise) or isinstance(arg, Promise):
++                try:
++                    return str(value) + str(arg)
++                except Exception:
++                    pass
+             return ''
+ 
+ 
+diff --git a/tests/template_tests/filter_tests/test_add.py b/tests/template_tests/filter_tests/test_add.py
+index 0fcc661..96ad8f1 100644
+--- a/tests/template_tests/filter_tests/test_add.py
++++ b/tests/template_tests/filter_tests/test_add.py
+@@ -2,6 +2,7 @@ from datetime import date, timedelta
+ 
+ from django.template.defaultfilters import add
+ from django.test import SimpleTestCase
++from django.utils.functional import lazy
+ 
+ from ..utils import setup
+ 
+@@ -51,3 +52,8 @@ class FunctionTests(SimpleTestCase):
+ 
+     def test_add(self):
+         self.assertEqual(add('1', '2'), 3)
++
++    def test_add_lazy_string(self):
++        lazy_str = lazy(lambda: 'world', str)()
++        self.assertEqual(add('hello ', lazy_str), 'hello world')
++        self.assertEqual(add(lazy_str, ' hello'), 'world hello')

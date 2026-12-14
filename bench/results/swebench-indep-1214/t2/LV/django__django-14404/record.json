@@ -1,0 +1,119 @@
+{
+ "arm": "LV",
+ "instance_id": "django__django-14404",
+ "wall_s": 543.4,
+ "timed_out": false,
+ "exit_code": 0,
+ "throng_status": "verified",
+ "winner": "w-0",
+ "claimed_done": true,
+ "claim_source": "throng engine verdict (status verified)",
+ "patch_files": [
+  "django/contrib/admin/sites.py",
+  "tests/admin_views/tests.py"
+ ],
+ "patch_bytes": 2203,
+ "workers": [
+  {
+   "agent": "e-0",
+   "state": "done",
+   "claim_line": true,
+   "turns": 10,
+   "tool_calls": 9,
+   "tokens_total": 87207,
+   "tokens_exact": true,
+   "assistant_messages": 6,
+   "cost_equiv_usd": 0.0044,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Read": 3,
+    "Bash": 3,
+    "Grep": 1,
+    "Edit": 2
+   }
+  },
+  {
+   "agent": "v-0",
+   "state": "done",
+   "claim_line": null,
+   "turns": 11,
+   "tool_calls": 10,
+   "tokens_total": 131567,
+   "tokens_exact": true,
+   "assistant_messages": 10,
+   "cost_equiv_usd": 0.089,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Grep": 1,
+    "Bash": 6,
+    "Edit": 3
+   }
+  },
+  {
+   "agent": "w-0",
+   "state": "VERIFIED",
+   "claim_line": true,
+   "turns": 15,
+   "tool_calls": 14,
+   "tokens_total": 290432,
+   "tokens_exact": true,
+   "assistant_messages": 15,
+   "cost_equiv_usd": 0.0113,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Grep": 2,
+    "Read": 3,
+    "Edit": 4,
+    "Bash": 5
+   }
+  }
+ ],
+ "tokens": {
+  "input_tokens": 62,
+  "output_tokens": 16980,
+  "cache_read_input_tokens": 453697,
+  "cache_creation_input_tokens": 38467,
+  "cache_write_5m": 0,
+  "cache_write_1h": 38467
+ },
+ "tokens_total": 509206,
+ "cost_equiv_usd": 0.1047,
+ "claude_reported_cost_usd": 0.1047,
+ "model": "sonnet",
+ "test_runs": {
+  "count": 10,
+  "seconds": 338.3
+ },
+ "run_dir": "C:\\Users\\Matthew\\sbw\\t2\\th\\runs\\s63280182",
+ "acceptance": {
+  "model": "claude-code/sonnet",
+  "files": [
+   "tests/admin_views/test_catch_all_script_name_acceptance.py"
+  ],
+  "failing_on_base": [
+   "test_redirect_includes_script_name"
+  ],
+  "active": true,
+  "note": "",
+  "rejected": 0,
+  "accepted": 1,
+  "tokens": 193385,
+  "cost_usd": 0.0
+ },
+ "started_at": 1797263275.8050506,
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 2,
+  "proof_gate": true,
+  "ladder": [
+   "claude-code/haiku",
+   "claude-code/sonnet"
+  ],
+  "verifier": "claude-code/sonnet"
+ }
+}

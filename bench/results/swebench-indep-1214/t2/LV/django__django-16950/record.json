@@ -1,0 +1,100 @@
+{
+ "arm": "LV",
+ "instance_id": "django__django-16950",
+ "wall_s": 215.7,
+ "timed_out": false,
+ "exit_code": 0,
+ "throng_status": "verified",
+ "winner": "w-0",
+ "claimed_done": true,
+ "claim_source": "throng engine verdict (status verified)",
+ "patch_files": [
+  "django/forms/models.py",
+  "tests/model_formsets/test_uuid.py"
+ ],
+ "patch_bytes": 3202,
+ "workers": [
+  {
+   "agent": "v-0",
+   "state": "done",
+   "claim_line": null,
+   "turns": 8,
+   "tool_calls": 7,
+   "tokens_total": 76332,
+   "tokens_exact": true,
+   "assistant_messages": 7,
+   "cost_equiv_usd": 0.0648,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Bash": 6,
+    "Write": 1
+   }
+  },
+  {
+   "agent": "w-0",
+   "state": "VERIFIED",
+   "claim_line": true,
+   "turns": 12,
+   "tool_calls": 11,
+   "tokens_total": 249245,
+   "tokens_exact": true,
+   "assistant_messages": 12,
+   "cost_equiv_usd": 0.0101,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Bash": 8,
+    "Edit": 3
+   }
+  }
+ ],
+ "tokens": {
+  "input_tokens": 38,
+  "output_tokens": 11735,
+  "cache_read_input_tokens": 289135,
+  "cache_creation_input_tokens": 24669,
+  "cache_write_5m": 0,
+  "cache_write_1h": 24669
+ },
+ "tokens_total": 325577,
+ "cost_equiv_usd": 0.0749,
+ "claude_reported_cost_usd": 0.0749,
+ "model": "sonnet",
+ "test_runs": {
+  "count": 7,
+  "seconds": 54.5
+ },
+ "run_dir": "C:\\Users\\Matthew\\sbw\\t2\\th\\runs\\s63946260",
+ "acceptance": {
+  "model": "claude-code/sonnet",
+  "files": [
+   "tests/model_formsets/test_uuid_acceptance.py"
+  ],
+  "failing_on_base": [
+   "test_new_parent_with_child_keeps_default_uuid",
+   "test_new_parent_with_child_keeps_default_uuid (model_formsets.test_uuid_acceptance.InlineUUIDAlternateKeyAcceptanceTests.test_new_parent_with_child_keeps_default_uuid)",
+   "test_several_children_and_parents",
+   "test_several_children_and_parents (model_formsets.test_uuid_acceptance.InlineUUIDAlternateKeyAcceptanceTests.test_several_children_and_parents)"
+  ],
+  "active": true,
+  "note": "",
+  "rejected": 0,
+  "accepted": 1,
+  "tokens": 117524,
+  "cost_usd": 0.0
+ },
+ "started_at": 1797263940.8981605,
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 2,
+  "proof_gate": true,
+  "ladder": [
+   "claude-code/haiku",
+   "claude-code/sonnet"
+  ],
+  "verifier": "claude-code/sonnet"
+ }
+}

@@ -1,0 +1,125 @@
+{
+ "arm": "LV",
+ "instance_id": "django__django-16667",
+ "wall_s": 331.1,
+ "timed_out": false,
+ "exit_code": 0,
+ "throng_status": "verified",
+ "winner": "w-1",
+ "claimed_done": true,
+ "claim_source": "throng engine verdict (status verified)",
+ "patch_files": [
+  "django/forms/widgets.py",
+  "tests/forms_tests/widget_tests/test_selectdatewidget.py"
+ ],
+ "patch_bytes": 2067,
+ "workers": [
+  {
+   "agent": "v-0",
+   "state": "done",
+   "claim_line": null,
+   "turns": 6,
+   "tool_calls": 5,
+   "tokens_total": 52090,
+   "tokens_exact": true,
+   "assistant_messages": 5,
+   "cost_equiv_usd": 0.0381,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Bash": 4,
+    "Write": 1
+   }
+  },
+  {
+   "agent": "w-0",
+   "state": "FAILED",
+   "claim_line": true,
+   "turns": 13,
+   "tool_calls": 12,
+   "tokens_total": 189075,
+   "tokens_exact": true,
+   "assistant_messages": 12,
+   "cost_equiv_usd": 0.0062,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Grep": 2,
+    "Edit": 3,
+    "Read": 1,
+    "Bash": 6
+   }
+  },
+  {
+   "agent": "w-1",
+   "state": "VERIFIED",
+   "claim_line": true,
+   "turns": 10,
+   "tool_calls": 9,
+   "tokens_total": 86172,
+   "tokens_exact": true,
+   "assistant_messages": 6,
+   "cost_equiv_usd": 0.0682,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Grep": 2,
+    "Edit": 4,
+    "Bash": 2,
+    "Read": 1
+   }
+  }
+ ],
+ "tokens": {
+  "input_tokens": 46,
+  "output_tokens": 10108,
+  "cache_read_input_tokens": 296880,
+  "cache_creation_input_tokens": 20303,
+  "cache_write_5m": 0,
+  "cache_write_1h": 20303
+ },
+ "tokens_total": 327337,
+ "cost_equiv_usd": 0.1125,
+ "claude_reported_cost_usd": 0.1125,
+ "model": "sonnet",
+ "test_runs": {
+  "count": 9,
+  "seconds": 70.4
+ },
+ "run_dir": "C:\\Users\\Matthew\\sbw\\t2\\th\\runs\\s64342088",
+ "acceptance": {
+  "model": "claude-code/sonnet",
+  "files": [
+   "tests/forms_tests/widget_tests/test_selectdatewidget_acceptance.py"
+  ],
+  "failing_on_base": [
+   "test_issue_values",
+   "test_issue_values (forms_tests.widget_tests.test_selectdatewidget_acceptance.SelectDateWidgetOverflowAcceptanceTest.test_issue_values)",
+   "test_large_components",
+   "test_large_components (forms_tests.widget_tests.test_selectdatewidget_acceptance.SelectDateWidgetOverflowAcceptanceTest.test_large_components) (data={'my_date_day': '1', 'my_date_month': '1', 'my_date_year': '-1180591620717411303424'})",
+   "test_large_components (forms_tests.widget_tests.test_selectdatewidget_acceptance.SelectDateWidgetOverflowAcceptanceTest.test_large_components) (data={'my_date_day': '1', 'my_date_month': '1', 'my_date_year': '1180591620717411303424'})",
+   "test_large_components (forms_tests.widget_tests.test_selectdatewidget_acceptance.SelectDateWidgetOverflowAcceptanceTest.test_large_components) (data={'my_date_day': '1', 'my_date_month': '1180591620717411303424', 'my_date_year': '2020'})",
+   "test_large_components (forms_tests.widget_tests.test_selectdatewidget_acceptance.SelectDateWidgetOverflowAcceptanceTest.test_large_components) (data={'my_date_day': '1180591620717411303424', 'my_date_month': '1', 'my_date_year': '2020'})",
+   "test_large_components (forms_tests.widget_tests.test_selectdatewidget_acceptance.SelectDateWidgetOverflowAcceptanceTest.test_large_components) (data={'my_date_day': '1180591620717411303424', 'my_date_month': '1180591620717411303424', 'my_date_year': '1180591620717411303424'})"
+  ],
+  "active": true,
+  "note": "",
+  "rejected": 0,
+  "accepted": 1,
+  "tokens": 71007,
+  "cost_usd": 0.0
+ },
+ "started_at": 1797264333.8110616,
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 2,
+  "proof_gate": true,
+  "ladder": [
+   "claude-code/haiku",
+   "claude-code/sonnet"
+  ],
+  "verifier": "claude-code/sonnet"
+ }
+}

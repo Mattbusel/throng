@@ -1,0 +1,50 @@
+{
+ "arm": "A",
+ "instance_id": "django__django-16667",
+ "wall_s": 12.3,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "django/forms/widgets.py"
+ ],
+ "patch_bytes": 629,
+ "turns": 4,
+ "tool_calls": 3,
+ "tokens": {
+  "input_tokens": 6,
+  "output_tokens": 558,
+  "cache_read_input_tokens": 25145,
+  "cache_creation_input_tokens": 1404,
+  "cache_write_5m": 0,
+  "cache_write_1h": 1404
+ },
+ "tokens_total": 27113,
+ "cost_equiv_usd": 0.0137,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.0137225,
+ "model": "claude-sonnet-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 1,
+  "Edit": 1,
+  "Bash": 1
+ },
+ "test_runs": {
+  "count": 1,
+  "seconds": 4.1
+ },
+ "final_text": "I fixed the crash in `SelectDateWidget.value_from_datadict` in `django/forms/widgets.py`. The `except ValueError` around the `datetime.date(int(y), int(m), int(d))` call now also catches `OverflowError`. An oversized year, month or day now returns the same pseudo-ISO string as other invalid dates. The form then reports a validation error instead of raising a 500.\n\n`swebench-test` passed (26 tests). I didn't add a regression test for the oversized-year case, so that exact input isn't covered by a test.\n\nDONE",
+ "started_at": 1797259745.2015102,
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": false,
+  "ladder": null
+ }
+}

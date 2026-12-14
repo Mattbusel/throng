@@ -1,0 +1,37 @@
+diff --git a/django/template/defaultfilters.py b/django/template/defaultfilters.py
+index 1c84458..e53607f 100644
+--- a/django/template/defaultfilters.py
++++ b/django/template/defaultfilters.py
+@@ -680,7 +680,15 @@ def add(value, arg):
+         try:
+             return value + arg
+         except Exception:
+-            return ''
++            try:
++                from django.utils.functional import Promise
++                if isinstance(value, Promise):
++                    value = str(value)
++                if isinstance(arg, Promise):
++                    arg = str(arg)
++                return value + arg
++            except Exception:
++                return ''
+ 
+ 
+ @register.filter(is_safe=False)
+diff --git a/tests/template_tests/filter_tests/test_add.py b/tests/template_tests/filter_tests/test_add.py
+index 0fcc661..d40d7a1 100644
+--- a/tests/template_tests/filter_tests/test_add.py
++++ b/tests/template_tests/filter_tests/test_add.py
+@@ -51,3 +51,11 @@ class FunctionTests(SimpleTestCase):
+ 
+     def test_add(self):
+         self.assertEqual(add('1', '2'), 3)
++
++    def test_add_lazy(self):
++        from django.utils.functional import lazy
++        lazy_a = lazy(lambda: 'a', str)()
++        lazy_b = lazy(lambda: 'b', str)()
++        self.assertEqual(add('x', lazy_b), 'xb')
++        self.assertEqual(add(lazy_a, 'x'), 'ax')
++        self.assertEqual(add(lazy_a, lazy_b), 'ab')

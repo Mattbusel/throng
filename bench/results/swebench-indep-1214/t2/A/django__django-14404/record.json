@@ -1,0 +1,50 @@
+{
+ "arm": "A",
+ "instance_id": "django__django-14404",
+ "wall_s": 26.6,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "django/contrib/admin/sites.py"
+ ],
+ "patch_bytes": 563,
+ "turns": 4,
+ "tool_calls": 3,
+ "tokens": {
+  "input_tokens": 6,
+  "output_tokens": 465,
+  "cache_read_input_tokens": 22441,
+  "cache_creation_input_tokens": 1698,
+  "cache_write_5m": 0,
+  "cache_write_1h": 1698
+ },
+ "tokens_total": 24610,
+ "cost_equiv_usd": 0.0137,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.013698100000000001,
+ "model": "claude-sonnet-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 1,
+  "Edit": 1,
+  "Bash": 1
+ },
+ "test_runs": {
+  "count": 1,
+  "seconds": 19.7
+ },
+ "final_text": "I changed `catch_all_view()` in `django/contrib/admin/sites.py` to redirect to `'%s/' % request.path` instead of `request.path_info`. The redirect now keeps the script name, so it works with `FORCE_SCRIPT_NAME`. `swebench-test` ended with RESULT: PASS (338 tests pass). I didn't add a test for the script-name case.\n\nDONE",
+ "started_at": 1797258431.9433014,
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": false,
+  "ladder": null
+ }
+}

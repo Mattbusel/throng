@@ -24,6 +24,9 @@ pub enum Role {
     Reviewer,
     /// Reads the goal and the repo once and writes the shared localization brief.
     Explorer,
+    /// Independent verifier: writes acceptance tests from the goal alone,
+    /// before any fix exists (see `crate::acceptance`).
+    Verifier,
 }
 
 impl Role {
@@ -34,6 +37,7 @@ impl Role {
             Role::Reviewer => "reviewer",
             Role::Reflector => "reflector",
             Role::Explorer => "explorer",
+            Role::Verifier => "verifier",
         }
     }
 }
@@ -179,6 +183,7 @@ fn system_prompt(spec: &AgentSpec, rt: &Runtime) -> String {
         Role::Planner => "You are the planner. Read enough of the repository to split the goal into independent work items that different agents can do in parallel without editing the same files. Do not edit files. Call finish with `summary` set to a JSON array of work items, each a short self-contained instruction naming the file(s) it touches.",
         Role::Reflector => "You are the reflector. You read what the agents of the last round tried, what the verification engine said, and the code, and you write down durable lessons that will make the next round's agents succeed more often: where things live, conventions the code follows, traps that made agents fail and how to avoid them. Do not edit files. Each lesson must be a specific, checkable fact about this repository, not general advice. Call finish with `summary` set to a JSON array of lesson strings.",
         Role::Explorer => "You are the explorer. Localize the goal for the workers that follow: read the repository map in your task, search and read only what you need, and do not edit files. Finish by calling finish with `summary` set to ONLY a JSON object {\"files\":[{\"path\",\"why\"}],\"symbols\":[{\"path\",\"name\",\"line\"}],\"root_cause\":\"...\",\"plan\":\"...\",\"tests_to_run\":[...]} (at most ~800 tokens; real paths and line numbers only).",
+        Role::Verifier => "You are the independent verifier. Write acceptance tests for the goal from its text alone; do not implement the goal and do not change non-test files. Your tests must fail on the current code because of the problem the goal describes. Finish by calling finish with a short summary of what the tests check.",
         Role::Reviewer => "You are the reviewer. The workers' changes are already applied to your workspace. Run `check`, read the diffs of changed files, fix any problems with small edits, and make sure the check passes before you finish.",
     };
     // Workers of one swarm share this prompt byte for byte (their id, task and
@@ -658,7 +663,7 @@ pub async fn run_agent_with(spec: AgentSpec, rt: Runtime, custom: Option<Custom>
         set_state(AgentState::Thinking, &format!("step {steps}"));
         // Planners and reflectors answer in finish.summary; make sure they do
         // before their steps run out instead of exploring to the end.
-        if steps == spec.max_steps && steps > 1 && matches!(spec.role, Role::Planner | Role::Reflector | Role::Explorer) && !finished {
+        if steps == spec.max_steps && steps > 1 && matches!(spec.role, Role::Planner | Role::Reflector | Role::Explorer | Role::Verifier) && !finished {
             msgs.push(Message::user("This is your last step. Stop exploring and call finish now, with summary set to the JSON array you have so far."));
         }
         if custom.is_some() && steps == spec.max_steps && steps > 1 {
@@ -851,7 +856,7 @@ pub async fn run_agent_with(spec: AgentSpec, rt: Runtime, custom: Option<Custom>
     }
     // Verification: every claim is backed by a real, cached engine run.
     let mut check = None;
-    let state = if spec.verify && error.as_deref() != Some("stopped") && !matches!(spec.role, Role::Planner | Role::Reflector | Role::Explorer) {
+    let state = if spec.verify && error.as_deref() != Some("stopped") && !matches!(spec.role, Role::Planner | Role::Reflector | Role::Explorer | Role::Verifier) {
         set_state(AgentState::Checking, "final verification");
         match rt.engine.check_accept(&rt.project, &final_state, rt.project.default_profile(), &id, Priority::Blocking).await {
             Ok(r) => {

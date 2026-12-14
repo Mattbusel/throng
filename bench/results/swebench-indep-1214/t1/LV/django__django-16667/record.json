@@ -1,0 +1,104 @@
+{
+ "arm": "LV",
+ "instance_id": "django__django-16667",
+ "wall_s": 183.8,
+ "timed_out": false,
+ "exit_code": 0,
+ "throng_status": "verified",
+ "winner": "w-0",
+ "claimed_done": true,
+ "claim_source": "throng engine verdict (status verified)",
+ "patch_files": [
+  "django/forms/widgets.py",
+  "tests/forms_tests/widget_tests/test_selectdatewidget.py"
+ ],
+ "patch_bytes": 2746,
+ "workers": [
+  {
+   "agent": "v-0",
+   "state": "done",
+   "claim_line": null,
+   "turns": 7,
+   "tool_calls": 6,
+   "tokens_total": 61250,
+   "tokens_exact": true,
+   "assistant_messages": 6,
+   "cost_equiv_usd": 0.0491,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Bash": 5,
+    "Write": 1
+   }
+  },
+  {
+   "agent": "w-0",
+   "state": "VERIFIED",
+   "claim_line": true,
+   "turns": 11,
+   "tool_calls": 10,
+   "tokens_total": 122213,
+   "tokens_exact": true,
+   "assistant_messages": 8,
+   "cost_equiv_usd": 0.0048,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Grep": 3,
+    "Edit": 3,
+    "Read": 1,
+    "Bash": 3
+   }
+  }
+ ],
+ "tokens": {
+  "input_tokens": 28,
+  "output_tokens": 5704,
+  "cache_read_input_tokens": 162554,
+  "cache_creation_input_tokens": 15177,
+  "cache_write_5m": 0,
+  "cache_write_1h": 15177
+ },
+ "tokens_total": 183463,
+ "cost_equiv_usd": 0.0539,
+ "claude_reported_cost_usd": 0.0539,
+ "model": "sonnet",
+ "test_runs": {
+  "count": 6,
+  "seconds": 46.7
+ },
+ "run_dir": "C:\\Users\\Matthew\\sbw\\t1\\th\\runs\\s64331880",
+ "acceptance": {
+  "model": "claude-code/sonnet",
+  "files": [
+   "tests/forms_tests/widget_tests/test_selectdatewidget_acceptance.py"
+  ],
+  "failing_on_base": [
+   "test_form_invalid_not_crash",
+   "test_form_invalid_not_crash (forms_tests.widget_tests.test_selectdatewidget_acceptance.SelectDateWidgetOverflowTests.test_form_invalid_not_crash)",
+   "test_widget_huge_month_day",
+   "test_widget_huge_month_day (forms_tests.widget_tests.test_selectdatewidget_acceptance.SelectDateWidgetOverflowTests.test_widget_huge_month_day)",
+   "test_widget_huge_year",
+   "test_widget_huge_year (forms_tests.widget_tests.test_selectdatewidget_acceptance.SelectDateWidgetOverflowTests.test_widget_huge_year)"
+  ],
+  "active": true,
+  "note": "",
+  "rejected": 0,
+  "accepted": 1,
+  "tokens": 80423,
+  "cost_usd": 0.0
+ },
+ "started_at": 1797264325.9070616,
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 2,
+  "proof_gate": true,
+  "ladder": [
+   "claude-code/haiku",
+   "claude-code/sonnet"
+  ],
+  "verifier": "claude-code/sonnet"
+ }
+}

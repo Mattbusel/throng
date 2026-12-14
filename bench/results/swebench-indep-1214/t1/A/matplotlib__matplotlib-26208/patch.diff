@@ -1,0 +1,39 @@
+diff --git a/lib/matplotlib/axes/_base.py b/lib/matplotlib/axes/_base.py
+index 5203e32..38e407f 100644
+--- a/lib/matplotlib/axes/_base.py
++++ b/lib/matplotlib/axes/_base.py
+@@ -2444,7 +2444,16 @@ class _AxesBase(martist.Artist):
+         _api.check_in_list(self._axis_map, axis_name=axis_name)
+         for line in self.lines:
+             line.recache_always()
++        # relim() does not support collections; don't discard existing finite
++        # data limits if it finds nothing to replace them with.
++        old_points = self.dataLim.get_points().copy()
++        old_minpos = self.dataLim.minpos.copy()
+         self.relim()
++        if (not np.isfinite(self.dataLim.get_points()).all()
++                and np.isfinite(old_points).all()):
++            self.dataLim.set_points(old_points)
++            self.dataLim._minpos[:] = old_minpos
++            self.ignore_existing_data_limits = False
+         self._request_autoscale_view(axis_name)
+ 
+     def relim(self, visible_only=False):
+diff --git a/lib/matplotlib/tests/test_axes.py b/lib/matplotlib/tests/test_axes.py
+index 4f01752..8021180 100644
+--- a/lib/matplotlib/tests/test_axes.py
++++ b/lib/matplotlib/tests/test_axes.py
+@@ -8744,3 +8744,13 @@ def test_tick_param_labelfont():
+     plt.title('Title in sans-serif')
+     for text in ax.get_xticklabels():
+         assert text.get_fontfamily()[0] == 'monospace'
++
++
++def test_twinx_stackplot_keeps_datalim():
++    fig, ax1 = plt.subplots()
++    ax1.stackplot(["a", "b"], [-22.7, 26.5])
++    before = ax1.dataLim.intervaly.copy()
++    ax2 = ax1.twinx()
++    ax2.plot(["a", "b"], [-1, -2])
++    assert np.isfinite(ax1.dataLim.intervaly).all()
++    np.testing.assert_allclose(ax1.dataLim.intervaly, before)

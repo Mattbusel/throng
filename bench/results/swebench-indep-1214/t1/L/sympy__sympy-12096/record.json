@@ -1,0 +1,85 @@
+{
+ "arm": "L",
+ "instance_id": "sympy__sympy-12096",
+ "wall_s": 133.7,
+ "timed_out": false,
+ "exit_code": 0,
+ "throng_status": "verified",
+ "winner": "w-0",
+ "claimed_done": true,
+ "claim_source": "throng engine verdict (status verified)",
+ "patch_files": [
+  "sympy/core/function.py",
+  "sympy/core/tests/test_evalf.py"
+ ],
+ "patch_bytes": 1646,
+ "workers": [
+  {
+   "agent": "e-0",
+   "state": "done",
+   "claim_line": true,
+   "turns": 9,
+   "tool_calls": 8,
+   "tokens_total": 130606,
+   "tokens_exact": true,
+   "assistant_messages": 9,
+   "cost_equiv_usd": 0.0042,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Read": 3,
+    "Grep": 2,
+    "Edit": 2,
+    "Bash": 1
+   }
+  },
+  {
+   "agent": "w-0",
+   "state": "VERIFIED",
+   "claim_line": true,
+   "turns": 17,
+   "tool_calls": 16,
+   "tokens_total": 248125,
+   "tokens_exact": true,
+   "assistant_messages": 15,
+   "cost_equiv_usd": 0.0078,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Grep": 4,
+    "Read": 2,
+    "Edit": 4,
+    "Bash": 6
+   }
+  }
+ ],
+ "tokens": {
+  "input_tokens": 48,
+  "output_tokens": 9423,
+  "cache_read_input_tokens": 350468,
+  "cache_creation_input_tokens": 18792,
+  "cache_write_5m": 0,
+  "cache_write_1h": 18792
+ },
+ "tokens_total": 378731,
+ "cost_equiv_usd": 0.012,
+ "claude_reported_cost_usd": 0.012,
+ "model": "sonnet",
+ "test_runs": {
+  "count": 6,
+  "seconds": 42.5
+ },
+ "run_dir": "runs/s56256170",
+ "started_at": 1797256255.291663,
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 2,
+  "proof_gate": true,
+  "ladder": [
+   "claude-code/haiku",
+   "claude-code/sonnet"
+  ]
+ }
+}

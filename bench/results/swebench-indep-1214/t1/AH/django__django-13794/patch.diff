@@ -1,0 +1,58 @@
+diff --git a/django/template/defaultfilters.py b/django/template/defaultfilters.py
+index 1c84458..b39a05b 100644
+--- a/django/template/defaultfilters.py
++++ b/django/template/defaultfilters.py
+@@ -11,6 +11,7 @@ from urllib.parse import quote
+ from django.utils import formats
+ from django.utils.dateformat import format, time_format
+ from django.utils.encoding import iri_to_uri
++from django.utils.functional import Promise
+ from django.utils.html import (
+     avoid_wrapping, conditional_escape, escape, escapejs,
+     json_script as _json_script, linebreaks, strip_tags, urlize as _urlize,
+@@ -680,6 +681,10 @@ def add(value, arg):
+         try:
+             return value + arg
+         except Exception:
++            # Lazy strings (e.g. gettext_lazy()) can't be concatenated with
++            # str directly, so fall back to string concatenation.
++            if isinstance(value, (str, Promise)) and isinstance(arg, (str, Promise)):
++                return str(value) + str(arg)
+             return ''
+ 
+ 
+diff --git a/tests/template_tests/filter_tests/test_add.py b/tests/template_tests/filter_tests/test_add.py
+index 0fcc661..bb29da1 100644
+--- a/tests/template_tests/filter_tests/test_add.py
++++ b/tests/template_tests/filter_tests/test_add.py
+@@ -2,6 +2,7 @@ from datetime import date, timedelta
+ 
+ from django.template.defaultfilters import add
+ from django.test import SimpleTestCase
++from django.utils.translation import gettext_lazy
+ 
+ from ..utils import setup
+ 
+@@ -41,6 +42,11 @@ class AddTests(SimpleTestCase):
+         output = self.engine.render_to_string('add06', {'t1': (3, 4), 't2': (1, 2)})
+         self.assertEqual(output, '(3, 4, 1, 2)')
+ 
++    @setup({'add08': '{{ s1|add:lazy }}'})
++    def test_add08(self):
++        output = self.engine.render_to_string('add08', {'s1': 'string', 'lazy': gettext_lazy('lazy')})
++        self.assertEqual(output, 'stringlazy')
++
+     @setup({'add07': '{{ d|add:t }}'})
+     def test_add07(self):
+         output = self.engine.render_to_string('add07', {'d': date(2000, 1, 1), 't': timedelta(10)})
+@@ -51,3 +57,10 @@ class FunctionTests(SimpleTestCase):
+ 
+     def test_add(self):
+         self.assertEqual(add('1', '2'), 3)
++
++    def test_add_lazy_string(self):
++        lazy_str = gettext_lazy('lazy')
++        self.assertEqual(add('abc', lazy_str), 'abclazy')
++        self.assertEqual(add(lazy_str, 'abc'), 'lazyabc')
++        self.assertEqual(add(lazy_str, lazy_str), 'lazylazy')
++        self.assertEqual(add('abc', 5), '')

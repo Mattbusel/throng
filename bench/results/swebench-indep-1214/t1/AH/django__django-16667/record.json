@@ -1,0 +1,52 @@
+{
+ "arm": "AH",
+ "instance_id": "django__django-16667",
+ "wall_s": 17.2,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "django/forms/widgets.py",
+  "tests/forms_tests/widget_tests/test_selectdatewidget.py"
+ ],
+ "patch_bytes": 1501,
+ "turns": 7,
+ "tool_calls": 6,
+ "tokens": {
+  "input_tokens": 14,
+  "output_tokens": 1458,
+  "cache_read_input_tokens": 71950,
+  "cache_creation_input_tokens": 3326,
+  "cache_write_5m": 0,
+  "cache_write_1h": 3326
+ },
+ "tokens_total": 76748,
+ "cost_equiv_usd": 0.0021,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.0021151,
+ "model": "claude-haiku-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 2,
+  "Edit": 2,
+  "Read": 1,
+  "Bash": 1
+ },
+ "test_runs": {
+  "count": 1,
+  "seconds": 4.6
+ },
+ "final_text": "`SelectDateWidget.value_from_datadict` no longer crashes on huge year, month, or day values.\n\n- **Fix:** in `django/forms/widgets.py`, the `try` block now catches `OverflowError` as well as `ValueError`. Out-of-range integers fall through to the existing pseudo-ISO string fallback, so the form reports a normal validation error instead of a 500.\n- **Test:** in `tests/forms_tests/widget_tests/test_selectdatewidget.py`, I added two cases to `test_value_from_datadict` with integers too large for a C long.\n\n`swebench-test` passed: 26 tests, no failures.\n\nDONE",
+ "started_at": 1797259721.3652365,
+ "settings": {
+  "model": "haiku",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": false,
+  "ladder": null
+ }
+}

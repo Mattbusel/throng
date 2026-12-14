@@ -1,0 +1,53 @@
+{
+ "arm": "AH",
+ "instance_id": "scikit-learn__scikit-learn-10908",
+ "wall_s": 22.4,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "sklearn/feature_extraction/tests/test_text.py",
+  "sklearn/feature_extraction/text.py"
+ ],
+ "patch_bytes": 2401,
+ "turns": 13,
+ "tool_calls": 12,
+ "tokens": {
+  "input_tokens": 20,
+  "output_tokens": 3252,
+  "cache_read_input_tokens": 117915,
+  "cache_creation_input_tokens": 7900,
+  "cache_write_5m": 0,
+  "cache_write_1h": 7900
+ },
+ "tokens_total": 129087,
+ "cost_equiv_usd": 0.0044,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.00438715,
+ "model": "claude-haiku-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 4,
+  "Read": 4,
+  "Edit": 3,
+  "Bash": 1
+ },
+ "test_runs": {
+  "count": 1,
+  "seconds": 3.1
+ },
+ "final_text": "`CountVectorizer.get_feature_names()` now works without fitting when a `vocabulary` was passed to the constructor. Without a vocabulary it still raises `NotFittedError`.\n\n**Changes**\n- **`sklearn/feature_extraction/text.py`**: `get_feature_names` now runs `_validate_vocabulary()` first when `vocabulary_` is missing. If no fixed vocabulary was supplied, it raises `NotFittedError` with the same message as before. I also imported `NotFittedError` from `sklearn.exceptions`.\n- **`sklearn/feature_extraction/tests/test_text.py`**: added `test_countvectorizer_get_feature_names_with_vocabulary_no_fit`, which checks both the vocabulary-provided case and the unfitted-without-vocabulary case.\n\n`swebench-test` passes: 49 tests in the text feature extraction suite, including the new one.\n\nDONE",
+ "started_at": 1797265347.29268,
+ "settings": {
+  "model": "haiku",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": false,
+  "ladder": null,
+  "verifier": null
+ }
+}

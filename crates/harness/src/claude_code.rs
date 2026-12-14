@@ -130,6 +130,12 @@ fn prompt(spec: &AgentSpec, baseline: Option<&Path>, vault_enabled: bool) -> Str
     let notes = if spec.notes.trim().is_empty() { String::new() } else { format!("\n\n{}", spec.notes.trim()) };
     let vault_tools =
         if vault_enabled { "\n\nThe user's Obsidian notes are searchable: `throng vault search \"<query>\"` lists matching notes, `throng vault read \"<path>\"` prints one (read-only)." } else { "" };
+    if spec.role == Role::Verifier {
+        return format!(
+            "{task}\n\nYou are the independent verifier in a throng swarm, working in your own private copy of the repository (the current directory). To see how your tests behave on the current code, run this command, and only this one:\n    {grade}\nExpect your new tests to FAIL there. Read each failure and make sure it is the problem the goal describes, not a mistake in your test; do not try to make them pass. Do not use the internet.",
+            task = spec.task
+        );
+    }
     format!(
         "{task}{brief}{notes}{vault_tools}\n\nYou are one agent in a throng swarm, working in your own private copy of the repository (the current directory). Other agents work on other parts in parallel. {writable}\n\nMeasure your work with this command, and only this one, to build and test:\n    {grade}\nIt builds and runs the whole test suite through throng's shared verification engine (results are cached by content, so re-running it is cheap) and prints SCORE, a PROGRESS line, and the remaining failures grouped by cause. Your work is kept only if PROGRESS says yes: more tests pass than when you started, and no test that passed before fails. Iterate until PROGRESS is yes and you cannot easily make more of your assigned tests pass, then stop and reply with a short summary of what you changed. Do not use the internet.{forged}",
         task = spec.task
@@ -347,7 +353,7 @@ pub async fn run(spec: AgentSpec, rt: Runtime, work_root: &Path) -> AgentResult 
     // has built so far counts if it is real progress.
     let state = if error.as_deref() == Some("stopped") && spec.target.is_none() {
         AgentState::Stopped
-    } else if spec.verify && !matches!(spec.role, Role::Planner | Role::Reflector | Role::Explorer) {
+    } else if spec.verify && !matches!(spec.role, Role::Planner | Role::Reflector | Role::Explorer | Role::Verifier) {
         set_state(AgentState::Checking, "final verification");
         match rt.engine.check_accept(&rt.project, &final_state, rt.project.default_profile(), &id, Priority::Blocking).await {
             Ok(r) => {

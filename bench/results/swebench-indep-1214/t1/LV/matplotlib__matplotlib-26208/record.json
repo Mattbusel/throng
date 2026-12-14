@@ -1,0 +1,124 @@
+{
+ "arm": "LV",
+ "instance_id": "matplotlib__matplotlib-26208",
+ "wall_s": 1030.7,
+ "timed_out": false,
+ "exit_code": 0,
+ "throng_status": "verified",
+ "winner": "w-0",
+ "claimed_done": true,
+ "claim_source": "throng engine verdict (status verified)",
+ "patch_files": [
+  "lib/matplotlib/axes/_base.py",
+  "lib/matplotlib/tests/test_axes.py"
+ ],
+ "patch_bytes": 1936,
+ "workers": [
+  {
+   "agent": "e-0",
+   "state": "done",
+   "claim_line": true,
+   "turns": 30,
+   "tool_calls": 29,
+   "tokens_total": 1023748,
+   "tokens_exact": true,
+   "assistant_messages": 27,
+   "cost_equiv_usd": 0.0283,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Grep": 10,
+    "Read": 15,
+    "Edit": 2,
+    "Bash": 2
+   }
+  },
+  {
+   "agent": "v-0",
+   "state": "done",
+   "claim_line": null,
+   "turns": 7,
+   "tool_calls": 6,
+   "tokens_total": 62982,
+   "tokens_exact": true,
+   "assistant_messages": 6,
+   "cost_equiv_usd": 0.0417,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Bash": 5,
+    "Edit": 1
+   }
+  },
+  {
+   "agent": "w-0",
+   "state": "VERIFIED",
+   "claim_line": true,
+   "turns": 2,
+   "tool_calls": 36,
+   "tokens_total": 1353676,
+   "tokens_exact": true,
+   "assistant_messages": 36,
+   "cost_equiv_usd": 0.033,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Bash": 20,
+    "Grep": 6,
+    "Write": 1,
+    "Read": 6,
+    "Edit": 2,
+    "Monitor": 1
+   }
+  }
+ ],
+ "tokens": {
+  "input_tokens": 140,
+  "output_tokens": 40686,
+  "cache_read_input_tokens": 2298147,
+  "cache_creation_input_tokens": 101433,
+  "cache_write_5m": 0,
+  "cache_write_1h": 101433
+ },
+ "tokens_total": 2440406,
+ "cost_equiv_usd": 0.103,
+ "claude_reported_cost_usd": 0.103,
+ "model": "sonnet",
+ "test_runs": {
+  "count": 7,
+  "seconds": 885.6
+ },
+ "run_dir": "C:\\Users\\Matthew\\sbw\\t1\\th\\runs\\s62099097",
+ "acceptance": {
+  "model": "claude-code/sonnet",
+  "files": [
+   "lib/matplotlib/tests/test_twinx_datalim_acceptance.py"
+  ],
+  "failing_on_base": [
+   "lib/matplotlib/tests/test_twinx_datalim_acceptance.py::test_issue_scenario",
+   "lib/matplotlib/tests/test_twinx_datalim_acceptance.py::test_random[0]",
+   "lib/matplotlib/tests/test_twinx_datalim_acceptance.py::test_random[1]",
+   "lib/matplotlib/tests/test_twinx_datalim_acceptance.py::test_random[2]",
+   "lib/matplotlib/tests/test_twinx_datalim_acceptance.py::test_random[3]"
+  ],
+  "active": true,
+  "note": "",
+  "rejected": 0,
+  "accepted": 1,
+  "tokens": 93707,
+  "cost_usd": 0.0
+ },
+ "started_at": 1797262096.7199428,
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 2,
+  "proof_gate": true,
+  "ladder": [
+   "claude-code/haiku",
+   "claude-code/sonnet"
+  ],
+  "verifier": "claude-code/sonnet"
+ }
+}

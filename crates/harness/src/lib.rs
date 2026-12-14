@@ -13,6 +13,7 @@
 //! * `discover` which experiment action next, across a root (docs/discover.md)
 //! * `scout`   discovery, screening and planning of open-source integrations
 
+pub mod acceptance;
 pub mod agent;
 pub mod brief;
 pub mod bus;

@@ -1,0 +1,51 @@
+{
+ "arm": "A",
+ "instance_id": "matplotlib__matplotlib-26208",
+ "wall_s": 203.4,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "lib/matplotlib/axes/_base.py",
+  "lib/matplotlib/tests/test_axes.py"
+ ],
+ "patch_bytes": 1717,
+ "turns": 12,
+ "tool_calls": 11,
+ "tokens": {
+  "input_tokens": 22,
+  "output_tokens": 4042,
+  "cache_read_input_tokens": 136253,
+  "cache_creation_input_tokens": 10205,
+  "cache_write_5m": 0,
+  "cache_write_1h": 10205
+ },
+ "tokens_total": 150522,
+ "cost_equiv_usd": 0.0949,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.0949093,
+ "model": "claude-sonnet-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 1,
+  "Bash": 9,
+  "Edit": 1
+ },
+ "test_runs": {
+  "count": 2,
+  "seconds": 162.3
+ },
+ "final_text": "`twinx()` no longer resets ax1's `dataLim` to \u00b1inf when ax1 holds a stackplot. The new regression test passes along with the 813 existing tests in the area (`swebench-test` reports 814 passed). I didn't run your exact reproduction script. The test does the same thing: stackplot on ax1, `twinx()`, then `plot` on ax2.\n\n**Cause:** `twinx()` shares the x axis, which fires the unit-change handler on ax1. That handler calls `relim()`, and `relim()` doesn't handle collections. A stackplot is a `PolyCollection`, so `relim()` found nothing and left \u00b1inf.\n\n**Fix:** in `_unit_change_handler` in `lib/matplotlib/axes/_base.py`, I save the current data limits before `relim()`. If `relim()` leaves non-finite limits where they were finite before, I restore the old ones.\n\n**Limitation:** if ax1 has a stackplot plus lines, `relim()` will still not account for the stackplot after a unit change. The fix only stops finite limits from being wiped out.\n\nI added `test_twinx_stackplot_keeps_datalim` to `lib/matplotlib/tests/test_axes.py`.\n\nDONE",
+ "started_at": 1797256775.5049787,
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": false,
+  "ladder": null
+ }
+}

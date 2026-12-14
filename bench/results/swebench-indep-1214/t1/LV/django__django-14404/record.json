@@ -1,0 +1,124 @@
+{
+ "arm": "LV",
+ "instance_id": "django__django-14404",
+ "wall_s": 515.3,
+ "timed_out": false,
+ "exit_code": 0,
+ "throng_status": "verified",
+ "winner": "w-0",
+ "claimed_done": true,
+ "claim_source": "throng engine verdict (status verified)",
+ "patch_files": [
+  "django/contrib/admin/sites.py",
+  "tests/admin_views/tests.py"
+ ],
+ "patch_bytes": 2080,
+ "workers": [
+  {
+   "agent": "e-0",
+   "state": "done",
+   "claim_line": true,
+   "turns": 8,
+   "tool_calls": 7,
+   "tokens_total": 109715,
+   "tokens_exact": true,
+   "assistant_messages": 8,
+   "cost_equiv_usd": 0.0046,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Read": 2,
+    "Edit": 2,
+    "Bash": 2,
+    "Grep": 1
+   }
+  },
+  {
+   "agent": "v-0",
+   "state": "done",
+   "claim_line": null,
+   "turns": 12,
+   "tool_calls": 11,
+   "tokens_total": 125503,
+   "tokens_exact": true,
+   "assistant_messages": 9,
+   "cost_equiv_usd": 0.1068,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Grep": 1,
+    "Read": 1,
+    "Bash": 6,
+    "Write": 2,
+    "Edit": 1
+   }
+  },
+  {
+   "agent": "w-0",
+   "state": "VERIFIED",
+   "claim_line": true,
+   "turns": 10,
+   "tool_calls": 9,
+   "tokens_total": 177889,
+   "tokens_exact": true,
+   "assistant_messages": 10,
+   "cost_equiv_usd": 0.009,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Grep": 1,
+    "Read": 3,
+    "Edit": 3,
+    "Bash": 2
+   }
+  }
+ ],
+ "tokens": {
+  "input_tokens": 54,
+  "output_tokens": 17255,
+  "cache_read_input_tokens": 359496,
+  "cache_creation_input_tokens": 36302,
+  "cache_write_5m": 0,
+  "cache_write_1h": 36302
+ },
+ "tokens_total": 413107,
+ "cost_equiv_usd": 0.1204,
+ "claude_reported_cost_usd": 0.1204,
+ "model": "sonnet",
+ "test_runs": {
+  "count": 10,
+  "seconds": 314.1
+ },
+ "run_dir": "C:\\Users\\Matthew\\sbw\\t1\\th\\runs\\s63280451",
+ "acceptance": {
+  "model": "claude-code/sonnet",
+  "files": [
+   "tests/admin_views/test_catch_all_script_name_acceptance.py"
+  ],
+  "failing_on_base": [
+   "test_force_script_name_nested_prefix",
+   "test_force_script_name_nested_prefix (admin_views.test_catch_all_script_name_acceptance.CatchAllScriptNameTests)",
+   "test_force_script_name_redirect_includes_prefix",
+   "test_force_script_name_redirect_includes_prefix (admin_views.test_catch_all_script_name_acceptance.CatchAllScriptNameTests)"
+  ],
+  "active": true,
+  "note": "",
+  "rejected": 0,
+  "accepted": 1,
+  "tokens": 250924,
+  "cost_usd": 0.0
+ },
+ "started_at": 1797263276.152131,
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 2,
+  "proof_gate": true,
+  "ladder": [
+   "claude-code/haiku",
+   "claude-code/sonnet"
+  ],
+  "verifier": "claude-code/sonnet"
+ }
+}

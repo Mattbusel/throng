@@ -1,0 +1,52 @@
+{
+ "arm": "AH",
+ "instance_id": "django__django-16667",
+ "wall_s": 19.7,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "django/forms/widgets.py",
+  "tests/forms_tests/widget_tests/test_selectdatewidget.py"
+ ],
+ "patch_bytes": 1528,
+ "turns": 8,
+ "tool_calls": 7,
+ "tokens": {
+  "input_tokens": 16,
+  "output_tokens": 1725,
+  "cache_read_input_tokens": 84421,
+  "cache_creation_input_tokens": 5417,
+  "cache_write_5m": 0,
+  "cache_write_1h": 5417
+ },
+ "tokens_total": 91579,
+ "cost_equiv_usd": 0.0028,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.00279171,
+ "model": "claude-haiku-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 2,
+  "Read": 2,
+  "Edit": 2,
+  "Bash": 1
+ },
+ "test_runs": {
+  "count": 1,
+  "seconds": 3.8
+ },
+ "final_text": "`SelectDateWidget.value_from_datadict` now catches `OverflowError` as well as `ValueError`, so an oversized year, month, or day no longer crashes the request.\n\n- **Fix (`django/forms/widgets.py`):** the `datetime.date(...)` call is wrapped with `except (ValueError, OverflowError)`. Out-of-range values take the same path as invalid dates and return the pseudo-ISO string (e.g. `\"1234567821345678-1-1\"`). `DateField` then rejects that string, so the form reports a validation error instead of raising a 500.\n- **Test (`tests/forms_tests/widget_tests/test_selectdatewidget.py`):** added two cases to `test_value_from_datadict`, one with a year of `1234567821345678` and one with a day of `99999999999999999999`.\n\n`swebench-test` passes: 26 tests, no failures. I did not separately run the issue's exact repro URL through a live server.\n\nDONE",
+ "started_at": 1797259364.804173,
+ "settings": {
+  "model": "haiku",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": false,
+  "ladder": null
+ }
+}

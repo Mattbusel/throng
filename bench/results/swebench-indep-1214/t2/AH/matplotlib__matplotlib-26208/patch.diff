@@ -1,0 +1,78 @@
+diff --git a/lib/matplotlib/axes/_axes.py b/lib/matplotlib/axes/_axes.py
+index 4d06707..429f366 100644
+--- a/lib/matplotlib/axes/_axes.py
++++ b/lib/matplotlib/axes/_axes.py
+@@ -5478,6 +5478,9 @@ default: :rc:`scatter.edgecolors`
+         if "transform" in kwargs:
+             up_x, up_y = kwargs["transform"].contains_branch_seperately(self.transData)
+         self.update_datalim(pts, updatex=up_x, updatey=up_y)
++        # Remember the explicit data limits so that `relim` can restore them;
++        # the polygons alone do not carry them (see `Axes.relim`).
++        collection._datalim_points = (pts, up_x, up_y)
+ 
+         self.add_collection(collection, autolim=False)
+         self._request_autoscale_view()
+diff --git a/lib/matplotlib/axes/_base.py b/lib/matplotlib/axes/_base.py
+index 5203e32..27de590 100644
+--- a/lib/matplotlib/axes/_base.py
++++ b/lib/matplotlib/axes/_base.py
+@@ -2458,8 +2458,10 @@ class _AxesBase(martist.Artist):
+         visible_only : bool, default: False
+             Whether to exclude invisible artists.
+         """
+-        # Collections are deliberately not supported (yet); see
+-        # the TODO note in artists.py.
++        # Collections are generally not supported (yet); see the TODO note in
++        # artists.py.  The exception is collections whose explicit data limits
++        # were recorded when they were created (e.g. by `fill_between`), which
++        # are re-applied here so that they are not lost.
+         self.dataLim.ignore(True)
+         self.dataLim.set_points(mtransforms.Bbox.null().get_points())
+         self.ignore_existing_data_limits = True
+@@ -2472,6 +2474,12 @@ class _AxesBase(martist.Artist):
+                     self._update_patch_limits(artist)
+                 elif isinstance(artist, mimage.AxesImage):
+                     self._update_image_limits(artist)
++                elif isinstance(artist, mcoll.Collection):
++                    datalim = getattr(artist, "_datalim_points", None)
++                    if datalim is not None:
++                        pts, updatex, updatey = datalim
++                        self.update_datalim(pts, updatex=updatex,
++                                            updatey=updatey)
+ 
+     def update_datalim(self, xys, updatex=True, updatey=True):
+         """
+diff --git a/lib/matplotlib/tests/test_axes.py b/lib/matplotlib/tests/test_axes.py
+index 4f01752..cf5a1f8 100644
+--- a/lib/matplotlib/tests/test_axes.py
++++ b/lib/matplotlib/tests/test_axes.py
+@@ -5673,6 +5673,29 @@ def test_relim_visible_only():
+     assert ax.get_ylim() == y1
+ 
+ 
++def test_relim_keeps_fill_between_limits():
++    fig, ax = plt.subplots()
++    ax.fill_between([0, 1, 2], [-1, 2, 3], [0, 0, 0])
++    ax.plot([0, 1, 2], [5, 6, 7])
++    ax.relim()
++    np.testing.assert_allclose(ax.dataLim.intervaly, [-1, 7])
++    np.testing.assert_allclose(ax.dataLim.intervalx, [0, 2])
++
++
++def test_twinx_stackplot_datalim_not_reset_by_categorical_units():
++    # Plotting categorical data on a twin axes changes the (shared) x units,
++    # which triggers a relim of the first axes; the stackplot's limits must
++    # survive that.
++    fig, ax1 = plt.subplots()
++    days = ['16 May', '17 May']
++    ax1.stackplot(days, [-22.717708333333402, 26.584999999999937])
++    ax2 = ax1.twinx()
++    ax2.plot(days, [-0.08501399999999998, -2.9833019999999966])
++    assert np.all(np.isfinite(ax1.dataLim.get_points()))
++    np.testing.assert_allclose(
++        ax1.dataLim.intervaly, [-22.717708333333402, 26.584999999999937])
++
++
+ def test_text_labelsize():
+     """
+     tests for issue #1172

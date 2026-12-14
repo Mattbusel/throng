@@ -1,0 +1,45 @@
+diff --git a/sympy/core/function.py b/sympy/core/function.py
+index 1b8005e..1303436 100644
+--- a/sympy/core/function.py
++++ b/sympy/core/function.py
+@@ -506,8 +506,11 @@ class Function(Application, Expr):
+                 fname = MPMATH_TRANSLATIONS[fname]
+             func = getattr(mpmath, fname)
+         except (AttributeError, KeyError):
++            imp = getattr(self, '_imp_', None)
++            if imp is None:
++                return
+             try:
+-                return Float(self._imp_(*self.args), prec)
++                return Float(imp(*[i.evalf(prec) for i in self.args]), prec)
+             except (AttributeError, TypeError, ValueError):
+                 return
+ 
+diff --git a/sympy/core/mul.py b/sympy/core/mul.py
+index 247902d..2416e86 100644
+--- a/sympy/core/mul.py
++++ b/sympy/core/mul.py
+@@ -1308,6 +1308,8 @@ class Mul(Expr, AssocOp):
+             r = S.One
+             for arg in self.args:
+                 r *= arg
++            if r.is_Mul and r.args == self.args:
++                return
+             return r.is_prime
+ 
+         if self.is_integer and self.is_positive:
+diff --git a/sympy/core/tests/test_evalf.py b/sympy/core/tests/test_evalf.py
+index 1d63f9e..4c71877 100644
+--- a/sympy/core/tests/test_evalf.py
++++ b/sympy/core/tests/test_evalf.py
+@@ -507,3 +507,10 @@ def test_issue_10395():
+     eq = x*Max(y, -1.1)
+     assert nfloat(eq) == eq
+     assert Max(y, 4).n() == Max(4.0, y)
++
++
++def test_implemented_function_evalf():
++    from sympy.utilities.lambdify import implemented_function
++    f = implemented_function('f', lambda x: x ** 2)
++    g = implemented_function('g', lambda x: 2 * x)
++    assert str(f(g(2)).evalf()) == '16.0000000000000'

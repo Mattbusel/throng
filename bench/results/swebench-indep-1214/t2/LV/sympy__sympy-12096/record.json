@@ -1,0 +1,121 @@
+{
+ "arm": "LV",
+ "instance_id": "sympy__sympy-12096",
+ "wall_s": 183.9,
+ "timed_out": false,
+ "exit_code": 0,
+ "throng_status": "verified",
+ "winner": "w-0",
+ "claimed_done": true,
+ "claim_source": "throng engine verdict (status verified)",
+ "patch_files": [
+  "sympy/core/function.py",
+  "sympy/core/tests/test_evalf.py"
+ ],
+ "patch_bytes": 1990,
+ "workers": [
+  {
+   "agent": "e-0",
+   "state": "done",
+   "claim_line": true,
+   "turns": 9,
+   "tool_calls": 8,
+   "tokens_total": 121478,
+   "tokens_exact": true,
+   "assistant_messages": 8,
+   "cost_equiv_usd": 0.0041,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Read": 2,
+    "Edit": 2,
+    "Bash": 3,
+    "Grep": 1
+   }
+  },
+  {
+   "agent": "v-0",
+   "state": "done",
+   "claim_line": null,
+   "turns": 3,
+   "tool_calls": 2,
+   "tokens_total": 27298,
+   "tokens_exact": true,
+   "assistant_messages": 3,
+   "cost_equiv_usd": 0.0184,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Bash": 2
+   }
+  },
+  {
+   "agent": "w-0",
+   "state": "VERIFIED",
+   "claim_line": true,
+   "turns": 17,
+   "tool_calls": 16,
+   "tokens_total": 317298,
+   "tokens_exact": true,
+   "assistant_messages": 17,
+   "cost_equiv_usd": 0.0093,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Grep": 1,
+    "Read": 2,
+    "Bash": 9,
+    "Edit": 4
+   }
+  }
+ ],
+ "tokens": {
+  "input_tokens": 56,
+  "output_tokens": 12298,
+  "cache_read_input_tokens": 433870,
+  "cache_creation_input_tokens": 19850,
+  "cache_write_5m": 0,
+  "cache_write_1h": 19850
+ },
+ "tokens_total": 466074,
+ "cost_equiv_usd": 0.0318,
+ "claude_reported_cost_usd": 0.0318,
+ "model": "sonnet",
+ "test_runs": {
+  "count": 10,
+  "seconds": 74.6
+ },
+ "run_dir": "C:\\Users\\Matthew\\sbw\\t2\\th\\runs\\s61652632",
+ "acceptance": {
+  "model": "claude-code/sonnet",
+  "files": [
+   "sympy/core/tests/test_evalf_imp_acceptance.py"
+  ],
+  "failing_on_base": [
+   "sympy/core/tests/test_evalf_imp_acceptance.py:test_imp_evalf_with_symbol_and_sum",
+   "sympy/core/tests/test_evalf_imp_acceptance.py:test_nested_imp_evalf",
+   "sympy/core/tests/test_evalf_imp_acceptance.py:test_nested_imp_evalf_deep_and_generated",
+   "test_nested_imp_evalf",
+   "test_nested_imp_evalf_deep_and_generated"
+  ],
+  "active": true,
+  "note": "",
+  "rejected": 0,
+  "accepted": 1,
+  "tokens": 26725,
+  "cost_usd": 0.0
+ },
+ "started_at": 1797261651.8030145,
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 2,
+  "proof_gate": true,
+  "ladder": [
+   "claude-code/haiku",
+   "claude-code/sonnet"
+  ],
+  "verifier": "claude-code/sonnet"
+ }
+}

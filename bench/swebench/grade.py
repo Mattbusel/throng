@@ -25,7 +25,8 @@ from common import DATASET, RESULTS, WORK, _git, load_index, make_patch, task_id
 MODEL = {"A": "claude-code-alone", "B": "throng-fanout", "gold": "gold", "B-unverified": "throng-unverified",
          "A2": "claude-code-alone-proof", "B2": "throng-fanout-proof", "B2-unverified": "throng-proof-unverified",
          "C": "throng-solve", "C-unverified": "throng-solve-unverified",
-         "AH": "claude-code-alone-haiku", "L": "throng-ladder-proof", "L-unverified": "throng-ladder-unverified"}
+         "AH": "claude-code-alone-haiku", "L": "throng-ladder-proof", "L-unverified": "throng-ladder-unverified",
+         "LV": "throng-ladder-independent-verifier", "LV-unverified": "throng-ladder-independent-verifier-unverified"}
 
 
 def throng_patch_to_git(iid: str, text: str) -> str:
@@ -106,7 +107,8 @@ def main() -> int:
     for p in preds:
         old[p["instance_id"]] = p
     pf.write_text("".join(json.dumps(o) + "\n" for o in old.values()), encoding="utf-8")
-    run_id = f"{a.run}-{a.arm}"
+    # Docker container names allow [a-zA-Z0-9_.-] only (runs may be nested, e.g. suite/t1).
+    run_id = f"{a.run}-{a.arm}".replace("/", "_").replace("\\", "_")
     to_run = [p["instance_id"] for p in preds if p["model_patch"].strip()]
     if to_run:
         cmd = [sys.executable, str(Path(__file__).with_name("harness_win.py")), "-d", DATASET, "-s", "test",

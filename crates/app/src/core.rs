@@ -178,6 +178,10 @@ struct StartArgs {
     explorer_model: Option<String>,
     #[serde(default)]
     no_brief: bool,
+    /// Independent verifier as provider/model, or "off". Default: see
+    /// `default_verifier` (on with the default ladder).
+    #[serde(default)]
+    verifier: Option<String>,
 }
 
 fn d_pattern() -> String {
@@ -188,6 +192,13 @@ fn d_agents() -> usize {
 }
 fn d_kind() -> String {
     "ollama".into()
+}
+
+/// The default independent verifier that goes with the default ladder (None:
+/// off until a measured head-to-head shows it wins; docs/benchmarks.md).
+pub fn default_verifier(kind: &str) -> Option<&'static str> {
+    let _ = kind;
+    None
 }
 
 /// The default verified cost ladder of a provider when no model is pinned:
@@ -609,6 +620,26 @@ impl Core {
                     })
                     .collect();
             }
+        }
+        // Independent verifier: an explicit provider/model, "off", or the
+        // default that goes with the default ladder.
+        let verifier = match a.verifier.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+            Some("off") | Some("none") => None,
+            Some(v) => Some(throng_harness::session::config::ModelSpec::parse(v).ok_or_else(|| anyhow!("--verifier must be provider/model or off (got \"{v}\")"))?),
+            None if spec.pattern == Pattern::FanOut && !spec.ladder.is_empty() && a.ladder.is_empty() => {
+                default_verifier(&spec.provider.kind).and_then(throng_harness::session::config::ModelSpec::parse)
+            }
+            None => None,
+        };
+        if let Some(m) = verifier {
+            let mut pc = spec.provider.clone();
+            if m.provider != pc.kind {
+                pc.base_url = None;
+                pc.api_key = self.keys.lock().get(&m.provider).cloned();
+                pc.kind = m.provider.clone();
+            }
+            pc.model = m.model.clone();
+            spec.verifier = Some(pc);
         }
         spec.apply = a.apply;
         spec.items = a.items.filter(|s| !s.is_empty());

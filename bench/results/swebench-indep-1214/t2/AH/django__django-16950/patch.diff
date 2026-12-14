@@ -1,0 +1,82 @@
+diff --git a/django/forms/models.py b/django/forms/models.py
+index 3fa04b8..f11c489 100644
+--- a/django/forms/models.py
++++ b/django/forms/models.py
+@@ -1170,14 +1170,17 @@ class BaseInlineFormSet(BaseModelFormSet):
+         if self.fk.remote_field.field_name != self.fk.remote_field.model._meta.pk.name:
+             kwargs["to_field"] = self.fk.remote_field.field_name
+ 
+-        # If we're adding a new object, ignore a parent's auto-generated key
+-        # as it will be regenerated on the save request.
++        # If we're adding a new object, ignore a parent's auto-generated pk
++        # as it will be regenerated on the save request. Only the primary key
++        # is regenerated; a non-pk `to_field` with a default (e.g. a UUIDField)
++        # is not, so it must keep its value or the parent would be saved with
++        # NULL.
+         if self.instance._state.adding:
+             if kwargs.get("to_field") is not None:
+                 to_field = self.instance._meta.get_field(kwargs["to_field"])
+             else:
+                 to_field = self.instance._meta.pk
+-            if to_field.has_default():
++            if to_field.primary_key and to_field.has_default():
+                 setattr(self.instance, to_field.attname, None)
+ 
+         form.fields[name] = InlineForeignKeyField(self.instance, **kwargs)
+diff --git a/tests/model_formsets/test_uuid.py b/tests/model_formsets/test_uuid.py
+index 2097bde..76ad691 100644
+--- a/tests/model_formsets/test_uuid.py
++++ b/tests/model_formsets/test_uuid.py
+@@ -80,14 +80,47 @@ class InlineFormsetTests(TestCase):
+         formset = FormSet()
+         self.assertIsNone(formset.forms[0].fields["parent"].initial)
+ 
+-    def test_inlineformset_factory_nulls_default_pks_alternate_key_relation(self):
++    def test_inlineformset_factory_keeps_default_alternate_key(self):
+         """
+-        #24958 - Variant of test_inlineformset_factory_nulls_default_pks for
+-        the case of a parent object with a UUID alternate key and a child
+-        object that relates to that alternate key.
++        Variant of test_inlineformset_factory_nulls_default_pks for the case
++        of a parent object with a UUID alternate key and a child object that
++        relates to that alternate key. The alternate key is not regenerated on
++        save, so the parent's default value must be kept (not nulled), or the
++        parent would be saved with NULL and the child could not reference it.
+         """
+         FormSet = inlineformset_factory(
+             ParentWithUUIDAlternateKey, ChildRelatedViaAK, fields="__all__"
+         )
+         formset = FormSet()
+-        self.assertIsNone(formset.forms[0].fields["parent"].initial)
++        parent = formset.instance
++        self.assertIsNotNone(parent.uuid)
++        self.assertEqual(formset.forms[0].fields["parent"].initial, parent.uuid)
++
++    def test_inlineformset_save_new_parent_alternate_key(self):
++        """
++        A new parent with a UUID alternate key saved together with an inline
++        child keeps its default value (regression test for Django admin
++        inlines failing with a NULL alternate key).
++        """
++        parent = ParentWithUUIDAlternateKey(name="parent")
++        original_uuid = parent.uuid
++        FormSet = inlineformset_factory(
++            ParentWithUUIDAlternateKey, ChildRelatedViaAK, fields="__all__"
++        )
++        formset = FormSet(
++            {
++                "childrelatedviaak_set-TOTAL_FORMS": 1,
++                "childrelatedviaak_set-INITIAL_FORMS": 0,
++                "childrelatedviaak_set-MAX_NUM_FORMS": "",
++                "childrelatedviaak_set-0-name": "child",
++                "childrelatedviaak_set-0-parent": str(original_uuid),
++            },
++            instance=parent,
++        )
++        self.assertTrue(formset.is_valid(), formset.errors)
++        parent.save()
++        children = formset.save()
++        self.assertEqual(len(children), 1)
++        parent.refresh_from_db()
++        self.assertEqual(parent.uuid, original_uuid)
++        self.assertEqual(children[0].parent, parent)

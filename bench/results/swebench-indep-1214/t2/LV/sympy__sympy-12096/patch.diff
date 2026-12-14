@@ -1,0 +1,50 @@
+diff --git a/sympy/core/function.py b/sympy/core/function.py
+index 1b8005e..cb8469d 100644
+--- a/sympy/core/function.py
++++ b/sympy/core/function.py
+@@ -507,7 +507,20 @@ class Function(Application, Expr):
+             func = getattr(mpmath, fname)
+         except (AttributeError, KeyError):
+             try:
+-                return Float(self._imp_(*self.args), prec)
++                res = self._imp_(*self.args)
++            except (AttributeError, TypeError, ValueError):
++                return
++            if isinstance(res, Basic):
++                # The implementation returned a symbolic expression, e.g.
++                # f(g(2)) with f = x**2 gives g(2)**2. If it is numeric,
++                # evaluate it recursively so that nested implemented
++                # functions are evaluated too.
++                if not res.is_number:
++                    return
++                from mpmath.libmp import prec_to_dps
++                return res.evalf(prec_to_dps(prec))
++            try:
++                return Float(res, prec)
+             except (AttributeError, TypeError, ValueError):
+                 return
+ 
+diff --git a/sympy/core/tests/test_evalf.py b/sympy/core/tests/test_evalf.py
+index 1d63f9e..d7348d8 100644
+--- a/sympy/core/tests/test_evalf.py
++++ b/sympy/core/tests/test_evalf.py
+@@ -328,6 +328,19 @@ def test_implemented_function_evalf():
+     del f._imp_     # XXX: due to caching _imp_ would influence all other tests
+ 
+ 
++def test_implemented_function_evalf_recursive():
++    from sympy.utilities.lambdify import implemented_function
++    f = implemented_function('f', lambda x: x ** 2)
++    g = implemented_function('g', lambda x: 2 * x)
++    assert f(2).evalf() == 4
++    assert g(2).evalf() == 4
++    assert f(g(2)).evalf() == 16
++    assert f(g(f(2))).evalf() == 64
++    assert abs(f(g(2)).evalf(30) - 16) < 1e-25
++    del f._imp_
++    del g._imp_
++
++
+ def test_evaluate_false():
+     for no in [0, False]:
+         assert Add(3, 2, evaluate=no).is_Add

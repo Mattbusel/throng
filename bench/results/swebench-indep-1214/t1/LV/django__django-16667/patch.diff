@@ -1,0 +1,62 @@
+diff --git a/django/forms/widgets.py b/django/forms/widgets.py
+index 842b73e..f4bc74b 100644
+--- a/django/forms/widgets.py
++++ b/django/forms/widgets.py
+@@ -1157,7 +1157,7 @@ class SelectDateWidget(Widget):
+             input_format = formats.sanitize_strftime_format(input_format)
+             try:
+                 date_value = datetime.date(int(y), int(m), int(d))
+-            except ValueError:
++            except (ValueError, OverflowError):
+                 # Return pseudo-ISO dates with zeros for any unselected values,
+                 # e.g. '2017-0-23'.
+                 return "%s-%s-%s" % (y or 0, m or 0, d or 0)
+diff --git a/tests/forms_tests/widget_tests/test_selectdatewidget.py b/tests/forms_tests/widget_tests/test_selectdatewidget.py
+index cfcd037..e1ee357 100644
+--- a/tests/forms_tests/widget_tests/test_selectdatewidget.py
++++ b/tests/forms_tests/widget_tests/test_selectdatewidget.py
+@@ -610,6 +610,10 @@ class SelectDateWidgetTest(WidgetTest):
+             ((None, "12", "1"), None),
+             (("2000", None, "1"), None),
+             (("2000", "12", None), None),
++            # Integers too large for datetime.date raise OverflowError.
++            (("1234567821345678", "1", "1"), "1234567821345678-1-1"),
++            (("2000", "99999999999999999999", "1"), "2000-99999999999999999999-1"),
++            (("2000", "12", "-99999999999999999999"), "2000-12--99999999999999999999"),
+         ]
+         for values, expected in tests:
+             with self.subTest(values=values):
+@@ -621,6 +625,33 @@ class SelectDateWidgetTest(WidgetTest):
+                     self.widget.value_from_datadict(data, {}, "field"), expected
+                 )
+ 
++    def test_value_from_datadict_overflow_does_not_raise(self):
++        # Year/month/day values larger than sys.maxsize make datetime.date()
++        # raise OverflowError rather than ValueError.
++        data = {
++            "field_year": "1234567821345678",
++            "field_month": "1",
++            "field_day": "1",
++        }
++        self.assertEqual(
++            self.widget.value_from_datadict(data, {}, "field"),
++            "1234567821345678-1-1",
++        )
++
++    def test_overflow_is_form_validation_error(self):
++        class SelectDateForm(Form):
++            field = DateField(widget=SelectDateWidget())
++
++        form = SelectDateForm(
++            {
++                "field_year": "1234567821345678",
++                "field_month": "1",
++                "field_day": "1",
++            }
++        )
++        self.assertFalse(form.is_valid())
++        self.assertIn("field", form.errors)
++
+     def test_value_omitted_from_data(self):
+         self.assertIs(self.widget.value_omitted_from_data({}, {}, "field"), True)
+         self.assertIs(

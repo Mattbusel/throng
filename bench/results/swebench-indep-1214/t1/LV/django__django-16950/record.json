@@ -1,0 +1,98 @@
+{
+ "arm": "LV",
+ "instance_id": "django__django-16950",
+ "wall_s": 207.9,
+ "timed_out": false,
+ "exit_code": 2,
+ "throng_status": "unverified",
+ "winner": "w-0",
+ "claimed_done": false,
+ "claim_source": "throng engine verdict (status verified)",
+ "patch_files": [],
+ "patch_bytes": 0,
+ "workers": [
+  {
+   "agent": "v-0",
+   "state": "done",
+   "claim_line": null,
+   "turns": 7,
+   "tool_calls": 6,
+   "tokens_total": 67821,
+   "tokens_exact": true,
+   "assistant_messages": 6,
+   "cost_equiv_usd": 0.0581,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Bash": 5,
+    "Write": 1
+   }
+  },
+  {
+   "agent": "w-0",
+   "state": "VERIFIED",
+   "claim_line": true,
+   "turns": 17,
+   "tool_calls": 16,
+   "tokens_total": 232840,
+   "tokens_exact": true,
+   "assistant_messages": 11,
+   "cost_equiv_usd": 0.0116,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Bash": 3,
+    "Glob": 1,
+    "Grep": 6,
+    "Read": 4,
+    "Edit": 2
+   }
+  }
+ ],
+ "tokens": {
+  "input_tokens": 34,
+  "output_tokens": 12985,
+  "cache_read_input_tokens": 259056,
+  "cache_creation_input_tokens": 28586,
+  "cache_write_5m": 0,
+  "cache_write_1h": 28586
+ },
+ "tokens_total": 300661,
+ "cost_equiv_usd": 0.0697,
+ "claude_reported_cost_usd": 0.0697,
+ "model": "sonnet",
+ "test_runs": {
+  "count": 5,
+  "seconds": 42.3
+ },
+ "run_dir": "C:\\Users\\Matthew\\sbw\\t1\\th\\runs\\s63946258",
+ "acceptance": {
+  "model": "claude-code/sonnet",
+  "files": [
+   "tests/model_formsets/test_uuid_acceptance.py"
+  ],
+  "failing_on_base": [
+   "test_save_new_parent_and_child",
+   "test_save_new_parent_and_child (model_formsets.test_uuid_acceptance.UUIDAlternateKeyInlineAcceptanceTests.test_save_new_parent_and_child)"
+  ],
+  "active": true,
+  "note": "",
+  "rejected": 0,
+  "accepted": 1,
+  "tokens": 100066,
+  "cost_usd": 0.0
+ },
+ "started_at": 1797263940.9018836,
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 2,
+  "proof_gate": true,
+  "ladder": [
+   "claude-code/haiku",
+   "claude-code/sonnet"
+  ],
+  "verifier": "claude-code/sonnet"
+ }
+}

@@ -159,6 +159,24 @@ What it says, without spin:
 - Against Claude Code on haiku, the ladder did not win. Haiku's proof-gated changes passed throng's check on 9 of 10 runs, so the ladder escalated once. Two of those verified changes still failed the hidden tests: a reproduction test the agent writes itself does not prove the issue is fixed. The extra cost is the explorer and the proof runs.
 - Ten runs is small: one task moves a rate by 10 points. Results: `bench/results/swebench-ladder-1214/` (grades, records, patches); table from `bench/swebench/h2h_ladder.py v3t1 v3t2`.
 
+### Independent verifier on SWE-bench Verified (Dec 14 2026, partial run, stopped early)
+
+The arm LV is the ladder (L) plus `--verifier claude-code/sonnet`. Sonnet writes acceptance tests from the issue text alone, alongside wave 1 and blind to every fix. The tests are used only if they fail on the untouched repo. A worker change that passes its own proof-mode check must also pass them. The plan was 15 tasks x 2 trials. The run was stopped by a change of priorities after the first 6 tasks of `bench/swebench/tasks.txt` (2 trials each). The A, AH and L rows for the first 5 tasks reuse the `swebench-ladder-1214` records (same settings). Everything was graded with the official harness.
+
+| arm | resolved | said done | false done | cost-equivalent | $ per resolved |
+|---|---|---|---|---|---|
+| Claude Code + sonnet | 4/12 | 12 | 8/12 (67%) | $0.40 | $0.101 |
+| Claude Code + haiku | 6/12 | 12 | 6/12 (50%) | $0.11 | $0.019 |
+| throng ladder (proof gate) | 5/12 | 11 | 6/11 (55%) | $0.35 | $0.070 |
+| ladder + independent verifier | 5/12 | 11 | 6/11 (55%) | $1.08 | $0.215 |
+
+What it says:
+- No measured gain. LV matched L on resolved (1 win, 1 loss) and on false "done", at about 3x the cost. It did not beat Claude Code + haiku.
+- The verifier's tests reproduced the issue on 12 of 12 runs. They rejected 2 changes that had passed their own proof check: on sympy-12096 it caught a real regression (`test_evalf_bugs`), and the escalated fix resolved the task. But they accepted 6 changes that still fail the hidden tests: blind tests from the issue text missed the same edge cases.
+- Twelve runs is small. The verifier stays off by default (`core::default_verifier`).
+
+Results: `bench/results/swebench-indep-1214/` (records with the `acceptance` report, patches, grades); table from `bench/swebench/h2h_ladder.py swebench-indep-1214/t1 swebench-indep-1214/t2`.
+
 ## Engine benchmark (earlier, same repo)
 
 `docs/bench/engine-5.json` vs `docs/bench/naive-5.json`: 5 agents checking one Rust workspace (1,770 tests) for 4 rounds. Shared engine: 171 s wall, 1,730 s CPU. Five separate worktrees: 1,037 s wall, 7,659 s CPU. 6.0x less wall time, 4.4x less CPU.

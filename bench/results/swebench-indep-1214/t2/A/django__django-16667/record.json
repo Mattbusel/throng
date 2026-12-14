@@ -1,0 +1,50 @@
+{
+ "arm": "A",
+ "instance_id": "django__django-16667",
+ "wall_s": 10.6,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "django/forms/widgets.py"
+ ],
+ "patch_bytes": 629,
+ "turns": 4,
+ "tool_calls": 3,
+ "tokens": {
+  "input_tokens": 6,
+  "output_tokens": 530,
+  "cache_read_input_tokens": 23770,
+  "cache_creation_input_tokens": 2779,
+  "cache_write_5m": 0,
+  "cache_write_1h": 2779
+ },
+ "tokens_total": 27085,
+ "cost_equiv_usd": 0.0188,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.018805,
+ "model": "claude-sonnet-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 1,
+  "Edit": 1,
+  "Bash": 1
+ },
+ "test_runs": {
+  "count": 1,
+  "seconds": 4.2
+ },
+ "final_text": "I changed `SelectDateWidget.value_from_datadict` in `django/forms/widgets.py` to catch `OverflowError` as well as `ValueError`. A huge year such as `1234567821345678` now takes the existing invalid-date path. That path returns the pseudo-ISO string, so `is_valid()` returns False instead of crashing. I didn't add a test for the overflow case. `swebench-test` ended with RESULT: PASS (26 tests).\n\nDONE",
+ "started_at": 1797259389.7340825,
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": false,
+  "ladder": null
+ }
+}

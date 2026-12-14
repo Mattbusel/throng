@@ -1,0 +1,69 @@
+diff --git a/lib/matplotlib/axes/_base.py b/lib/matplotlib/axes/_base.py
+index 5203e32..3496b03 100644
+--- a/lib/matplotlib/axes/_base.py
++++ b/lib/matplotlib/axes/_base.py
+@@ -2451,15 +2451,14 @@ class _AxesBase(martist.Artist):
+         """
+         Recompute the data limits based on current artists.
+ 
+-        At present, `.Collection` instances are not supported.
+-
+         Parameters
+         ----------
+         visible_only : bool, default: False
+             Whether to exclude invisible artists.
+         """
+-        # Collections are deliberately not supported (yet); see
+-        # the TODO note in artists.py.
++        # Otherwise, the limits would be reset and any artist that is not
++        # handled below (e.g. a fill_between PolyCollection, which is added
++        # with autolim=False) would silently stop contributing to them.
+         self.dataLim.ignore(True)
+         self.dataLim.set_points(mtransforms.Bbox.null().get_points())
+         self.ignore_existing_data_limits = True
+@@ -2472,6 +2471,17 @@ class _AxesBase(martist.Artist):
+                     self._update_patch_limits(artist)
+                 elif isinstance(artist, mimage.AxesImage):
+                     self._update_image_limits(artist)
++                elif isinstance(artist, mcoll.Collection):
++                    self._update_collection_limits(artist)
++
++    def _update_collection_limits(self, collection):
++        """Update the data limits for the given collection."""
++        # Mirror the logic of `add_collection(autolim=True)`.
++        datalim = collection.get_datalim(self.transData)
++        points = datalim.get_points()
++        if not np.isinf(datalim.minpos).all():
++            points = np.concatenate([points, [datalim.minpos]])
++        self.update_datalim(points)
+ 
+     def update_datalim(self, xys, updatex=True, updatey=True):
+         """
+diff --git a/lib/matplotlib/tests/test_axes.py b/lib/matplotlib/tests/test_axes.py
+index 4f01752..46b748c 100644
+--- a/lib/matplotlib/tests/test_axes.py
++++ b/lib/matplotlib/tests/test_axes.py
+@@ -6562,6 +6562,23 @@ def test_remove_shared_axes_relim():
+     assert_array_equal(ax_lst[0][1].get_xlim(), orig_xlim)
+ 
+ 
++def test_twinx_stackplot_keeps_datalim():
++    # Plotting on a twin Axes with categorical x triggers a relim of the
++    # shared axes; the stackplot (PolyCollection) on ax1 must keep its limits.
++    index = ['16 May', '17 May']
++    values1 = [-22.717708333333402, 26.584999999999937]
++    values2 = [-0.08501399999999998, -2.9833019999999966]
++
++    fig, ax1 = plt.subplots()
++    ax1.stackplot(index, values1)
++    before = ax1.dataLim.intervaly.copy()
++    ax2 = ax1.twinx()
++    ax2.plot(index, values2)
++    assert np.all(np.isfinite(ax1.dataLim.get_points()))
++    assert_allclose(ax1.dataLim.intervaly, before)
++    assert_allclose(ax2.dataLim.intervaly, [-2.983302, -0.085014])
++
++
+ def test_shared_axes_autoscale():
+     l = np.arange(-80, 90, 40)
+     t = np.random.random_sample((l.size, l.size))

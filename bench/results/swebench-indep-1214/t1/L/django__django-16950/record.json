@@ -1,0 +1,66 @@
+{
+ "arm": "L",
+ "instance_id": "django__django-16950",
+ "wall_s": 228.2,
+ "timed_out": false,
+ "exit_code": 0,
+ "throng_status": "verified",
+ "winner": "w-0",
+ "claimed_done": true,
+ "claim_source": "throng engine verdict (status verified)",
+ "patch_files": [
+  "django/forms/models.py",
+  "tests/inline_formsets/models.py",
+  "tests/inline_formsets/tests.py"
+ ],
+ "patch_bytes": 5080,
+ "workers": [
+  {
+   "agent": "w-0",
+   "state": "VERIFIED",
+   "claim_line": true,
+   "turns": 21,
+   "tool_calls": 20,
+   "tokens_total": 597433,
+   "tokens_exact": true,
+   "assistant_messages": 18,
+   "cost_equiv_usd": 0.0246,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Bash": 12,
+    "Edit": 6,
+    "Read": 2
+   }
+  }
+ ],
+ "tokens": {
+  "input_tokens": 36,
+  "output_tokens": 23447,
+  "cache_read_input_tokens": 536532,
+  "cache_creation_input_tokens": 37418,
+  "cache_write_5m": 0,
+  "cache_write_1h": 37418
+ },
+ "tokens_total": 597433,
+ "cost_equiv_usd": 0.0246,
+ "claude_reported_cost_usd": 0.0246,
+ "model": "sonnet",
+ "test_runs": {
+  "count": 4,
+  "seconds": 25.3
+ },
+ "run_dir": "runs/s59387250",
+ "started_at": 1797259384.0333993,
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 2,
+  "proof_gate": true,
+  "ladder": [
+   "claude-code/haiku",
+   "claude-code/sonnet"
+  ]
+ }
+}

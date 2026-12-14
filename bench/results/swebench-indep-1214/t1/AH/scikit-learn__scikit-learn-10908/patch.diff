@@ -1,0 +1,48 @@
+diff --git a/sklearn/feature_extraction/tests/test_text.py b/sklearn/feature_extraction/tests/test_text.py
+index 22fbd3f..6c411ea 100644
+--- a/sklearn/feature_extraction/tests/test_text.py
++++ b/sklearn/feature_extraction/tests/test_text.py
+@@ -19,6 +19,7 @@ from sklearn.pipeline import Pipeline
+ from sklearn.svm import LinearSVC
+ 
+ from sklearn.base import clone
++from sklearn.exceptions import NotFittedError
+ 
+ import numpy as np
+ from numpy.testing import assert_array_almost_equal
+@@ -986,6 +987,18 @@ def test_vectorizer_vocab_clone():
+     assert_equal(vect_vocab_clone.vocabulary_, vect_vocab.vocabulary_)
+ 
+ 
++def test_countvectorizer_get_feature_names_with_vocabulary_no_fit():
++    # A user-provided vocabulary should allow get_feature_names without fit
++    vocabulary = ['and', 'document', 'first', 'is', 'one', 'second', 'the',
++                  'third', 'this']
++    vect = CountVectorizer(vocabulary=vocabulary)
++    assert_equal(vect.get_feature_names(), vocabulary)
++
++    # Without a vocabulary, the vectorizer must still raise NotFittedError
++    vect = CountVectorizer()
++    assert_raises(NotFittedError, vect.get_feature_names)
++
++
+ def test_vectorizer_string_object_as_input():
+     message = ("Iterable over raw text documents expected, "
+                "string object received.")
+diff --git a/sklearn/feature_extraction/text.py b/sklearn/feature_extraction/text.py
+index 9b1ebd6..ce26628 100644
+--- a/sklearn/feature_extraction/text.py
++++ b/sklearn/feature_extraction/text.py
+@@ -993,6 +993,12 @@ class CountVectorizer(BaseEstimator, VectorizerMixin):
+ 
+     def get_feature_names(self):
+         """Array mapping from feature integer indices to feature name"""
++        if not hasattr(self, 'vocabulary_'):
++            # A user-provided vocabulary is usable without fitting, so set
++            # vocabulary_ from it. Without one, _check_vocabulary raises
++            # NotFittedError as before.
++            self._validate_vocabulary()
++
+         self._check_vocabulary()
+ 
+         return [t for t, i in sorted(six.iteritems(self.vocabulary_),

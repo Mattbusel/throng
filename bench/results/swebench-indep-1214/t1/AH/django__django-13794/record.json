@@ -1,0 +1,53 @@
+{
+ "arm": "AH",
+ "instance_id": "django__django-13794",
+ "wall_s": 30.2,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "django/template/defaultfilters.py",
+  "tests/template_tests/filter_tests/test_add.py"
+ ],
+ "patch_bytes": 2493,
+ "turns": 12,
+ "tool_calls": 11,
+ "tokens": {
+  "input_tokens": 12,
+  "output_tokens": 5022,
+  "cache_read_input_tokens": 94065,
+  "cache_creation_input_tokens": 15353,
+  "cache_write_5m": 0,
+  "cache_write_1h": 15353
+ },
+ "tokens_total": 114452,
+ "cost_equiv_usd": 0.0065,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.00652345,
+ "model": "claude-haiku-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 2,
+  "Bash": 2,
+  "Read": 2,
+  "Edit": 5
+ },
+ "test_runs": {
+  "count": 1,
+  "seconds": 4.6
+ },
+ "final_text": "The `add` filter now concatenates a string with a lazy string instead of returning `''`.\n\n**Cause:** `add` tries `value + arg` as a fallback. `str + __proxy__` raises `TypeError`, because `lazy` proxies don't define `__radd__`, and the bare `except` then returned `''`.\n\n**Changes:**\n- `django/template/defaultfilters.py`: imported `Promise` and, in the fallback path of `add`, when both operands are `str` or `Promise`, return `str(value) + str(arg)`. Anything else still returns `''`, so non-string mixes behave as before.\n- `tests/template_tests/filter_tests/test_add.py`: added `test_add_lazy_string` (lazy on the right, left, and both sides, plus a non-string case that still returns `''`) and a template-level test `test_add08` for `{{ s1|add:lazy }}`.\n\n**Verification:** `swebench-test` returned `RESULT: PASS` with 26 tests run and none failing. I did not run the tests separately, so the output doesn't separately confirm that my new tests were among the 26.\n\nDONE",
+ "started_at": 1797264641.5579531,
+ "settings": {
+  "model": "haiku",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": false,
+  "ladder": null,
+  "verifier": null
+ }
+}

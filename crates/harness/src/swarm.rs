@@ -250,6 +250,11 @@ pub struct SwarmSpec {
     /// claude-code, else the main model.
     #[serde(default)]
     pub explorer: Option<ProviderConfig>,
+    /// Independent verifier (fan-out): a second model writes acceptance tests
+    /// from the goal alone, alongside wave 1 and blind to every fix. A worker
+    /// result is verified only if it also passes them. None = off.
+    #[serde(default)]
+    pub verifier: Option<ProviderConfig>,
 }
 
 fn yes() -> bool {
@@ -297,6 +302,7 @@ impl SwarmSpec {
             gate: None,
             shared_brief: false,
             explorer: None,
+            verifier: None,
         }
     }
 
@@ -313,6 +319,7 @@ impl SwarmSpec {
             Role::Reviewer => self.reviewer.as_ref(),
             Role::Reflector => self.reflector.as_ref(),
             Role::Explorer => self.explorer.as_ref(),
+            Role::Verifier => self.verifier.as_ref(),
         }
         .unwrap_or(&self.provider)
     }
@@ -412,6 +419,9 @@ pub struct SwarmResult {
     /// The brief came from the cache instead of an explorer run.
     #[serde(default)]
     pub brief_cached: bool,
+    /// The independent verifier's acceptance tests, when it ran.
+    #[serde(default)]
+    pub acceptance: Option<crate::acceptance::AcceptanceReport>,
     /// Solve: waves used, agents started, cost per phase, wave-1 proof.
     #[serde(default)]
     pub solve: Option<SolveReport>,
@@ -470,6 +480,11 @@ pub struct Swarm {
     /// The shared localization brief for this run, and what the explorer cost.
     brief: Mutex<Option<Arc<str>>>,
     explorer_usage: Mutex<(u64, f64, bool)>,
+    /// Independent verifier: its acceptance tests (base + test files) once
+    /// they reproduce the problem, its report, and the job writing them.
+    acceptance: Mutex<Option<WorkspaceState>>,
+    acceptance_report: Mutex<Option<crate::acceptance::AcceptanceReport>>,
+    acceptance_job: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 fn now_ms() -> u64 {
@@ -595,7 +610,7 @@ impl Swarm {
             });
         }
         let lane = ensure_lane(&sched, &spec.provider, spec.batch)?;
-        for p in [&spec.planner, &spec.worker, &spec.reviewer, &spec.reflector, &spec.explorer].into_iter().flatten().chain(spec.ladder.iter()) {
+        for p in [&spec.planner, &spec.worker, &spec.reviewer, &spec.reflector, &spec.explorer, &spec.verifier].into_iter().flatten().chain(spec.ladder.iter()) {
             ensure_lane(&sched, p, spec.batch)?;
         }
         let run_dir = engine.config().data_dir.join("runs").join(&id);
@@ -636,6 +651,9 @@ impl Swarm {
             start_from: Mutex::new(None),
             brief: Mutex::new(None),
             explorer_usage: Mutex::new((0, 0.0, false)),
+            acceptance: Mutex::new(None),
+            acceptance_report: Mutex::new(None),
+            acceptance_job: tokio::sync::Mutex::new(None),
         });
         let s2 = s.clone();
         s.guard.on_event(move |e| s2.emit(SwarmEvent::Guard { event: e.clone() }));
@@ -773,7 +791,7 @@ impl Swarm {
         let strategy = spec.strategy.map(|s| s.name.to_string());
         let mut r = if pc.kind == "claude-code" { crate::claude_code::run(spec, rt, &self.run_dir.join("work")).await } else { run_agent(spec, rt).await };
         r.strategy = strategy;
-        if self.spec.learn && !matches!(role, Role::Planner | Role::Reflector | Role::Explorer) {
+        if self.spec.learn && !matches!(role, Role::Planner | Role::Reflector | Role::Explorer | Role::Verifier) {
             self.learn_from(&r, &start, &task);
         }
         let path = self.run_dir.join(format!("{}.json", r.id));
@@ -860,6 +878,7 @@ impl Swarm {
                 explorer_tokens: explorer.0,
                 explorer_cost_usd: explorer.1,
                 brief_cached: explorer.2,
+                acceptance: self.acceptance_report.lock().clone(),
                 solve: self.solve_report.lock().clone(),
                 done_claims: done_counts(&self.snapshot.lock().agents).0,
                 false_done_caught: done_counts(&self.snapshot.lock().agents).1,
@@ -903,6 +922,12 @@ impl Swarm {
             }
         };
         let tree = repo::tree_summary(&base, 80);
+        if self.spec.verifier.is_some() && self.spec.pattern == Pattern::FanOut {
+            // Blind to every fix: it starts now, from the untouched code, and
+            // runs alongside the explorer and wave 1.
+            let (me, p, b) = (self.clone(), project.clone(), base.clone());
+            *self.acceptance_job.lock().await = Some(tokio::spawn(async move { me.write_acceptance(p, b).await }));
+        }
         if self.spec.shared_brief && matches!(self.spec.pattern, Pattern::FanOut | Pattern::Solve) {
             self.localize(&project, &base).await;
         }
@@ -934,6 +959,9 @@ impl Swarm {
             }
             Pattern::Solve => self.solve(&project, &base, &tree).await?,
         };
+        if let Some(h) = self.acceptance_job.lock().await.take() {
+            h.abort();
+        }
         // Final verification of what we would hand back.
         // Started from a given state: unchanged means no change.
         // test_edits = "locked": edits to existing test files are discarded.
@@ -955,6 +983,24 @@ impl Swarm {
             let r: Option<CheckResult> = self.engine.check(&project, &final_state, project.default_profile(), "coordinator", Priority::Blocking, false).await.ok();
             r.map(|r| CheckBrief::from(&r, "coordinator"))
         };
+        // Independent verifier: what is handed back must pass its acceptance tests too.
+        let acceptance = self.acceptance.lock().clone();
+        if let (Some(v), Some(acc)) = (verified.as_mut(), acceptance) {
+            if v.ok {
+                if let Ok(merged) = crate::acceptance::apply(&final_state, &base, &acc) {
+                    if let Ok(c) = self.engine.check(&project, &merged, project.default_profile(), "coordinator-acceptance", Priority::Blocking, false).await {
+                        if !c.ok {
+                            v.ok = false;
+                            v.outcome = "acceptance".into();
+                            v.summary = format!("{} - not verified, fails the independent acceptance tests", v.summary);
+                            summary = format!("{summary}\nnot verified: the change fails the independent acceptance tests written from the goal");
+                        } else {
+                            v.summary = format!("{} [independent acceptance tests: pass]", v.summary);
+                        }
+                    }
+                }
+            }
+        }
         // Test tampering: a green result reached by weakening tests is not verified.
         if let Some(v) = verified.as_mut() {
             let failing = match self.engine.check(&project, &WorkspaceState::new(project.base.clone()), project.default_profile(), "baseline", Priority::Blocking, false).await {
@@ -1094,7 +1140,7 @@ impl Swarm {
             patch,
             applied,
             verified,
-            agents: self.snapshot.lock().agents.iter().filter(|a| a.role != "explorer").count(),
+            agents: self.snapshot.lock().agents.iter().filter(|a| a.role != "explorer" && a.role != "verifier").count(),
             verified_agents,
             wall_ms: t0.elapsed().as_millis() as u64,
             tokens: self.budget.tokens(),
@@ -1108,6 +1154,7 @@ impl Swarm {
             explorer_tokens: explorer.0,
             explorer_cost_usd: explorer.1,
             brief_cached: explorer.2,
+            acceptance: self.acceptance_report.lock().clone(),
             solve: self.solve_report.lock().clone(),
             done_claims,
             false_done_caught,
@@ -1223,7 +1270,10 @@ impl Swarm {
             let model = self.wave_label(&forced);
             let mut this_wave: Vec<AgentResult> = Vec::new();
             while let Some(r) = set.join_next().await {
-                let Ok(r) = r else { continue };
+                let Ok(mut r) = r else { continue };
+                if r.state == AgentState::Verified && r.files_changed > 0 {
+                    self.accept(project, base, &mut r).await;
+                }
                 if r.state == AgentState::Verified && r.files_changed > 0 && winner.is_none() && self.spec.stop_on_first {
                     self.log(format!("{} produced the first verified result; stopping the others", r.id));
                     winner = Some(r.clone());
@@ -1261,6 +1311,100 @@ impl Swarm {
                 let st = best.map(|b| b.final_state.clone()).unwrap_or_else(|| base.clone());
                 Ok((st, None, 0, format!("no agent produced a verified change ({} agents ran)\n{}", done.len(), waves).trim_end().to_string()))
             }
+        }
+    }
+
+    /// Independent verifier: a second model writes acceptance tests from the
+    /// goal alone, on the untouched code. They become a gate only if they
+    /// fail there (they reproduce the problem).
+    async fn write_acceptance(self: Arc<Self>, project: Arc<throng_engine::Project>, base: WorkspaceState) {
+        let Some(pc) = self.spec.verifier.clone() else { return };
+        let label = crate::session::routing::label_pc(&pc);
+        self.log(format!("independent verifier: {label} writes acceptance tests from the goal alone"));
+        let mut spec = self.spec_for(0, Role::Verifier, crate::acceptance::task(&self.spec.goal), base.clone(), vec![], String::new());
+        spec.verify = false;
+        spec.brief = None;
+        self.forced_pc.lock().insert(spec.id.clone(), pc);
+        let r = self.run_one(spec, project.clone(), self.cancel.clone()).await;
+        let mut rep = crate::acceptance::AcceptanceReport { model: label, tokens: r.tokens, ..Default::default() };
+        rep.cost_usd = blended_cost(self.spec.verifier.as_ref().unwrap_or(&self.spec.provider), r.tokens, false);
+        let files = crate::acceptance::test_files(&base, &r.final_state);
+        rep.files = files.clone();
+        if files.is_empty() {
+            rep.note = format!("the verifier wrote no test files{}", r.error.as_ref().map(|e| format!(" ({e})")).unwrap_or_default());
+        } else {
+            let acc = crate::acceptance::overlay(&base, &r.final_state, &files);
+            // Kept with the run, so the user can read (and adopt) the tests that judged the result.
+            for f in &files {
+                if let Ok(b) = acc.read(f) {
+                    let dest = self.run_dir.join("acceptance").join(f);
+                    if let Some(parent) = dest.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    let _ = std::fs::write(dest, b);
+                }
+            }
+            match self.engine.check(&project, &acc, project.default_profile(), "acceptance-base", Priority::Blocking, false).await {
+                Ok(c) if c.ok => rep.note = "its tests pass on the untouched code, so they do not reproduce the problem".into(),
+                Ok(c) => {
+                    let g = crate::agent::Grade::of(&c);
+                    if g.failing.is_empty() {
+                        rep.note = "its tests did not run on the untouched code".into();
+                    } else {
+                        rep.failing_on_base = g.failing.iter().cloned().collect();
+                        rep.active = true;
+                        *self.acceptance.lock() = Some(acc);
+                    }
+                }
+                Err(e) => rep.note = format!("could not run its tests: {e:#}"),
+            }
+        }
+        if rep.active {
+            self.log(format!("independent verifier: {} acceptance test(s) in {} fail on the untouched code; results must pass them", rep.failing_on_base.len(), rep.files.join(", ")));
+        } else {
+            self.log(format!("independent verifier: not used ({})", rep.note));
+        }
+        *self.acceptance_report.lock() = Some(rep);
+    }
+
+    /// A result that passed its own check must also pass the independent
+    /// acceptance tests; if it does not, it is rejected with their failures.
+    async fn accept(self: &Arc<Self>, project: &Arc<throng_engine::Project>, base: &WorkspaceState, r: &mut AgentResult) {
+        {
+            let mut job = self.acceptance_job.lock().await;
+            if let Some(h) = job.take() {
+                self.log(format!("{} passed its check; waiting for the independent verifier", r.id));
+                let _ = h.await;
+            }
+        }
+        let Some(acc) = self.acceptance.lock().clone() else { return };
+        let merged = match crate::acceptance::apply(&r.final_state, base, &acc) {
+            Ok(m) => m,
+            Err(e) => {
+                self.log(format!("{}: acceptance tests not applied ({e}); judged on its own check", r.id));
+                return;
+            }
+        };
+        match self.engine.check_accept(project, &merged, project.default_profile(), &format!("{}-acceptance", r.id), Priority::Blocking).await {
+            Ok(c) if c.ok => {
+                self.log(format!("{} passes the independent acceptance tests", r.id));
+                if let Some(rep) = self.acceptance_report.lock().as_mut() {
+                    rep.accepted += 1;
+                }
+            }
+            Ok(c) => {
+                let failing: Vec<String> = crate::agent::Grade::of(&c).failing.into_iter().take(6).collect();
+                self.log(format!("{} passed its own check but fails the independent acceptance tests: {}", r.id, failing.join(", ")));
+                self.emit(SwarmEvent::Check { agent: r.id.clone(), check: CheckBrief::from(&c, &r.id) });
+                self.emit(SwarmEvent::AgentState { agent: r.id.clone(), state: AgentState::Failed, detail: "fails the independent acceptance tests".into() });
+                r.state = AgentState::Failed;
+                r.error = Some("passed its own check but fails the independent acceptance tests written from the goal".into());
+                r.check = Some(c);
+                if let Some(rep) = self.acceptance_report.lock().as_mut() {
+                    rep.rejected += 1;
+                }
+            }
+            Err(e) => self.log(format!("{}: acceptance check did not run ({e:#}); judged on its own check", r.id)),
         }
     }
 
