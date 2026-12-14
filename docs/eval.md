@@ -47,7 +47,9 @@ Each line of `tasks.jsonl`: `{"id", "prompt", "answer"?, "tests"?, "public_tests
 `tests` and `answer` are hidden: arms get the task without them. `public_tests`
 may be used by arms.
 
-Python runs with `python -I` in a fresh temp folder, inside a job that kills
+Python runs with `python -E` in a fresh temp folder (environment variables
+ignored; user site packages visible, so an answer may import what the session
+prompt names, such as numpy), inside a job that kills
 the whole process tree on timeout, with proxy and credential variables removed.
 This is **not** a network or file system sandbox; run untrusted suites and
 models in a container or VM. `THRONG_PYTHON` picks the interpreter.

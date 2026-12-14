@@ -213,3 +213,17 @@ fn ladder_specs_parse() {
     let p = retry_prompt("Do it.", Some("print(1)\n"), "test 0 failed");
     assert!(p.starts_with("Do it.") && p.contains("print(1)") && p.contains("test 0 failed"));
 }
+
+#[tokio::test]
+async fn the_checker_imports_what_the_session_python_can() {
+    // Sessions are told numpy is available and their Python sees user site
+    // packages; the checker must see the same, or a correct numpy answer fails.
+    let Some(py) = eval::python::find() else { return };
+    let has_numpy = std::process::Command::new(&py).args(["-E", "-c", "import numpy"]).status().map(|s| s.success()).unwrap_or(false);
+    if !has_numpy {
+        eprintln!("skipping: numpy is not importable");
+        return;
+    }
+    let r = eval::python::run("import numpy as np\nprint(int(np.int64(2) + 3))\n", "", None, std::time::Duration::from_secs(60)).await.unwrap();
+    assert_eq!((r.exit_code, r.stdout.trim()), (0, "5"));
+}

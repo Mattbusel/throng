@@ -1,4 +1,5 @@
-//! Model-written Python, run with `python -I` in a fresh temp folder inside an
+//! Model-written Python, run with `python -E` (checkers, sessions) or `-I`
+//! (evidence scripts) in a fresh temp folder inside an
 //! engine job object, so a timeout kills the whole process tree. Proxy and
 //! credential variables are removed before the code runs.
 
@@ -75,9 +76,13 @@ pub async fn run_isolated(code: &str, timeout: Duration) -> Result<(PyRun, Strin
 }
 
 /// Run `code` with `stdin`; `marker` is a file name to look for afterwards.
+/// The checkers use this. Like the sessions' own Python ([`run_in`]), user
+/// site packages are visible (`-E`, not `-I`): an answer that imports a
+/// library the session prompt names (numpy, scipy, ...) is checked with the
+/// same interpreter environment it was written and tested in.
 pub async fn run(code: &str, stdin: &str, marker: Option<&str>, timeout: Duration) -> Result<PyRun> {
     let dir = tempfile::tempdir()?;
-    let (mut r, _) = exec(dir.path(), code, stdin, &["-I", "-X", "utf8"], timeout).await?;
+    let (mut r, _) = exec(dir.path(), code, stdin, &["-E", "-X", "utf8"], timeout).await?;
     r.marked = marker.is_some_and(|m| dir.path().join(m).exists());
     Ok(r)
 }
