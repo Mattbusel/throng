@@ -109,6 +109,41 @@ venv\Scripts\python bench\swebench\export.py --run v2                  # SWE-ben
 - Output tokens of workers stopped before they finished are a lower bound (input and cache tokens are exact).
 - A on 14 tasks and B, A2, B2 come from the first pass (`v1`); A and C on the other tasks ran in the second pass with the same settings. Throng arms used the lane-g build (v0.3.0 plus the two env flags above).
 
+## Verified cost ladder vs Claude Code (LiveCodeBench v6, AtCoder, Dec 14 2026)
+
+One question: does a cheap model with throng's check finish more tasks, at lower cost and with fewer false "done"s, than Claude Code on sonnet alone?
+
+All runs use `throng eval` with 30 AtCoder medium and hard problems (stdin/stdout) from LiveCodeBench `code_generation_lite` test6.jsonl (Jan to Apr 2025). The selection is fixed by seed 20261214 in `bench/eval/lcb/build.py` (12 medium, 18 hard; ids in `bench/eval/lcb/tasks.txt`). Hidden tests are the dataset's private and public tests, about 43 per problem. Public tests are the statement's samples. Every arm gets the same prompt, the same 40-turn cap, a 1,200 s session cap and a $3 list-price budget per task. Claude Code runs with `--setting-sources project`. Models: `claude-code/haiku` and `claude-code/sonnet` on a Claude subscription. "$" is the `total_cost_usd` Claude Code reports, at list price; nothing was billed. All runs are on one Windows PC, one trial per arm.
+
+| arm | pass (hidden tests) | said done | false done | $/task | $/pass | p50 s |
+|---|---|---|---|---|---|---|
+| Claude Code + sonnet (`agent:40`) | 24/30 (80.0%) | 30 | 6/30 (20.0%) | 0.0320 | 0.0400 | 13 |
+| Claude Code + haiku (`agent:40`) | 29/30 (96.7%) | 30 | 1/30 (3.3%) | 0.0087 | 0.0090 | 33 |
+| throng `ladder:40` (haiku, then sonnet) | 26/30 (86.7%) | 30 | 4/30 (13.3%) | 0.0086 | 0.0099 | 33 |
+| throng `ladder-stress:40`, first version (60 s kit cap) | 26/30 (86.7%) | 30 | 4/30 (13.3%) | 0.0104 | 0.0120 | 49 |
+| throng `ladder-stress:40` (cases bounded at 40 s) | 28/30 (93.3%) | 30 | 2/30 (6.7%) | 0.0106 | 0.0114 | 67 |
+
+Paired with Claude Code + sonnet on the same 30 tasks: `ladder-stress` won 4 and lost 0 (sign test p = 0.125). It had 2 false "done"s to sonnet's 6, at $0.32 against $0.96 in total. That is 3.5x less per task passed.
+
+What the numbers say:
+- Against Claude Code on sonnet, the verified ladder passed more tasks (4/0), said "done" wrongly a third as often, and cost about a third as much. The pass and false-done differences are 2 to 4 tasks out of 30; they are not significant at this size. The cost difference holds on every arm.
+- Against Claude Code on haiku alone, no arm showed a gain on this suite. Haiku solved 29 of 30, and it is the ladder's first rung. The ladder rows differ from the haiku row by 1 to 3 tasks, which is within run-to-run variation of the same first rung. On these problems, the cheap model was the strong one.
+- Sample tests are weak verifiers. In the plain `ladder`, every haiku answer passed the samples, so it never escalated. All its false "done"s were wrong answers on hidden edge cases.
+- In `ladder-stress`, the brute-force kit was trusted on 22 of 30 tasks. On the other 8, one brute-force call ran past the 90 s cap. On one task it rejected haiku's sample-passing answer, and sonnet's answer passed both the kit and the hidden tests. The other two false "done"s were one task whose kit was trusted but missed the bug, and one whose kit timed out.
+- Run 1 (`bench/results/lcb-1214/lcb-1214-*`) is kept but is not comparable. The checker ran Python with `-I`, which hides user site-packages, while the session prompt offers numpy. Answers that imported numpy failed, and sonnet used numpy most (53% pass in that run). The checker now uses `-E` (commit 89f922a). All rows above come from the fixed checker.
+
+Results, run configs and summaries: `bench/results/lcb-1214/` (`head-to-head.md` is the table above, from `bench/eval/lcb/h2h.py`). Reproduce:
+
+```
+python bench/eval/lcb/build.py test6.jsonl <suite_dir>
+throng eval run --suite <suite_dir> --models claude-code/sonnet --arm agent:40 --budget-usd 3 --session-timeout-s 1200 --parallel 3 --out runs/sonnet
+throng eval run --suite <suite_dir> --models claude-code/haiku --arm agent:40 ... --out runs/haiku
+throng eval run --suite <suite_dir> --models claude-code/haiku,claude-code/sonnet --arm ladder-stress:40 ... --out runs/ladder-stress
+throng eval compare runs/sonnet runs/haiku runs/ladder-stress
+```
+
+Limits: 30 tasks, one trial per arm, one machine. Hidden-test timeouts (10 s per test) depend on machine load. LiveCodeBench problems may be in training data. Problems that accept several valid outputs would make the stress check reject a right answer; none were seen here.
+
 ## Engine benchmark (earlier, same repo)
 
 `docs/bench/engine-5.json` vs `docs/bench/naive-5.json`: 5 agents checking one Rust workspace (1,770 tests) for 4 rounds. Shared engine: 171 s wall, 1,730 s CPU. Five separate worktrees: 1,037 s wall, 7,659 s CPU. 6.0x less wall time, 4.4x less CPU.

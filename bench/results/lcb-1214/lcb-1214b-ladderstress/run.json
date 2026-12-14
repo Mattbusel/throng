@@ -1,0 +1,26 @@
+{
+  "run_id": "1797252068-1a3d9a",
+  "suite": "lcb-v6-atcoder",
+  "suite_version": "1",
+  "suite_hash": "9abc2ade0d1ce6cd2033ffade9e80daaabdf8a801b1d928c5606f668f8c44fbe",
+  "arms": [
+    "ladder-stress:40"
+  ],
+  "models": [
+    "claude-code/haiku",
+    "claude-code/sonnet"
+  ],
+  "trials": 1,
+  "budget_calls": null,
+  "budget_tokens": null,
+  "budget_usd": 3.0,
+  "cluster_model": null,
+  "session_timeout_s": 1200,
+  "max_output_tokens": 8192,
+  "parallel": 3,
+  "seed": 0,
+  "throng_version": "0.5.0",
+  "commit": "unknown",
+  "start": 1797252068,
+  "end": 1797253096
+}
