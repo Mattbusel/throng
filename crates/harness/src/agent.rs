@@ -309,7 +309,8 @@ fn parse_json_lenient(s: &str) -> Option<Value> {
 /// JSON a model broke, most often with an unescaped quote inside a string
 /// (`"new": "format!(\"a {}", x)"`): a value is taken to run up to where the
 /// next known key starts, not up to the first bare quote.
-const ARG_KEYS: &[&str] = &["path", "old", "new", "code", "content", "pattern", "glob", "command", "summary", "text", "to", "profile", "query", "lessons", "start", "end", "limit", "focus", "max_tokens"];
+const ARG_KEYS: &[&str] =
+    &["path", "old", "new", "code", "content", "pattern", "glob", "command", "summary", "text", "to", "profile", "query", "lessons", "start", "end", "limit", "focus", "max_tokens"];
 
 fn salvage_args(s: &str) -> Option<Value> {
     static KEY: OnceLock<Regex> = OnceLock::new();
@@ -738,7 +739,11 @@ pub async fn run_agent_with(spec: AgentSpec, rt: Runtime, custom: Option<Custom>
             }
             let hint = if custom.is_some() {
                 "Reply with your final answer."
-            } else if rt.native_tools { "Use a tool to make progress, or call finish." } else { "Reply with a <tool name=\"...\">{...}</tool> block to use a tool, or call finish." };
+            } else if rt.native_tools {
+                "Use a tool to make progress, or call finish."
+            } else {
+                "Reply with a <tool name=\"...\">{...}</tool> block to use a tool, or call finish."
+            };
             msgs.push(Message::user(hint));
             continue;
         }

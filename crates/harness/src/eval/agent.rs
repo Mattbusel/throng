@@ -289,9 +289,12 @@ async fn loop_session(ctx: &ArmCtx, m: &ModelRef, kind: &str, prompt: &str, max_
     let sched = Arc::new(LlmScheduler::new());
     sched.add_lane("session", Arc::new(Metered { meter: ctx.meter.clone(), model: m.clone(), session, state: state.clone(), ran: ran.clone() }), 1, None);
     let native = kind != "ollama";
-    let mut system = "You are solving one task. You have one tool, `python`, which runs Python 3 code and returns its stdout and stderr. When you are done, reply with your answer and no tool call.".to_string();
+    let mut system =
+        "You are solving one task. You have one tool, `python`, which runs Python 3 code and returns its stdout and stderr. When you are done, reply with your answer and no tool call.".to_string();
     if !native {
-        system.push_str("\n\nTo use the tool, write a block exactly like this (JSON arguments):\n<tool name=\"python\">{\"code\": \"print(1 + 1)\"}</tool>\nAfter your reply you will receive the output.");
+        system.push_str(
+            "\n\nTo use the tool, write a block exactly like this (JSON arguments):\n<tool name=\"python\">{\"code\": \"print(1 + 1)\"}</tool>\nAfter your reply you will receive the output.",
+        );
     }
     let spec = AgentSpec {
         id: format!("eval-{session}"),
@@ -365,11 +368,7 @@ async fn session(ctx: &ArmCtx, m: &ModelRef, task_prompt: &str, max_turns: u32, 
     }
     let kind = ctx.meter.sched().lane(&m.lane).with_context(|| format!("no provider lane '{}'", m.lane))?.provider.kind().to_string();
     let prompt = session_prompt(task_prompt);
-    let answer = if kind == "claude-code" {
-        claude_session(ctx, m, &prompt, max_turns, session).await?
-    } else {
-        loop_session(ctx, m, &kind, &prompt, max_turns, session).await?
-    };
+    let answer = if kind == "claude-code" { claude_session(ctx, m, &prompt, max_turns, session).await? } else { loop_session(ctx, m, &kind, &prompt, max_turns, session).await? };
     Ok(Some(answer))
 }
 
@@ -485,11 +484,8 @@ impl Arm for ScAgent {
 }
 
 pub(super) fn agent_arm(p: &str) -> Result<Arc<dyn Arm>> {
-    let max_turns = if p.is_empty() {
-        DEFAULT_MAX_TURNS
-    } else {
-        p.parse::<u32>().ok().filter(|n| (1..=1000).contains(n)).with_context(|| format!("expected a turn count, as in agent:30 (got '{p}')"))?
-    };
+    let max_turns =
+        if p.is_empty() { DEFAULT_MAX_TURNS } else { p.parse::<u32>().ok().filter(|n| (1..=1000).contains(n)).with_context(|| format!("expected a turn count, as in agent:30 (got '{p}')"))? };
     Ok(Arc::new(Agent { max_turns }))
 }
 

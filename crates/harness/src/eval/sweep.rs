@@ -184,15 +184,7 @@ pub async fn sweep(cfg: SweepConfig, sched: Arc<LlmScheduler>, models: Vec<Model
 
 pub fn render(s: &Sweep) -> String {
     let num = |v: Option<f64>, digits: usize| v.map_or("-".to_string(), |v| format!("{v:.digits$}"));
-    let mut t = format!(
-        "# throng eval sweep\n\nSuite {} (`{}`), arm `{}`, models {}, {} trial(s), seed {}.\n\n",
-        s.suite,
-        s.suite_hash,
-        s.arm_template,
-        s.models.join(", "),
-        s.trials,
-        s.seed
-    );
+    let mut t = format!("# throng eval sweep\n\nSuite {} (`{}`), arm `{}`, models {}, {} trial(s), seed {}.\n\n", s.suite, s.suite_hash, s.arm_template, s.models.join(", "), s.trials, s.seed);
     t.push_str("| arm | k | budget $/task | n | missing | pass rate | 95% Wilson | $/task or $/run | tokens/task | wall s/task |\n|---|---|---|---|---|---|---|---|---|---|\n");
     for p in &s.points {
         let interval = if p.n == 0 { "-".to_string() } else { format!("{:.1}-{:.1}%", 100.0 * p.wilson.0, 100.0 * p.wilson.1) };
@@ -213,7 +205,9 @@ pub fn render(s: &Sweep) -> String {
         t.push_str(&format!("| {} (published) | - | - | {} | - | {:.1}% | - | {} | - | - |\n", p.model.replace('|', "/"), num(p.runs, 0), 100.0 * p.score, num(p.cost_usd_per_run, 6)));
     }
     if !s.published.is_empty() {
-        t.push_str("\nPublished rows are single models as reported in the suite's baselines.json: n counts their runs and $ is per run. They were not run here and cover the whole published problem set.\n");
+        t.push_str(
+            "\nPublished rows are single models as reported in the suite's baselines.json: n counts their runs and $ is per run. They were not run here and cover the whole published problem set.\n",
+        );
     }
     t
 }

@@ -138,7 +138,9 @@ fn disproved(response: &str) -> bool {
 fn solver_prompt(task: &Task, ctx: &ArmCtx) -> String {
     let mut p = ctx.prompt(task);
     if is_proof(task) {
-        p.push_str(&format!("\n\nThe statement may be false. End with a line `VERDICT: PROVED` or `VERDICT: DISPROVED`. If it is false, also give the nearest true statement on a line starting `{NEAREST}`."));
+        p.push_str(&format!(
+            "\n\nThe statement may be false. End with a line `VERDICT: PROVED` or `VERDICT: DISPROVED`. If it is false, also give the nearest true statement on a line starting `{NEAREST}`."
+        ));
     }
     p
 }
@@ -355,7 +357,10 @@ impl Arm for Adversarial {
                 ctx.note(json!({"repair": "skipped", "why": why.to_string()}));
             } else {
                 let proofs: Vec<String> = found.iter().filter(|e| e.passed).map(|e| format!("{}\n```python\n{}```\nOutput:\n{}", e.claim, e.script, clip(&e.stdout, 2000))).collect();
-                let repair = format!("{prompt}\n\nEarlier candidate answers were refuted. These counterexamples were executed and verified:\n\n{}\n\nAnswer again, taking them into account.", proofs.join("\n\n"));
+                let repair = format!(
+                    "{prompt}\n\nEarlier candidate answers were refuted. These counterexamples were executed and verified:\n\n{}\n\nAnswer again, taking them into account.",
+                    proofs.join("\n\n")
+                );
                 let n = (self.k / 2).max(1);
                 ctx.note(json!({"repair": "all candidates refuted", "sessions": n}));
                 let (more, _) = solvers(ctx, self.k + TOP as u64, n, &repair).await;
@@ -481,11 +486,8 @@ impl Arm for Claims {
         for r in &replies {
             let (body, claims) = parse_claims(&r.text);
             let checks = run_checks(ctx, r.number, &claims).await?;
-            let failed: Vec<String> = checks
-                .iter()
-                .filter(|c| !c.0.passed)
-                .map(|(e, err)| format!("Claim: {}\nexit {}\nstdout:\n{}\nstderr:\n{}", e.claim, e.exit_code, clip(&e.stdout, 2000), clip(err, 2000)))
-                .collect();
+            let failed: Vec<String> =
+                checks.iter().filter(|c| !c.0.passed).map(|(e, err)| format!("Claim: {}\nexit {}\nstdout:\n{}\nstderr:\n{}", e.claim, e.exit_code, clip(&e.stdout, 2000), clip(err, 2000))).collect();
             if !failed.is_empty() {
                 let ask = format!(
                     "{prompt}\n\nYou answered this before. Your previous reply:\n{}\n\nthrong ran your checks. These failed or crashed:\n\n{}\n\nRevise once: fix the answer or the checks, and reply with the full final answer and CLAIMS block again.",

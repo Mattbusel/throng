@@ -193,7 +193,14 @@ mod imp {
             if handle.is_null() {
                 return Err(anyhow!("CreateJobObjectW failed: {}", std::io::Error::last_os_error()));
             }
-            let j = JobObject { handle, state: parking_lot::Mutex::new((affinity, below_normal)), sandbox: parking_lot::Mutex::new(None), mem: parking_lot::Mutex::new((0, 0)), port: parking_lot::Mutex::new(std::ptr::null_mut()), mem_events: Default::default() };
+            let j = JobObject {
+                handle,
+                state: parking_lot::Mutex::new((affinity, below_normal)),
+                sandbox: parking_lot::Mutex::new(None),
+                mem: parking_lot::Mutex::new((0, 0)),
+                port: parking_lot::Mutex::new(std::ptr::null_mut()),
+                mem_events: Default::default(),
+            };
             j.apply()?;
             Ok(j)
         }
@@ -284,7 +291,14 @@ mod imp {
                     return Err(anyhow!("CreateIoCompletionPort failed: {}", std::io::Error::last_os_error()));
                 }
                 let assoc = JOBOBJECT_ASSOCIATE_COMPLETION_PORT { CompletionKey: std::ptr::null_mut(), CompletionPort: p };
-                let ok = unsafe { SetInformationJobObject(self.handle, JobObjectAssociateCompletionPortInformation, &assoc as *const _ as *const core::ffi::c_void, std::mem::size_of::<JOBOBJECT_ASSOCIATE_COMPLETION_PORT>() as u32) };
+                let ok = unsafe {
+                    SetInformationJobObject(
+                        self.handle,
+                        JobObjectAssociateCompletionPortInformation,
+                        &assoc as *const _ as *const core::ffi::c_void,
+                        std::mem::size_of::<JOBOBJECT_ASSOCIATE_COMPLETION_PORT>() as u32,
+                    )
+                };
                 if ok == 0 {
                     unsafe { CloseHandle(p) };
                     return Err(anyhow!("could not attach a completion port: {}", std::io::Error::last_os_error()));

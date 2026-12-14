@@ -910,8 +910,20 @@ impl Core {
             },
             "data_dir": self.engine.config().data_dir,
             "limits": limits,
-            "default_models": {"ollama": default_model("ollama"), "anthropic": default_model("anthropic"), "openai": default_model("openai")},
+            "default_models": {"ollama": default_model("ollama"), "anthropic": default_model("anthropic"), "openai": default_model("openai"), "claude-code": default_model("claude-code")},
+            "detected": detected_model(reachable).await,
         })
+    }
+}
+
+/// What the app should start on when nothing is chosen: a key, a signed-in
+/// Claude Code (the user's Claude plan) or a running Ollama. Null when none.
+async fn detected_model(ollama: bool) -> Value {
+    let claude_code = tokio::task::spawn_blocking(throng_harness::session::config::claude_code_signed_in).await.unwrap_or(false);
+    let local = throng_harness::session::config::LocalProviders { claude_code, ollama };
+    match throng_harness::session::config::detect(&|k| std::env::var(k).ok(), local) {
+        Some(d) => json!({"provider": d.spec.provider, "model": d.spec.model, "reason": d.reason}),
+        None => Value::Null,
     }
 }
 

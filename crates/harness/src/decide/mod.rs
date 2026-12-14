@@ -66,7 +66,19 @@ pub struct Params {
 
 impl Default for Params {
     fn default() -> Self {
-        Params { adopt_prob: 0.95, reject_prob: 0.01, min_trials: 20, mc_samples: 20_000, seed: 1, batch: 10, top_two_beta: 0.5, novelty_jaccard: None, novel_budget: None, novel_min_lift: None, pairing: None }
+        Params {
+            adopt_prob: 0.95,
+            reject_prob: 0.01,
+            min_trials: 20,
+            mc_samples: 20_000,
+            seed: 1,
+            batch: 10,
+            top_two_beta: 0.5,
+            novelty_jaccard: None,
+            novel_budget: None,
+            novel_min_lift: None,
+            pairing: None,
+        }
     }
 }
 
@@ -114,7 +126,13 @@ impl Spec {
             }
         }
         let p = &self.params;
-        for (k, v) in [("adopt_prob", p.adopt_prob), ("reject_prob", p.reject_prob), ("top_two_beta", p.top_two_beta), ("novelty_jaccard", p.novelty_jaccard.unwrap_or(0.35)), ("novel_min_lift", p.novel_min_lift.unwrap_or(0.2))] {
+        for (k, v) in [
+            ("adopt_prob", p.adopt_prob),
+            ("reject_prob", p.reject_prob),
+            ("top_two_beta", p.top_two_beta),
+            ("novelty_jaccard", p.novelty_jaccard.unwrap_or(0.35)),
+            ("novel_min_lift", p.novel_min_lift.unwrap_or(0.2)),
+        ] {
             if !(0.0..=1.0).contains(&v) {
                 bail!("params.{k} must be between 0 and 1");
             }
@@ -269,11 +287,7 @@ pub fn candidates(root: &Path, slug: &str) -> Result<Vec<Candidate>> {
     if !p.exists() {
         return Ok(Vec::new());
     }
-    std::fs::read_to_string(&p)?
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(|l| serde_json::from_str(l).with_context(|| format!("bad line in {}", p.display())))
-        .collect()
+    std::fs::read_to_string(&p)?.lines().filter(|l| !l.trim().is_empty()).map(|l| serde_json::from_str(l).with_context(|| format!("bad line in {}", p.display()))).collect()
 }
 
 pub fn add_arm(root: &Path, slug: &str, c: &Candidate) -> Result<()> {
@@ -354,13 +368,7 @@ pub fn run(root: &Path, slug: &str) -> Result<Record> {
         slug: slug.into(),
         engine_version: ENGINE_VERSION.into(),
         created_at: now_ms(),
-        inputs: Inputs {
-            spec_blake3: blake3::hash(spec_text.as_bytes()).to_hex().to_string(),
-            spec: spec_text,
-            candidates,
-            evidence_count: chain.rows.len() as u64,
-            evidence_head: chain.head,
-        },
+        inputs: Inputs { spec_blake3: blake3::hash(spec_text.as_bytes()).to_hex().to_string(), spec: spec_text, candidates, evidence_count: chain.rows.len() as u64, evidence_head: chain.head },
         params: spec.params,
         result,
     };

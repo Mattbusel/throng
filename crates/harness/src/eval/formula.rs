@@ -455,7 +455,8 @@ impl Data {
     pub fn from_task(task: &Task) -> Result<Data> {
         let t = task.public_tests.as_ref().context("task has no public_tests data")?;
         let vars: Vec<String> = t.get("vars").and_then(Value::as_array).context("public_tests.vars")?.iter().filter_map(|v| v.as_str().map(String::from)).collect();
-        let rows: Vec<Vec<f64>> = t.get("points").and_then(Value::as_array).context("public_tests.points")?.iter().map(|r| r.as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default()).collect();
+        let rows: Vec<Vec<f64>> =
+            t.get("points").and_then(Value::as_array).context("public_tests.points")?.iter().map(|r| r.as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default()).collect();
         if vars.is_empty() || rows.is_empty() || rows.iter().any(|r| r.len() != vars.len() + 1) {
             bail!("malformed public_tests data");
         }

@@ -12,8 +12,8 @@
 //! policy ever sees. The draws of arm k are the same for every policy of a
 //! seed, so policies are compared on common random numbers.
 
-use super::policy::{self, Choice, Policy};
 use super::plan::{self, seed_for};
+use super::policy::{self, Choice, Policy};
 use super::{DSpec, Inputs, SlugInput};
 use crate::decide::engine::{self, Rng};
 use crate::decide::evidence::{self, Kind, Row, Source};
@@ -186,7 +186,10 @@ struct SlugState {
 }
 
 fn run_one(worlds: &[World], dspec: &DSpec, spec_text: &str, pol: &Policy, seed: u64, horizon: Option<f64>) -> Result<RunResult> {
-    let mut st: Vec<SlugState> = worlds.iter().map(|_| SlugState { rows: Vec::new(), streams: BTreeMap::new(), drawn: BTreeMap::new(), end: None, rejected: BTreeSet::new(), dropped: BTreeSet::new(), closed: false }).collect();
+    let mut st: Vec<SlugState> = worlds
+        .iter()
+        .map(|_| SlugState { rows: Vec::new(), streams: BTreeMap::new(), drawn: BTreeMap::new(), end: None, rejected: BTreeSet::new(), dropped: BTreeSet::new(), closed: false })
+        .collect();
     let (mut hours, mut usd) = (0.0f64, 0.0f64);
     let mut steps: Vec<Step> = Vec::new();
     let choice = Choice { name: pol.name(), source: "simulate".into() };
@@ -203,7 +206,18 @@ fn run_one(worlds: &[World], dspec: &DSpec, spec_text: &str, pol: &Policy, seed:
             goals: Vec::new(),
             runs: Vec::new(),
             builds: Vec::new(),
-            slugs: worlds.iter().zip(&st).map(|(w, s)| SlugInput { slug: w.slug.clone(), spec: w.spec_text.clone(), spec_blake3: String::new(), candidates: w.cands.clone(), evidence_count: s.rows.len() as u64, evidence_head: String::new() }).collect(),
+            slugs: worlds
+                .iter()
+                .zip(&st)
+                .map(|(w, s)| SlugInput {
+                    slug: w.slug.clone(),
+                    spec: w.spec_text.clone(),
+                    spec_blake3: String::new(),
+                    candidates: w.cands.clone(),
+                    evidence_count: s.rows.len() as u64,
+                    evidence_head: String::new(),
+                })
+                .collect(),
             policy: Some(choice.clone()),
             skipped: Vec::new(),
         };
@@ -231,7 +245,13 @@ fn run_one(worlds: &[World], dspec: &DSpec, spec_text: &str, pol: &Policy, seed:
         let (i, arm, n, fallback) = match chosen {
             Some((i, a, n)) => (i, a, n, false),
             None => {
-                let Some((i, a)) = (0..worlds.len()).filter(|&i| live(i, &st)).flat_map(|i| worlds[i].pools.keys().map(move |a| (i, a.clone()))).min_by_key(|(i, a)| (st[*i].drawn.get(a).copied().unwrap_or(0), *i, a.clone())) else { continue };
+                let Some((i, a)) = (0..worlds.len())
+                    .filter(|&i| live(i, &st))
+                    .flat_map(|i| worlds[i].pools.keys().map(move |a| (i, a.clone())))
+                    .min_by_key(|(i, a)| (st[*i].drawn.get(a).copied().unwrap_or(0), *i, a.clone()))
+                else {
+                    continue;
+                };
                 let n = worlds[i].spec.params.batch;
                 (i, a, n, true)
             }
@@ -249,7 +269,16 @@ fn run_one(worlds: &[World], dspec: &DSpec, spec_text: &str, pol: &Policy, seed:
             hours += metrics.get("latency_s").copied().unwrap_or(dp.default_latency_s) / 3600.0;
             usd += metrics.get("cost_usd").copied().unwrap_or(dp.default_cost_usd);
             let seq = s.rows.len() as u64 + 1;
-            s.rows.push(Row { seq, ts, arm: arm.clone(), task: format!("sim{seq}"), kind: Kind::Measurement, metrics, source: Source { producer: "discover simulate".into(), file: String::new(), file_blake3: String::new(), command: String::new(), commit: String::new(), rescore_command: None }, prev: String::new() });
+            s.rows.push(Row {
+                seq,
+                ts,
+                arm: arm.clone(),
+                task: format!("sim{seq}"),
+                kind: Kind::Measurement,
+                metrics,
+                source: Source { producer: "discover simulate".into(), file: String::new(), file_blake3: String::new(), command: String::new(), commit: String::new(), rescore_command: None },
+                prev: String::new(),
+            });
             *s.drawn.entry(arm.clone()).or_insert(0) += 1;
         }
         let out = engine::decide(&w.spec, &w.cands, &st[i].rows)?;
@@ -330,7 +359,9 @@ pub fn simulate(root: &Path, opts: &Opts) -> Result<(Vec<RunResult>, String)> {
         let handles: Vec<_> = (0..threads)
             .map(|t| {
                 let (jobs, worlds, dspec, spec_text) = (&jobs, &worlds, &dspec, &spec_text);
-                sc.spawn(move || jobs.iter().enumerate().filter(|(k, _)| k % threads == t).map(|(k, &(p, s))| (k, run_one(worlds, dspec, spec_text, &opts.policies[p], s, horizon))).collect::<Vec<_>>())
+                sc.spawn(move || {
+                    jobs.iter().enumerate().filter(|(k, _)| k % threads == t).map(|(k, &(p, s))| (k, run_one(worlds, dspec, spec_text, &opts.policies[p], s, horizon))).collect::<Vec<_>>()
+                })
             })
             .collect();
         let mut all: Vec<(usize, Result<RunResult>)> = handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect();

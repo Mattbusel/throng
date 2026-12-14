@@ -104,6 +104,8 @@ export interface EnvInfo {
   keys: { anthropic: boolean; openai: boolean };
   data_dir: string;
   default_models: Record<string, string>;
+  /** The model this machine can use without setup (keys, signed-in Claude Code, running Ollama), if any. */
+  detected?: { provider: string; model: string; reason: string } | null;
 }
 
 export interface Metrics {

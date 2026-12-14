@@ -4,6 +4,7 @@
 //!                                double-clicked: the desktop app
 //!   throng --resume [ID]         continue the latest (or a given) session on this repo
 //!   throng -p "goal" [--json]    one turn, no UI; exit 0 verified, 3 not verified, 1 error
+//!   throng doctor                what is installed, which model throng will use, how to fix gaps
 //!   throng app                   open the desktop app (builds with the `desktop` feature)
 //!   throng mcp                   MCP server on stdio (for Claude Code and other agents)
 //!   throng run --repo . --goal "..." --agents 8 --provider ollama
@@ -43,6 +44,7 @@ mod repl;
 mod scout_cli;
 mod selftest;
 mod session_api;
+mod setup;
 mod tui;
 
 use clap::{Parser, Subcommand};
@@ -158,6 +160,12 @@ enum Cmd {
         /// Print JSON.
         #[arg(long)]
         json: bool,
+    },
+    /// What is installed and signed in, which model throng will use and why,
+    /// and the one command that fixes each gap. Exit 0 ready, 1 not.
+    Doctor {
+        #[arg(long)]
+        repo: Option<PathBuf>,
     },
     /// Open the desktop app, optionally starting a swarm in it right away.
     App(AppArgs),
@@ -433,7 +441,12 @@ fn main() {
                     Some(m) => Some(throng_harness::session::Mode::parse(m).ok_or_else(|| anyhow::anyhow!("--mode must be ask, verified or plan"))?),
                     None => None,
                 };
-                let model = cli.model.as_deref().and_then(throng_harness::session::config::ModelSpec::parse);
+                let mut model = cli.model.as_deref().and_then(throng_harness::session::config::ModelSpec::parse);
+                if cli.print.is_some() || repl {
+                    if let Some(m) = setup::ensure_model(cli.repo.as_deref(), model.as_ref())? {
+                        model = Some(m);
+                    }
+                }
                 if let Some(p) = cli.print.clone() {
                     let a = headless::PrintArgs { prompt: p, json: cli.json, mode, model, yes: cli.yes, budget: cli.budget, resume: cli.resume.clone(), repo: cli.repo.clone() };
                     return headless::run(cli.data_dir.clone(), a).await;
@@ -451,6 +464,7 @@ fn main() {
                         Ok(2)
                     }
                     Cmd::Cache { cmd: CacheCmd::Serve { port, dir, token_env } } => cache_serve::serve(port, dir, token_env).await,
+                    Cmd::Doctor { repo } => setup::doctor(repo),
                     Cmd::Mcp => mcp::serve(cli.data_dir.clone()).await,
                     Cmd::Run(a) => cli::run(a, cli.data_dir.clone()).await,
                     Cmd::Ci(a) => ci::run(a, cli.data_dir.clone()).await,

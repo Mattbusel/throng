@@ -221,6 +221,12 @@ function localDefaults(): HostDefaults {
 }
 
 let defaults: HostDefaults = { ...(boot.defaults ?? {}) };
+
+/** Fill the provider and model when neither the host nor the user chose one. */
+export function seedDefaults(d: { provider: string; model: string }) {
+  if (host.defaults().provider) return;
+  defaults = { ...defaults, provider: d.provider, model: d.model };
+}
 hostFns.push((m) => {
   if (m.action === "defaults") defaults = { ...defaults, ...m.defaults };
 });

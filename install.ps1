@@ -84,15 +84,20 @@ function Install-Throng {
         $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
         $parts = @($userPath -split ';' | Where-Object { $_ })
         if ($parts -contains $dir) {
-            return
-        }
-        if ($env:THRONG_NO_MODIFY_PATH -eq '1') {
+            # already on PATH
+        } elseif ($env:THRONG_NO_MODIFY_PATH -eq '1') {
             Write-Host "throng-install: $dir is not on PATH; add it to run throng from any folder"
-            return
+        } else {
+            [Environment]::SetEnvironmentVariable('Path', (@($parts) + $dir) -join ';', 'User')
+            $env:Path = "$env:Path;$dir"
+            Write-Host "throng-install: added $dir to your user PATH (new terminals pick it up)"
         }
-        [Environment]::SetEnvironmentVariable('Path', (@($parts) + $dir) -join ';', 'User')
-        $env:Path = "$env:Path;$dir"
-        Write-Host "throng-install: added $dir to your user PATH (new terminals pick it up)"
+
+        # What is ready and what is missing (a model: Claude plan, API key or Ollama).
+        Write-Host ""
+        & $dest doctor 2>$null
+        Write-Host ""
+        Write-Host "throng-install: next, cd into a project and run: throng"
     } finally {
         Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
     }

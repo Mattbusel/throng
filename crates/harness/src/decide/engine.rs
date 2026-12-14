@@ -414,12 +414,7 @@ pub fn decide(spec: &Spec, candidates: &[Candidate], rows: &[Row]) -> Result<Out
     let top = wins.iter().copied().max().unwrap_or(0);
     let adopted = (0..k).find(|&i| {
         let s = &per_arm[i];
-        arms[i].name != spec.incumbent
-            && enough(i)
-            && !rejected.contains(&i)
-            && wins[i] == top
-            && s.p_lift.is_some_and(|x| x >= p.adopt_prob)
-            && s.p_feasible.is_some_and(|x| x >= p.adopt_prob)
+        arms[i].name != spec.incumbent && enough(i) && !rejected.contains(&i) && wins[i] == top && s.p_lift.is_some_and(|x| x >= p.adopt_prob) && s.p_feasible.is_some_and(|x| x >= p.adopt_prob)
     });
     let tags_of = |name: &str| -> Vec<String> { candidates.iter().filter(|c| c.arm == name).flat_map(|c| c.tags.iter().cloned()).collect() };
     let mut authorized: BTreeSet<String> = BTreeSet::new();

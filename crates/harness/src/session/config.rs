@@ -457,26 +457,115 @@ impl Config {
     }
 }
 
-/// The best default lead model given which provider keys are present.
-pub fn detect_default(env: &dyn Fn(&str) -> Option<String>) -> ModelSpec {
-    let set = |v: &str| env(v).map(|s| !s.is_empty()).unwrap_or(false);
+/// What is installed and signed in on this machine, for picking a model
+/// without any configuration.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LocalProviders {
+    /// The `claude` CLI is installed and signed in (a Claude Pro/Max plan or a Console login).
+    pub claude_code: bool,
+    /// An Ollama server answers on OLLAMA_HOST (default 127.0.0.1:11434).
+    pub ollama: bool,
+}
+
+impl LocalProviders {
+    pub fn probe() -> LocalProviders {
+        LocalProviders { claude_code: claude_code_signed_in(), ollama: ollama_running() }
+    }
+}
+
+/// The model throng picked and why, in words for `throng doctor` and the setup screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Detected {
+    pub spec: ModelSpec,
+    pub reason: String,
+}
+
+/// The `claude` CLI is installed and has a login: `CLAUDE_CODE_OAUTH_TOKEN`
+/// (from `claude setup-token`), `~/.claude/.credentials.json` (Windows,
+/// Linux) or an `oauthAccount` in `~/.claude.json` (every OS; macOS keeps the
+/// token itself in the Keychain).
+pub fn claude_code_signed_in() -> bool {
+    if !crate::claude_code::claude_exe().map(|p| p.is_file()).unwrap_or(false) {
+        return false;
+    }
+    if std::env::var("CLAUDE_CODE_OAUTH_TOKEN").map(|v| !v.trim().is_empty()).unwrap_or(false) {
+        return true;
+    }
+    let Some(home) = home_dir() else { return false };
+    let cfg_dir = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| home.join(".claude"));
+    if cfg_dir.join(".credentials.json").is_file() {
+        return true;
+    }
+    std::fs::read_to_string(home.join(".claude.json")).map(|s| s.contains("\"oauthAccount\"")).unwrap_or(false)
+}
+
+/// An Ollama server accepts a connection (OLLAMA_HOST, default 127.0.0.1:11434), within 300 ms.
+pub fn ollama_running() -> bool {
+    use std::net::ToSocketAddrs;
+    let host = std::env::var("OLLAMA_HOST").ok().filter(|h| !h.trim().is_empty()).unwrap_or_else(|| "127.0.0.1:11434".into());
+    let host = host.trim().trim_start_matches("http://").trim_start_matches("https://").trim_end_matches('/');
+    let host = if host.contains(':') { host.to_string() } else { format!("{host}:11434") };
+    let host = host.replace("0.0.0.0", "127.0.0.1");
+    host.to_socket_addrs().ok().and_then(|mut a| a.next()).map(|a| std::net::TcpStream::connect_timeout(&a, std::time::Duration::from_millis(300)).is_ok()).unwrap_or(false)
+}
+
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
+}
+
+/// The model to use when none is configured, from provider keys in the
+/// environment first (an explicit choice), then a signed-in Claude Code
+/// (your Claude plan, no key), then a running Ollama. None: nothing usable.
+pub fn detect(env: &dyn Fn(&str) -> Option<String>, local: LocalProviders) -> Option<Detected> {
+    let set = |v: &str| env(v).map(|s| !s.trim().is_empty()).unwrap_or(false);
+    let hit = |kind: &str, reason: String| Some(Detected { spec: ModelSpec::new(kind, default_model(kind)), reason });
     if set("ANTHROPIC_API_KEY") {
-        return ModelSpec::new("anthropic", default_model("anthropic"));
+        return hit("anthropic", "ANTHROPIC_API_KEY is set".into());
     }
     if set("OPENAI_API_KEY") {
-        return ModelSpec::new("openai", default_model("openai"));
+        return hit("openai", "OPENAI_API_KEY is set".into());
     }
     if set("GEMINI_API_KEY") || set("GOOGLE_API_KEY") {
-        return ModelSpec::new("gemini", default_model("gemini"));
+        return hit("gemini", "GEMINI_API_KEY is set".into());
     }
     for p in crate::llm::presets() {
         if let Some(k) = p.key_env {
             if set(k) && !p.default_model.is_empty() {
-                return ModelSpec::new(p.name, p.default_model);
+                return Some(Detected { spec: ModelSpec::new(p.name, p.default_model), reason: format!("{k} is set") });
             }
         }
     }
-    ModelSpec::new("ollama", default_model("ollama"))
+    if local.claude_code {
+        return hit("claude-code", "Claude Code is signed in: your Claude plan, no API key".into());
+    }
+    if local.ollama {
+        return hit("ollama", "Ollama is running on this machine".into());
+    }
+    None
+}
+
+/// The best default lead model given which provider keys are present and
+/// what is installed. Falls back to Ollama, whose error names the fix.
+pub fn detect_default(env: &dyn Fn(&str) -> Option<String>) -> ModelSpec {
+    detect(env, LocalProviders::probe()).map(|d| d.spec).unwrap_or_else(|| ModelSpec::new("ollama", default_model("ollama")))
+}
+
+/// Set `[models] lead` in the user config file, keeping everything else in it.
+pub fn save_user_lead(spec: &ModelSpec) -> std::io::Result<PathBuf> {
+    let path = user_config_path();
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let mut table: toml::Table = toml::from_str(&text).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{}: {e}", path.display())))?;
+    let models = table.entry("models").or_insert_with(|| toml::Value::Table(toml::Table::new()));
+    let toml::Value::Table(models) = models else {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{}: `models` is not a table", path.display())));
+    };
+    models.insert("lead".into(), toml::Value::String(spec.label()));
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let out = toml::to_string_pretty(&table).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
+    std::fs::write(&path, out)?;
+    Ok(path)
 }
 
 #[cfg(test)]
@@ -527,10 +616,26 @@ mod tests {
     #[test]
     fn default_follows_keys() {
         let none = |_: &str| None;
-        assert_eq!(detect_default(&none).provider, "ollama");
+        let nothing = LocalProviders::default();
+        assert_eq!(detect(&none, nothing), None);
         let anth = |k: &str| if k == "ANTHROPIC_API_KEY" { Some("x".to_string()) } else { None };
+        assert_eq!(detect(&anth, nothing).unwrap().spec.provider, "anthropic");
         assert_eq!(detect_default(&anth).provider, "anthropic");
         let or = |k: &str| if k == "OPENROUTER_API_KEY" { Some("x".to_string()) } else { None };
-        assert_eq!(detect_default(&or).provider, "openrouter");
+        assert_eq!(detect(&or, nothing).unwrap().spec.provider, "openrouter");
+        let blank = |k: &str| if k == "ANTHROPIC_API_KEY" { Some("  ".to_string()) } else { None };
+        assert_eq!(detect(&blank, nothing), None);
+    }
+
+    #[test]
+    fn claude_plan_then_ollama_when_no_keys() {
+        let none = |_: &str| None;
+        let both = LocalProviders { claude_code: true, ollama: true };
+        assert_eq!(detect(&none, both).unwrap().spec, ModelSpec::new("claude-code", "sonnet"));
+        let ollama = LocalProviders { claude_code: false, ollama: true };
+        assert_eq!(detect(&none, ollama).unwrap().spec.provider, "ollama");
+        // An explicit key still wins over the signed-in CLI.
+        let anth = |k: &str| if k == "ANTHROPIC_API_KEY" { Some("x".to_string()) } else { None };
+        assert_eq!(detect(&anth, both).unwrap().spec.provider, "anthropic");
     }
 }

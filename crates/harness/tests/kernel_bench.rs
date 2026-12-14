@@ -82,6 +82,12 @@ fn task_subset_is_the_fixed_20_plus_10_and_deterministic() {
         .output()
         .unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let got: Vec<(String, String)> = String::from_utf8_lossy(&out.stdout).lines().map(|l| { let mut i = l.split_whitespace(); (i.next().unwrap().to_string(), i.next().unwrap().to_string()) }).collect();
+    let got: Vec<(String, String)> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| {
+            let mut i = l.split_whitespace();
+            (i.next().unwrap().to_string(), i.next().unwrap().to_string())
+        })
+        .collect();
     assert_eq!(got, tasks);
 }

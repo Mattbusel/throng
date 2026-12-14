@@ -17,7 +17,12 @@ fn add_rows(root: &Path, slug: &str, arm: &str, n: usize, p: f64, lat: f64, cost
     let (mut acc, mut rows) = (0.0, Vec::new());
     for i in 0..n {
         acc += p;
-        let pass = if acc >= 1.0 { acc -= 1.0; 1.0 } else { 0.0 };
+        let pass = if acc >= 1.0 {
+            acc -= 1.0;
+            1.0
+        } else {
+            0.0
+        };
         rows.push(evidence::NewRow {
             arm: arm.into(),
             task: format!("t{i}"),
@@ -131,7 +136,12 @@ fn simulation_and_policy_choice_replay() {
         arm: arm.into(),
         task: format!("x{i}"),
         kind: evidence::Kind::Measurement,
-        metrics: BTreeMap::from([("verified_gain_per_hour".to_string(), g + i as f64 * 1e-4), ("verified_gain_per_dollar".to_string(), 1.0), ("wrong_drops".to_string(), 0.0), ("wrong_adopts".to_string(), 0.0)]),
+        metrics: BTreeMap::from([
+            ("verified_gain_per_hour".to_string(), g + i as f64 * 1e-4),
+            ("verified_gain_per_dollar".to_string(), 1.0),
+            ("wrong_drops".to_string(), 0.0),
+            ("wrong_adopts".to_string(), 0.0),
+        ]),
         producer: "test".into(),
         file: PathBuf::from("source.txt"),
         command: "test".into(),

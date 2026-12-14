@@ -130,6 +130,11 @@ main() {
   mv -f "$dir/.throng.new" "$dir/throng"
   say "installed $("$dir/throng" --version 2>/dev/null || echo throng) to $dir/throng"
   add_to_path "$dir"
+  # What is ready and what is missing (a model: Claude plan, API key or Ollama).
+  echo
+  "$dir/throng" doctor 2>/dev/null || true
+  echo
+  say "next, cd into a project and run: throng"
 }
 
 main "$@"

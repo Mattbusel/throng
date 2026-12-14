@@ -110,6 +110,45 @@ jobs:
             dist/${{ matrix.asset }}.zip
             dist/${{ matrix.asset }}.*.sha256
           if-no-files-found: error
+      # Double-click installers of the desktop app: Windows x64 setup.exe (per
+      # user, no admin) and .msi, macOS Apple Silicon .dmg (ad-hoc signed).
+      - uses: actions/setup-node@v5
+        if: matrix.target == 'x86_64-pc-windows-msvc' || matrix.target == 'aarch64-apple-darwin'
+        with:
+          node-version: 22
+      - name: installers
+        if: matrix.target == 'x86_64-pc-windows-msvc' || matrix.target == 'aarch64-apple-darwin'
+        shell: bash
+        working-directory: crates/app
+        run: |
+          set -euo pipefail
+          case "${{ matrix.target }}" in
+            *windows*) bundles=nsis,msi ;;
+            *) bundles=dmg ;;
+          esac
+          npx --yes @tauri-apps/cli@2 build --ci --target "${{ matrix.target }}" --bundles "$bundles" --config '{"bundle":{"active":true}}' -- --locked
+          version=$(grep -m1 '^version' ../../Cargo.toml | cut -d'"' -f2)
+          out="$GITHUB_WORKSPACE/dist/installers"
+          mkdir -p "$out"
+          b="$GITHUB_WORKSPACE/target/${{ matrix.target }}/release/bundle"
+          case "${{ matrix.target }}" in
+            *windows*)
+              cp "$(ls "$b"/nsis/*.exe | head -1)" "$out/throng-$version-windows-x64-setup.exe"
+              cp "$(ls "$b"/msi/*.msi | head -1)" "$out/throng-$version-windows-x64.msi" ;;
+            *)
+              cp "$(ls "$b"/dmg/*.dmg | head -1)" "$out/throng-$version-macos-arm64.dmg" ;;
+          esac
+          cd "$out"
+          for f in *; do
+            if command -v sha256sum >/dev/null; then sha256sum "$f" > "$f.sha256"; else shasum -a 256 "$f" > "$f.sha256"; fi
+          done
+          ls -la
+      - uses: actions/upload-artifact@v7
+        if: matrix.target == 'x86_64-pc-windows-msvc' || matrix.target == 'aarch64-apple-darwin'
+        with:
+          name: throng-installer-${{ matrix.target }}
+          path: dist/installers/*
+          if-no-files-found: error
 
   # One VSIX per platform with the matching throng binary in bin/<platform>-<arch>/
   # (the extension uses it before PATH), plus a universal VSIX without a binary

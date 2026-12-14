@@ -191,7 +191,14 @@ fn the_gate_refuses_a_tag_that_is_not_in_the_latest_record() {
     assert_eq!(gate::check(t.path(), "discover", &r2.id, "measure:s:D").unwrap_err().check, "tag");
     assert_eq!(gate::check(t.path(), "discover", "x-0000000000000000", "drop:s:D").unwrap_err().check, "record");
     // The slug is reserved in decide.
-    let spec = Spec { objective: "o".into(), utility: "pass".into(), incumbent: "A".into(), metrics: vec![Metric { name: "pass".into(), kind: MetricKind::Bernoulli }], constraints: vec![], params: Params::default() };
+    let spec = Spec {
+        objective: "o".into(),
+        utility: "pass".into(),
+        incumbent: "A".into(),
+        metrics: vec![Metric { name: "pass".into(), kind: MetricKind::Bernoulli }],
+        constraints: vec![],
+        params: Params::default(),
+    };
     assert!(decide::init(t.path(), "discover", &spec).is_err());
 }
 
@@ -258,7 +265,14 @@ fn a_goal_queue_gives_build_actions_priced_from_run_logs() {
 // ---- scout slugs of unbuilt goals --------------------------------------
 
 fn scout(root: &Path, name: &str, tags: &[&str]) {
-    let spec = Spec { objective: "pass more".into(), utility: "pass".into(), incumbent: "without".into(), metrics: vec![Metric { name: "pass".into(), kind: MetricKind::Bernoulli }], constraints: vec![], params: Params { mc_samples: 2000, ..Params::default() } };
+    let spec = Spec {
+        objective: "pass more".into(),
+        utility: "pass".into(),
+        incumbent: "without".into(),
+        metrics: vec![Metric { name: "pass".into(), kind: MetricKind::Bernoulli }],
+        constraints: vec![],
+        params: Params { mc_samples: 2000, ..Params::default() },
+    };
     decide::init(root, name, &spec).unwrap();
     for a in ["without", "with"] {
         let c = Candidate { arm: a.to_string(), description: format!("arm {a}"), origin: Origin::Llm, tags: tags.iter().map(|t| t.to_string()).collect(), added_at: 1 };
@@ -278,7 +292,11 @@ fn queue(t: &Path, ids: &[&str]) -> PathBuf {
 fn fake_run(t: &Path, name: &str, goal: &str, status: &str, ok: bool) {
     let run = t.join("runs").join(name);
     std::fs::create_dir_all(&run).unwrap();
-    std::fs::write(run.join("result.json"), format!(r#"{{"id":"{name}","status":"{status}","winner":null,"applied":{ok},"verified_agents":{},"wall_ms":600000,"tokens":10,"cost_usd":0.3}}"#, ok as u8)).unwrap();
+    std::fs::write(
+        run.join("result.json"),
+        format!(r#"{{"id":"{name}","status":"{status}","winner":null,"applied":{ok},"verified_agents":{},"wall_ms":600000,"tokens":10,"cost_usd":0.3}}"#, ok as u8),
+    )
+    .unwrap();
     std::fs::write(run.join("events.jsonl"), format!("{{\"type\":\"swarm_started\",\"swarm\":\"{name}\",\"goal\":\"{goal}\"}}\n")).unwrap();
 }
 

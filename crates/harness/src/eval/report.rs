@@ -58,10 +58,7 @@ pub fn render(rows: &[Row], info: Option<&RunInfo>) -> String {
     let mut s = String::from("# throng eval\n\n");
     if let Some(i) = info {
         let opt = |v: Option<u64>| v.map_or("unlimited".to_string(), |v| v.to_string());
-        s.push_str(&format!(
-            "Suite {} {} (`{}`), run {}, throng {} at {}.\n",
-            i.suite, i.suite_version, i.suite_hash, i.run_id, i.throng_version, i.commit
-        ));
+        s.push_str(&format!("Suite {} {} (`{}`), run {}, throng {} at {}.\n", i.suite, i.suite_version, i.suite_hash, i.run_id, i.throng_version, i.commit));
         s.push_str(&format!(
             "Models: {}. Budget per task: {} calls, {} tokens, {} dollars. Seed {}. {} run(s) in flight (latency includes queueing at this concurrency).\n\n",
             i.models.join(", "),

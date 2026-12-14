@@ -6,9 +6,9 @@
 
 use super::evidence::{self, Kind, NewRow};
 use super::{add_arm, candidates, check_arm, dir, load_spec, now_ms, records, Candidate, Origin, Record};
+use crate::eval::ModelRef;
 use crate::llm::sched::{Budget, BudgetState, LlmScheduler};
 use crate::llm::{ChatRequest, Message};
-use crate::eval::ModelRef;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};

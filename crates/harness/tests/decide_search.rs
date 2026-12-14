@@ -72,11 +72,7 @@ fn names(root: &Path) -> Vec<String> {
 
 #[test]
 fn composes_a_stage_with_a_generator_only_when_both_lift() {
-    let t = project(&[
-        ("single", "one sample", &[], 50),
-        ("refute:3", "refuter", &["composable:stage"], 70),
-        ("sc:5", "vote", &["composable:generator"], 70),
-    ]);
+    let t = project(&[("single", "one sample", &[], 50), ("refute:3", "refuter", &["composable:stage"], 70), ("sc:5", "vote", &["composable:generator"], 70)]);
     let r = search::compose(t.path(), SLUG, None).unwrap();
     assert_eq!(r.composed.len(), 1, "{r:?}");
     assert_eq!(r.composed[0].arm, "then:refute:3+sc:5");
@@ -90,11 +86,7 @@ fn composes_a_stage_with_a_generator_only_when_both_lift() {
     assert!(search::compose(t.path(), SLUG, None).unwrap().composed.is_empty());
 
     // One parent below P(lift) 0.5: no composition.
-    let t = project(&[
-        ("single", "one sample", &[], 50),
-        ("refute:3", "refuter", &["composable:stage"], 70),
-        ("sc:5", "vote", &["composable:generator"], 40),
-    ]);
+    let t = project(&[("single", "one sample", &[], 50), ("refute:3", "refuter", &["composable:stage"], 70), ("sc:5", "vote", &["composable:generator"], 40)]);
     assert!(search::compose(t.path(), SLUG, None).unwrap().composed.is_empty());
     assert_eq!(names(t.path()).len(), 3);
 }
@@ -102,11 +94,7 @@ fn composes_a_stage_with_a_generator_only_when_both_lift() {
 #[test]
 fn never_composes_with_a_rejected_arm() {
     // refute:3 lifts over the incumbent but is rejected: bon:4 is far better.
-    let t = project(&[
-        ("single", "one sample", &[], 10),
-        ("refute:3", "refuter", &["composable:stage"], 30),
-        ("sc:5", "vote", &["composable:generator"], 95),
-    ]);
+    let t = project(&[("single", "one sample", &[], 10), ("refute:3", "refuter", &["composable:stage"], 30), ("sc:5", "vote", &["composable:generator"], 95)]);
     let rec = decide::records(t.path(), SLUG).unwrap().pop().unwrap();
     assert!(rec.result.rejected.contains(&"refute:3".to_string()), "{:?}", rec.result.rejected);
     assert!(rec.result.per_arm.iter().find(|a| a.arm == "refute:3").unwrap().p_lift.unwrap() >= 0.5);

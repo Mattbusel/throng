@@ -38,12 +38,8 @@ pub fn key(checker: Checker, text: &str) -> Option<String> {
     let words = s.split_whitespace().collect::<Vec<_>>().join(" ");
     // Spaces matter only between two letters or digits.
     let chars: Vec<char> = words.trim_end_matches('.').chars().collect();
-    let kept: String = chars
-        .iter()
-        .enumerate()
-        .filter(|(i, c)| **c != ' ' || (*i > 0 && chars[i - 1].is_alphanumeric() && chars.get(i + 1).is_some_and(|n| n.is_alphanumeric())))
-        .map(|(_, c)| *c)
-        .collect();
+    let kept: String =
+        chars.iter().enumerate().filter(|(i, c)| **c != ' ' || (*i > 0 && chars[i - 1].is_alphanumeric() && chars.get(i + 1).is_some_and(|n| n.is_alphanumeric()))).map(|(_, c)| *c).collect();
     (!kept.is_empty()).then_some(kept)
 }
 

@@ -246,10 +246,7 @@ pub fn import(root: &Path, slug: &str, results: &Path) -> Result<usize> {
             bail!("{at}: run_id, suite, task, arm and commit must not be empty");
         }
         // Next to the results file, else under the root (join keeps absolute paths).
-        let out = [base.join(&r.output_file), root.join(&r.output_file)]
-            .into_iter()
-            .find(|p| p.is_file())
-            .ok_or_else(|| anyhow!("{at}: output_file {} does not exist", r.output_file))?;
+        let out = [base.join(&r.output_file), root.join(&r.output_file)].into_iter().find(|p| p.is_file()).ok_or_else(|| anyhow!("{at}: output_file {} does not exist", r.output_file))?;
         if blake3::hash(&std::fs::read(&out)?).to_hex().as_str() != r.output_blake3 {
             bail!("{at}: output_file {} does not hash to output_blake3", r.output_file);
         }

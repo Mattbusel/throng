@@ -4,6 +4,36 @@ Release notes come from this file: the release job publishes the section whose h
 
 ## Unreleased
 
+## 0.5.0 (2026-12-14)
+
+- Start with no setup. A bare `throng` finds a model by itself: an API key, then your Claude plan through a signed-in Claude Code, then a running Ollama. No `--model` flag and no API key needed.
+- Run `throng doctor` to see what is installed, which model throng will use and why, and the one command that fixes each gap.
+- Choose a model once, on first run. If nothing is found, throng asks (Claude plan, API key or Ollama) and saves the choice.
+- Install with a double-click. Releases now include a Windows setup.exe (no admin) and .msi, and a macOS .dmg of the desktop app.
+- See the Claude plan in the desktop app. It starts on the model this machine has and lists "Claude plan" as a provider, with no key box.
+- The install scripts finish by running `throng doctor`.
+- Optimize any measurable objective with `throng objective`: a spec, a scoreboard with anti-gaming checks, and a planner, executor and verifier loop.
+- Decide from evidence with `throng decide` and `throng gate`: arms, paired with-vs-without comparisons, replayable decision records.
+- Benchmark strategies with `throng eval`: arms (`sc`, `refute`, `claims`, `collective`), matched budgets, held-out suites, scaling sweeps, and a per-call reasoning effort setting.
+- Pick the next experiment with `throng discover`, and screen open-source components with `throng scout`.
+- Fix: scripts that model sessions write and run during `throng eval` and `throng run` are now contained.
+
+Details:
+
+- Model detection (`session::config::detect`): provider keys first (an explicit choice), then a signed-in Claude Code (`CLAUDE_CODE_OAUTH_TOKEN`, `~/.claude/.credentials.json` or an `oauthAccount` in `~/.claude.json`, and the `claude` binary present), then Ollama answering on `OLLAMA_HOST` within 300 ms. A configured `[models] lead` or `--model` still wins. `throng -p` outside a terminal with nothing found exits 1 with the three fixes instead of failing on a missing Ollama. `THRONG_NO_SETUP=1` skips the first-run question.
+- First-run setup writes `[models] lead` into the user config and keeps the rest of the file. Keys are still never written to files: the API key option prints the `setx`/`export` line to run.
+- `throng doctor` checks Claude Code (installed, signed in), API keys (names only), Ollama (running, installed), the model and its source, git, the git repository and the sandbox. Exit 0 when a model is usable, 1 when not.
+- The desktop app's `env` reply carries `detected` (provider, model, reason); the composer seeds its defaults from it when the user has not chosen a provider.
+- Release workflow: a Tauri bundle step builds `throng-<version>-windows-x64-setup.exe` (NSIS, per-user), `throng-<version>-windows-x64.msi` and `throng-<version>-macos-arm64.dmg` (ad-hoc signed; first open: right-click, Open) with sha256 files. The app's version now comes from Cargo.toml.
+- `throng objective init|measure|status|run|reproduce`: spec, model-versioned VictoryModel with anti-gaming pairs, Strategist and Critic, a planner/executor/verifier loop whose research actions use a real model lane (`--model`, else the spec's first model), MCP tools `throng_objective_status` and `throng_objective_run`, and a worked example in `examples/objective` (docs/objective.md).
+- `throng decide`: an expression parser with point and sound interval evaluation, arm names that may contain `:` (eval arms like `sc:4`), composition and novelty generation for architecture search, paired with-vs-without decisions, and a fix to the paired P(lift) (docs/decide.md).
+- `throng eval`: suites and arms with agent sessions, answer clustering and executed evidence; `refute:<k>`, `claims:<k>` and `collective:<k>` (reliability-weighted consensus) arms; held-out suites and scaling sweeps; terminal failures counted instead of dropped; reasoning effort recorded for every Claude Code call (`claude-code/opus@high`, `--effort`); the `fsamp-eg` arm dedupes answers semantically with equality saturation (`egg`, MIT), an integration still being measured (docs/eval.md).
+- `throng discover init|next|report|replay`: next experiment actions by value per hour and per dollar, paired allocation, anytime-valid early rejection and a simulator for tuning its own policy (docs/discover.md). Integration slugs whose goal is not built yet no longer break it.
+- `throng scout discover|import|probe|plan|status`, with three measurement fixes in `probe` and license checks (docs/scout.md).
+- `throng evolve`: a GPU kernel benchmark (KernelBench, MIT) and an AlphaEvolve problem suite with corrected per-problem statuses; circle packing n=26 reached 2.635743 in 150 samples for $1.12 (docs/benchmarks.md).
+- Verification sees the tests of Rust workspace members, not only the root package.
+- Sandbox: builds on aarch64 musl; sandboxed processes are marked (`THRONG_IN_SANDBOX`) so sandbox self-tests and git push/clone tests skip when nested, and throng verifies its own repo (466/466). Model-written scripts in eval and run sessions go through the new `contain` module.
+
 ## 0.4.0 (2026-12-11)
 
 - Search any problem you can score with `throng evolve`. The engine checks every candidate.

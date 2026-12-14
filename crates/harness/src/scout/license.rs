@@ -144,15 +144,33 @@ fn name_to_spdx(raw: &str) -> Option<String> {
     let out = if c.starts_with("agpl") || has("affero") {
         suffix("AGPL-3.0-only", "AGPL-3.0-or-later")
     } else if c.starts_with("lgpl") || has("lesser general") || has("library general") {
-        let v = if has("2.1") { "2.1" } else if has("3") { "3.0" } else if has("2") { "2.1" } else { "3.0" };
+        let v = if has("2.1") {
+            "2.1"
+        } else if has("3") {
+            "3.0"
+        } else if has("2") {
+            "2.1"
+        } else {
+            "3.0"
+        };
         suffix(&format!("LGPL-{v}-only"), &format!("LGPL-{v}-or-later"))
     } else if c.starts_with("gpl") || has("general public") {
-        let v = if has("3") { "3.0" } else if has("2") { "2.0" } else { "3.0" };
+        let v = if has("3") {
+            "3.0"
+        } else if has("2") {
+            "2.0"
+        } else {
+            "3.0"
+        };
         suffix(&format!("GPL-{v}-only"), &format!("GPL-{v}-or-later"))
     } else if c.starts_with("mpl") || has("mozilla public") {
         "MPL-2.0".into()
     } else if c.starts_with("epl") || has("eclipse public") {
-        if has("1.0") { "EPL-1.0".into() } else { "EPL-2.0".into() }
+        if has("1.0") {
+            "EPL-1.0".into()
+        } else {
+            "EPL-2.0".into()
+        }
     } else if c.starts_with("apache") {
         "Apache-2.0".into()
     } else if c.starts_with("mit") {

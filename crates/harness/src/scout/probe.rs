@@ -289,11 +289,7 @@ fn commit(root: &Path) -> String {
         use std::os::windows::process::CommandExt;
         c.creation_flags(0x0800_0000);
     }
-    c.output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_else(|| format!("throng-{}", env!("CARGO_PKG_VERSION")))
+    c.output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_else(|| format!("throng-{}", env!("CARGO_PKG_VERSION")))
 }
 
 fn append(path: &Path, row: &ResultRow) -> Result<()> {
@@ -322,11 +318,8 @@ pub async fn probe(root: &Path, e: &Entry, cfg: &ProbeConfig) -> Result<ResultRo
         let job = Arc::new(JobObject::new(0, true)?);
         let start = Instant::now();
         let mut steps = Steps { log: &mut log, job: job.clone(), env: base_env(), deadline: start + cfg.timeout };
-        let (what, done) = if e.kind == Kind::RustCrate {
-            ("build", rust_build(root, e, cfg, &mut steps, tmp.path()).await)
-        } else {
-            ("install", python_install(root, e, cfg, &mut steps, tmp.path()).await)
-        };
+        let (what, done) =
+            if e.kind == Kind::RustCrate { ("build", rust_build(root, e, cfg, &mut steps, tmp.path()).await) } else { ("install", python_install(root, e, cfg, &mut steps, tmp.path()).await) };
         job.terminate();
         let ok = done.map_err(|err| anyhow!("{}: {err:#}", e.id))?;
         secs = (start.elapsed().as_secs_f64() * 1000.0).round() / 1000.0;
@@ -397,9 +390,6 @@ pub fn select(root: &Path, ids: &[String], all: bool, kind: Option<Kind>) -> Res
 pub fn select_failed(root: &Path, kind: Option<Kind>) -> Result<Vec<Entry>> {
     let latest = latest(root)?;
     let mut out = load(root)?;
-    out.retain(|e| {
-        latest.get(&e.id).is_some_and(|r| ["install_ok", "build_ok", "process_ok"].iter().any(|m| r.metrics.get(*m) == Some(&0.0)))
-            && kind.is_none_or(|k| e.kind == k)
-    });
+    out.retain(|e| latest.get(&e.id).is_some_and(|r| ["install_ok", "build_ok", "process_ok"].iter().any(|m| r.metrics.get(*m) == Some(&0.0))) && kind.is_none_or(|k| e.kind == k));
     Ok(out)
 }

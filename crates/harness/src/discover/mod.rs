@@ -314,10 +314,20 @@ fn read_runs(spec: &DSpec, texts: &Texts) -> Vec<RunStat> {
         let Ok(bytes) = std::fs::read(p.join("result.json")) else { continue };
         let Ok(r) = serde_json::from_slice::<ResultJson>(&bytes) else { continue };
         let id = r.id.unwrap_or_else(|| e.file_name().to_string_lossy().into_owned());
-        let goal = first_goal(&p.join("events.jsonl")).and_then(|g| texts.iter().find(|(_, t)| !t.is_empty() && (g == *t || g.contains(t.as_str()) || (g.len() >= 40 && t.contains(g.as_str())))).map(|(n, _)| n.clone()));
+        let goal = first_goal(&p.join("events.jsonl"))
+            .and_then(|g| texts.iter().find(|(_, t)| !t.is_empty() && (g == *t || g.contains(t.as_str()) || (g.len() >= 40 && t.contains(g.as_str())))).map(|(n, _)| n.clone()));
         let status = r.status.unwrap_or_default();
         let success = r.winner.as_ref().is_some_and(|w| !w.is_null()) || r.applied == Some(true) || r.verified_agents.unwrap_or(0) > 0 || status == "verified" || status == "applied";
-        out.push(RunStat { id, result_blake3: hex(&bytes), goal, status, success, wall_ms: r.wall_ms.unwrap_or(0), tokens: r.tokens.unwrap_or(0), cost_usd: r.cost_usd.filter(|c| c.is_finite() && *c >= 0.0).unwrap_or(0.0) });
+        out.push(RunStat {
+            id,
+            result_blake3: hex(&bytes),
+            goal,
+            status,
+            success,
+            wall_ms: r.wall_ms.unwrap_or(0),
+            tokens: r.tokens.unwrap_or(0),
+            cost_usd: r.cost_usd.filter(|c| c.is_finite() && *c >= 0.0).unwrap_or(0.0),
+        });
     }
     out.sort_by(|a, b| a.id.cmp(&b.id));
     out
@@ -526,7 +536,19 @@ pub fn replay(root: &Path, id: &str) -> Result<Record> {
 }
 
 fn round_params(p: &mut DParams) {
-    for x in [&mut p.weight_hours, &mut p.alpha, &mut p.prior_n, &mut p.prior_strength, &mut p.min_value, &mut p.default_hours, &mut p.default_budget_usd, &mut p.default_latency_s, &mut p.default_cost_usd, &mut p.default_build_hours, &mut p.default_build_usd] {
+    for x in [
+        &mut p.weight_hours,
+        &mut p.alpha,
+        &mut p.prior_n,
+        &mut p.prior_strength,
+        &mut p.min_value,
+        &mut p.default_hours,
+        &mut p.default_budget_usd,
+        &mut p.default_latency_s,
+        &mut p.default_cost_usd,
+        &mut p.default_build_hours,
+        &mut p.default_build_usd,
+    ] {
         *x = decide::round(*x);
     }
     for r in p.ranges.values_mut() {

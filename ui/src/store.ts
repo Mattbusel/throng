@@ -3,7 +3,7 @@
 // keeps swarm state. Views ask for a redraw through `on()` and read `v.*`
 // counters to skip work when their slice has not changed.
 
-import { sessionSwarms, transport } from "./transport";
+import { seedDefaults, sessionSwarms, transport } from "./transport";
 import { STATE_BY_CODE } from "./types";
 import type { AgentRow, AgentState, Batch, CheckBrief, EngineEvent, EnvInfo, FieldFrame, HistoryItem, KnowledgeView, Metrics, SnapshotReply, SwarmEvent, SwarmResult, ToolRequest } from "./types";
 
@@ -759,6 +759,8 @@ class Store {
   async boot() {
     try {
       this.env = await transport.call<EnvInfo>("env");
+      // Nothing chosen yet: start on what this machine has (Claude plan, a key, or Ollama).
+      if (this.env.detected) seedDefaults({ provider: this.env.detected.provider, model: this.env.detected.model });
       this.bump("run");
     } catch (e) {
       throw e instanceof Error ? e : new Error(String(e));

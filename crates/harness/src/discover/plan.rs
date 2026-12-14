@@ -255,7 +255,8 @@ fn prior(ctx_spec: &Spec, arms: &[Arm], inc: usize, is_inc: bool, shared: &BTree
             let base_arm = if arms[inc].n > 0 { Some(&arms[inc]) } else { None };
             match m.kind {
                 MetricKind::Bernoulli => {
-                    let base = base_arm.map(|a| metric_mean(&a.post[j])).or_else(|| (!measured.is_empty()).then(|| measured.iter().map(|a| metric_mean(&a.post[j])).sum::<f64>() / measured.len() as f64));
+                    let base =
+                        base_arm.map(|a| metric_mean(&a.post[j])).or_else(|| (!measured.is_empty()).then(|| measured.iter().map(|a| metric_mean(&a.post[j])).sum::<f64>() / measured.len() as f64));
                     match (base, lift) {
                         (Some(b), Some(l)) => {
                             let p = (b + l).clamp(0.02, 0.98);
@@ -288,11 +289,21 @@ fn prior(ctx_spec: &Spec, arms: &[Arm], inc: usize, is_inc: bool, shared: &BTree
         })
         .collect();
     let basis = if used.is_empty() && !pooled.is_empty() {
-        format!("family prior pooled from {} measured arm(s) sharing {}: no baseline of its own, so their mean level (strength {})", sharing.len(), pooled.into_iter().collect::<Vec<_>>().join(" "), dp.prior_strength)
+        format!(
+            "family prior pooled from {} measured arm(s) sharing {}: no baseline of its own, so their mean level (strength {})",
+            sharing.len(),
+            pooled.into_iter().collect::<Vec<_>>().join(" "),
+            dp.prior_strength
+        )
     } else if used.is_empty() {
         "weak uniform prior: no measured arm shares a family:/kind: tag (Beta(1,1) per bernoulli metric, pooled samples per continuous one)".to_string()
     } else {
-        format!("tag-shared prior from {} measured arm(s) sharing {}: their lift over their incumbent shifts this slug's incumbent, strength {}", sharing.len(), used.into_iter().collect::<Vec<_>>().join(" "), dp.prior_strength)
+        format!(
+            "tag-shared prior from {} measured arm(s) sharing {}: their lift over their incumbent shifts this slug's incumbent, strength {}",
+            sharing.len(),
+            used.into_iter().collect::<Vec<_>>().join(" "),
+            dp.prior_strength
+        )
     };
     (post, basis)
 }
@@ -395,7 +406,11 @@ pub fn plan(spec: &DSpec, inputs: &Inputs, all_rows: &[Vec<Row>], hours: f64, us
     let mut lifts: Vec<LiftObs> = Vec::new();
     for c in &ctxs {
         for (i, a) in c.arms.iter().enumerate().filter(|(i, a)| *i != c.inc && a.n > 0) {
-            let per_metric = if c.arms[c.inc].n == 0 { BTreeMap::new() } else { c.spec.metrics.iter().enumerate().map(|(j, m)| (m.name.clone(), metric_mean(&a.post[j]) - metric_mean(&c.arms[c.inc].post[j]))).collect() };
+            let per_metric = if c.arms[c.inc].n == 0 {
+                BTreeMap::new()
+            } else {
+                c.spec.metrics.iter().enumerate().map(|(j, m)| (m.name.clone(), metric_mean(&a.post[j]) - metric_mean(&c.arms[c.inc].post[j]))).collect()
+            };
             let level = c.spec.metrics.iter().enumerate().map(|(j, m)| (m.name.clone(), metric_mean(&a.post[j]))).collect();
             lifts.push(LiftObs { tags: c.tags[i].clone(), n: a.n, per_metric, level });
         }
@@ -509,7 +524,16 @@ pub fn plan(spec: &DSpec, inputs: &Inputs, all_rows: &[Vec<Row>], hours: f64, us
             let order: Vec<(bool, f64)> = c.rows.iter().filter(full).filter(|r| r.arm == a.name || r.arm == *incumbent).map(|r| (r.arm == a.name, util(r))).collect();
             let stride = (order.len() / 200).max(1);
             if let Some(d) = seq::first_drop(&order, dp.alpha, dp.min_looks as usize, stride) {
-                dropped.push(Dropped { slug: slug.clone(), arm: a.name.clone(), look: d.look as u64, n_arm: d.n_arm as u64, n_inc: d.n_inc as u64, arm_upper: round(d.arm_upper), inc_lower: round(d.inc_lower), tag: format!("drop:{slug}:{}", a.name) });
+                dropped.push(Dropped {
+                    slug: slug.clone(),
+                    arm: a.name.clone(),
+                    look: d.look as u64,
+                    n_arm: d.n_arm as u64,
+                    n_inc: d.n_inc as u64,
+                    arm_upper: round(d.arm_upper),
+                    inc_lower: round(d.inc_lower),
+                    tag: format!("drop:{slug}:{}", a.name),
+                });
             }
         }
         let is_dropped = |arm: &str| dropped.iter().any(|d| d.slug == *slug && d.arm == arm);
@@ -555,7 +579,8 @@ pub fn plan(spec: &DSpec, inputs: &Inputs, all_rows: &[Vec<Row>], hours: f64, us
                     let partner = if ai == c.inc { (0..c.arms.len()).find(|&j| j != c.inc && live(j)) } else { Some(c.inc) };
                     if let Some(pj) = partner {
                         let have = tasks_of(&a.name);
-                        let reference: BTreeSet<&str> = if ai == c.inc { (0..c.arms.len()).filter(|&j| j != c.inc && live(j)).flat_map(|j| tasks_of(&c.arms[j].name)).collect() } else { tasks_of(&c.arms[c.inc].name) };
+                        let reference: BTreeSet<&str> =
+                            if ai == c.inc { (0..c.arms.len()).filter(|&j| j != c.inc && live(j)).flat_map(|j| tasks_of(&c.arms[j].name)).collect() } else { tasks_of(&c.arms[c.inc].name) };
                         let missing: Vec<String> = reference.difference(&have).take(n as usize).map(|t| t.to_string()).collect();
                         let new_tasks = n - missing.len() as u64;
                         if new_tasks > 0 {
@@ -567,7 +592,31 @@ pub fn plan(spec: &DSpec, inputs: &Inputs, all_rows: &[Vec<Row>], hours: f64, us
                         pair = Some(Pair { with_arm: c.arms[pj].name.clone(), tasks: missing, new_tasks, counted_in: None });
                     }
                 }
-                let act = scored(Action { pair: None, kind: "measure".into(), slug: Some(slug.clone()), arm: Some(a.name.clone()), goal: None, n, value, p_reach: reach, p_build: None, hours: h, usd: d, value_per_hour: 0.0, value_per_usd: 0.0, score: 0.0, cost_basis: basis, prior_basis: c.prior_basis[ai].clone(), tag: Some(format!("measure:{slug}:{}", a.name)), note: format!("knowledge gradient {kg:.6}") }, hours, usd, dp);
+                let act = scored(
+                    Action {
+                        pair: None,
+                        kind: "measure".into(),
+                        slug: Some(slug.clone()),
+                        arm: Some(a.name.clone()),
+                        goal: None,
+                        n,
+                        value,
+                        p_reach: reach,
+                        p_build: None,
+                        hours: h,
+                        usd: d,
+                        value_per_hour: 0.0,
+                        value_per_usd: 0.0,
+                        score: 0.0,
+                        cost_basis: basis,
+                        prior_basis: c.prior_basis[ai].clone(),
+                        tag: Some(format!("measure:{slug}:{}", a.name)),
+                        note: format!("knowledge gradient {kg:.6}"),
+                    },
+                    hours,
+                    usd,
+                    dp,
+                );
                 let mut act = act;
                 act.pair = pair;
                 if !pol.is_kg() {
@@ -600,7 +649,11 @@ pub fn plan(spec: &DSpec, inputs: &Inputs, all_rows: &[Vec<Row>], hours: f64, us
             continue;
         }
         let mine: Vec<&RunStat> = inputs.runs.iter().filter(|r| r.goal.as_deref() == Some(&g.name)).collect();
-        let (pool, basis): (Vec<&RunStat>, String) = if mine.is_empty() { (inputs.runs.iter().collect(), format!("pool of {} past runs (none for this goal)", inputs.runs.len())) } else { (mine.clone(), format!("{} past runs of this goal", mine.len())) };
+        let (pool, basis): (Vec<&RunStat>, String) = if mine.is_empty() {
+            (inputs.runs.iter().collect(), format!("pool of {} past runs (none for this goal)", inputs.runs.len()))
+        } else {
+            (mine.clone(), format!("{} past runs of this goal", mine.len()))
+        };
         let (bh, bu, bbasis) = if pool.is_empty() {
             (dp.default_build_hours, dp.default_build_usd, "default build cost (no run logs)".to_string())
         } else {
@@ -632,7 +685,29 @@ pub fn plan(spec: &DSpec, inputs: &Inputs, all_rows: &[Vec<Row>], hours: f64, us
         }
         let value = kg * reach * p_build;
         considered.push(scored(
-            Action { pair: None, kind: "build".into(), slug: Some(slug.clone()), arm: Some(c.arms[ai].name.clone()), goal: Some(g.name.clone()), n: need, value, p_reach: reach, p_build: Some(p_build), hours: h, usd: d, value_per_hour: 0.0, value_per_usd: 0.0, score: 0.0, cost_basis: format!("build: {bbasis}; then {need} trials: {b1}; {b2}{both}"), prior_basis: c.prior_basis[ai].clone(), tag: Some(format!("build:{}", g.name)), note: format!("knowledge gradient {kg:.6}{}", if unready_scout.contains(&ci) { "; neither arm is measurable before this build (no build, or no bench/integrations manifest)" } else { "" }) },
+            Action {
+                pair: None,
+                kind: "build".into(),
+                slug: Some(slug.clone()),
+                arm: Some(c.arms[ai].name.clone()),
+                goal: Some(g.name.clone()),
+                n: need,
+                value,
+                p_reach: reach,
+                p_build: Some(p_build),
+                hours: h,
+                usd: d,
+                value_per_hour: 0.0,
+                value_per_usd: 0.0,
+                score: 0.0,
+                cost_basis: format!("build: {bbasis}; then {need} trials: {b1}; {b2}{both}"),
+                prior_basis: c.prior_basis[ai].clone(),
+                tag: Some(format!("build:{}", g.name)),
+                note: format!(
+                    "knowledge gradient {kg:.6}{}",
+                    if unready_scout.contains(&ci) { "; neither arm is measurable before this build (no build, or no bench/integrations manifest)" } else { "" }
+                ),
+            },
             hours,
             usd,
             dp,
@@ -687,10 +762,51 @@ pub fn plan(spec: &DSpec, inputs: &Inputs, all_rows: &[Vec<Row>], hours: f64, us
         .collect();
     actions.extend(companions);
     for d in &dropped {
-        actions.insert(0, Action { pair: None, kind: "drop".into(), slug: Some(d.slug.clone()), arm: Some(d.arm.clone()), goal: None, n: 0, value: 0.0, p_reach: 0.0, p_build: None, hours: 0.0, usd: 0.0, value_per_hour: 0.0, value_per_usd: 0.0, score: 0.0, cost_basis: "free".into(), prior_basis: String::new(), tag: Some(d.tag.clone()), note: format!("anytime-valid test at level {}: arm upper bound {} < incumbent lower bound {} after {} + {} rows", dp.alpha, d.arm_upper, d.inc_lower, d.n_arm, d.n_inc) });
+        actions.insert(
+            0,
+            Action {
+                pair: None,
+                kind: "drop".into(),
+                slug: Some(d.slug.clone()),
+                arm: Some(d.arm.clone()),
+                goal: None,
+                n: 0,
+                value: 0.0,
+                p_reach: 0.0,
+                p_build: None,
+                hours: 0.0,
+                usd: 0.0,
+                value_per_hour: 0.0,
+                value_per_usd: 0.0,
+                score: 0.0,
+                cost_basis: "free".into(),
+                prior_basis: String::new(),
+                tag: Some(d.tag.clone()),
+                note: format!("anytime-valid test at level {}: arm upper bound {} < incumbent lower bound {} after {} + {} rows", dp.alpha, d.arm_upper, d.inc_lower, d.n_arm, d.n_inc),
+            },
+        );
     }
     if !actions.iter().any(|a| a.kind == "measure" || a.kind == "build") {
-        actions.push(Action { pair: None, kind: "hold".into(), slug: None, arm: None, goal: None, n: 0, value: 0.0, p_reach: 0.0, p_build: None, hours: 0.0, usd: 0.0, value_per_hour: 0.0, value_per_usd: 0.0, score: 0.0, cost_basis: String::new(), prior_basis: String::new(), tag: None, note: "nothing is worth its cost within the budget".into() });
+        actions.push(Action {
+            pair: None,
+            kind: "hold".into(),
+            slug: None,
+            arm: None,
+            goal: None,
+            n: 0,
+            value: 0.0,
+            p_reach: 0.0,
+            p_build: None,
+            hours: 0.0,
+            usd: 0.0,
+            value_per_hour: 0.0,
+            value_per_usd: 0.0,
+            score: 0.0,
+            cost_basis: String::new(),
+            prior_basis: String::new(),
+            tag: None,
+            note: "nothing is worth its cost within the budget".into(),
+        });
     }
     let authorized: BTreeSet<String> = actions.iter().filter_map(|a| a.tag.clone()).collect();
     considered.truncate(50);
@@ -698,7 +814,19 @@ pub fn plan(spec: &DSpec, inputs: &Inputs, all_rows: &[Vec<Row>], hours: f64, us
     debug_assert!(authorized.iter().all(|t| t.starts_with("measure:") || t.starts_with("build:") || t.starts_with("drop:")));
     notes.extend(skipped.into_iter().map(|(slug, e)| SlugNote { slug, incumbent: String::new(), decide_action: "skipped".into(), note: e }));
     let _ = decide::ENGINE_VERSION;
-    Ok(Plan { actions, authorized_tags: authorized.into_iter().collect(), considered, dropped, slugs: notes, unmatched_goals: unmatched, tie_seed: dp.seed, hours_budget: hours, usd_budget: usd, hours_planned: round(hours_planned), usd_planned: round(usd_planned) })
+    Ok(Plan {
+        actions,
+        authorized_tags: authorized.into_iter().collect(),
+        considered,
+        dropped,
+        slugs: notes,
+        unmatched_goals: unmatched,
+        tie_seed: dp.seed,
+        hours_budget: hours,
+        usd_budget: usd,
+        hours_planned: round(hours_planned),
+        usd_planned: round(usd_planned),
+    })
 }
 
 /// Fill in value per hour and per dollar and the weighted, budget-normalized score:
