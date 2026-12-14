@@ -2,6 +2,10 @@
 
 Each version ships the throng binary of the same version inside the extension. The full release notes are in the [main changelog](https://github.com/Mattbusel/throng/blob/main/CHANGELOG.md).
 
+## 0.5.2 (2026-12-14)
+
+- Brought this changelog up to date with every release since 0.2.0. Same throng binary behaviour as 0.5.1.
+
 ## 0.5.1 (2026-12-14)
 
 - Fixed the Claude plan (`claude-code`) provider printing tool calls as text instead of running them. The lead now runs them like any other tool call.

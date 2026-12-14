@@ -2,6 +2,10 @@
 
 Release notes come from this file: the release job publishes the section whose heading matches the tag (`## 0.2.0` for `v0.2.0`).
 
+## 0.5.2 (2026-12-14)
+
+- The VS Code extension's changelog now covers every release since 0.2.0. No other changes from 0.5.1.
+
 ## 0.5.1 (2026-12-14)
 
 - Fix: with the Claude plan (`claude-code`) provider, tool calls the model wrote in Claude's own `<invoke>`/`<parameter>` markup were printed as text instead of run. They now run like any other text-protocol call; unknown tool names are still ignored.
