@@ -1054,7 +1054,7 @@ fn append(path_var: &str, text: &str) {
 
 fn write_outputs(summary: &Value) {
     let mut out = String::new();
-    for k in ["status", "verified", "pr_url", "pr_number", "branch", "cost_usd", "tokens"] {
+    for k in ["status", "verified", "pr_url", "pr_number", "branch", "cost_usd", "tokens", "tests_passed", "tests_failed", "done_claims", "false_done_caught"] {
         let v = &summary[k];
         let txt = match v {
             Value::Null => String::new(),
@@ -1065,12 +1065,15 @@ fn write_outputs(summary: &Value) {
     }
     append("GITHUB_OUTPUT", &out);
     let md = format!(
-        "### throng\n\n- Status: {}\n- Check: {}\n- Pull request: {}\n- Tokens: {}, cost ${:.2}\n",
+        "### throng\n\n- Status: {}\n- Check: {}\n- False \"done\" caught: {} of {}\n- Pull request: {}\n- Tokens: {}, cost ${:.2}\n\n{}\n",
         summary["status"].as_str().unwrap_or(""),
         summary["check"].as_str().unwrap_or("none"),
+        summary["false_done_caught"].as_u64().unwrap_or(0),
+        summary["done_claims"].as_u64().unwrap_or(0),
         summary["pr_url"].as_str().unwrap_or("none"),
         summary["tokens"].as_u64().unwrap_or(0),
-        summary["cost_usd"].as_f64().unwrap_or(0.0)
+        summary["cost_usd"].as_f64().unwrap_or(0.0),
+        BADGE_LINE
     );
     append("GITHUB_STEP_SUMMARY", &md);
 }
