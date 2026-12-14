@@ -1,5 +1,44 @@
 # Changelog
 
+Each version ships the throng binary of the same version inside the extension. The full release notes are in the [main changelog](https://github.com/Mattbusel/throng/blob/main/CHANGELOG.md).
+
+## 0.5.1 (2026-12-14)
+
+- Fixed the Claude plan (`claude-code`) provider printing tool calls as text instead of running them. The lead now runs them like any other tool call.
+- Made the verified cost ladder the default: with no model pinned, Claude plan runs start each task on haiku and move to sonnet only when throng's check rejects haiku's change.
+- Showed each run's false "done" count: how many workers handed in a change as done that throng's check then rejected.
+- Turned on the mutation gate by default for Rust repositories: a change is verified only if its tests catch small bugs planted in the changed lines.
+- Added `throng badge`, a "verified by throng: N/N tests" badge for a repository.
+- Fixed `throng check` on binary-only crates with a path-dependency library, `node_modules` in Node checks, vitest's colored summary and bare `tests/test_*.py` projects.
+- Fixed Windows jobs under a data folder outside the user profile, and the 8 GB memory cap Rust workers hit while building.
+
+## 0.5.0 (2026-12-14)
+
+- Started with no setup: throng finds a model by itself (an API key, then your Claude plan through a signed-in Claude Code, then a running Ollama), and asks once on first run if nothing is found.
+- Added `throng doctor`: what is installed, which model throng will use and why, and the fix for each gap.
+- Added `throng objective`, `throng decide`, `throng gate`, `throng eval`, `throng discover` and `throng scout`.
+- Contained the scripts model sessions write and run during `throng eval` and `throng run`.
+
+## 0.4.0 (2026-12-11)
+
+- Added `throng evolve`: verified evolutionary search for any problem you can score.
+- Used Claude on your Claude Code subscription for every model call, with no API key.
+- Added `throng models`: new models from any lab are tested before throng routes work to them.
+- Connected Obsidian vaults: throng reads your notes, measures which ones help, and writes what it learns back.
+- Ran every agent command, check and build inside an OS sandbox (Landlock on Linux, Seatbelt on macOS, integrity labels on Windows); repos can only tighten it.
+- Fixed a result branch undoing work committed while a run was going, and a corrupted cache entry faking a pass.
+
+## 0.3.0 (2026-12-10)
+
+- Added the `solve` pattern: a failing reproduction test plus candidate fixes, every fix run against every test, the best one wins.
+- Added the mutation gate (`mutation_gate` in `.throng/config.toml`).
+- Shared one cached prompt prefix across a swarm, so a swarm costs close to one agent on input tokens.
+- Added `route = "auto"` (cheapest model that has passed this kind of task first), `--batch` at half price, and the Claude Code plugin.
+
+## 0.2.1 (2026-12-10)
+
+- Fixed checks in Rust workspaces with more than one library crate, and kept localhost reachable in offline mode.
+
 ## 0.2.0
 
 - Made the sidebar a chat with the lead agent: streamed answers, tool rows that expand, per-edit diffs, and one change set per turn with the engine's verdict, Apply and Discard.
