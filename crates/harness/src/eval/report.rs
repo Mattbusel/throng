@@ -146,6 +146,129 @@ fn matched(arms: &[String], by: &BTreeMap<&str, BTreeMap<(&str, u64), &Row>>) ->
     format!("\n## Matched comparisons\n\nOver the runs both arms have; spend is matched when neither mean is above 1.1x the other.\n\n| arms | runs | pass rate | $/task | spend |\n|---|---|---|---|---|\n{s}")
 }
 
+struct Entry {
+    label: String,
+    rows: Vec<Row>,
+}
+
+impl Entry {
+    fn trial0(&self) -> BTreeMap<&str, &Row> {
+        self.rows.iter().filter(|r| r.trial == 0).map(|r| (r.task.as_str(), r)).collect()
+    }
+}
+
+fn false_done_of(rows: &[&Row]) -> String {
+    let answered = rows.iter().filter(|r| r.metrics.answered == 1).count();
+    let fd = rows.iter().filter(|r| r.metrics.answered == 1 && r.metrics.pass == 0).count();
+    if answered == 0 {
+        "-".to_string()
+    } else {
+        format!("{fd}/{answered} ({:.1}%)", 100.0 * fd as f64 / answered as f64)
+    }
+}
+
+fn per_pass(rows: &[&Row]) -> String {
+    let passes = rows.iter().filter(|r| r.metrics.pass == 1).count();
+    if passes == 0 {
+        "-".to_string()
+    } else {
+        format!("{:.6}", rows.iter().map(|r| r.metrics.cost_usd).sum::<f64>() / passes as f64)
+    }
+}
+
+fn mean_cost(rows: &[&Row]) -> f64 {
+    if rows.is_empty() {
+        0.0
+    } else {
+        rows.iter().map(|r| r.metrics.cost_usd).sum::<f64>() / rows.len() as f64
+    }
+}
+
+/// Head-to-head table over several output folders, one entry per (folder, arm).
+pub fn compare(outs: &[std::path::PathBuf]) -> Result<String> {
+    let mut entries: Vec<Entry> = Vec::new();
+    for out in outs {
+        let rows = read_rows(out)?;
+        let info: Option<RunInfo> = std::fs::read_to_string(out.join("run.json")).ok().and_then(|s| serde_json::from_str(&s).ok());
+        let mut arms: Vec<String> = info.as_ref().map(|i| i.arms.clone()).unwrap_or_default();
+        for r in &rows {
+            if !arms.contains(&r.arm) {
+                arms.push(r.arm.clone());
+            }
+        }
+        for arm in arms {
+            let mine: Vec<Row> = rows.iter().filter(|r| r.arm == arm).cloned().collect();
+            if mine.is_empty() {
+                continue;
+            }
+            let models: Vec<String> = match &info {
+                Some(i) if !i.models.is_empty() => i.models.clone(),
+                _ => {
+                    let mut m: Vec<String> = Vec::new();
+                    for r in &mine {
+                        for x in &r.models {
+                            if !m.contains(x) {
+                                m.push(x.clone());
+                            }
+                        }
+                    }
+                    m
+                }
+            };
+            entries.push(Entry { label: format!("{arm} [{}]", models.join(",")), rows: mine });
+        }
+    }
+    let mut s = String::from("# throng eval compare\n\n");
+    s.push_str("| entry | n | passes | pass rate | answered | false done | $/task | $ per pass | p50 s |\n|---|---|---|---|---|---|---|---|---|\n");
+    for e in &entries {
+        let all: Vec<&Row> = e.rows.iter().collect();
+        let n = all.len();
+        let passes = all.iter().filter(|r| r.metrics.pass == 1).count();
+        let answered = all.iter().filter(|r| r.metrics.answered == 1).count();
+        let lat: Vec<f64> = all.iter().map(|r| r.metrics.latency_s).collect();
+        s.push_str(&format!(
+            "| {} | {n} | {passes} | {:.1}% | {answered} | {} | {:.6} | {} | {:.2} |\n",
+            e.label,
+            100.0 * passes as f64 / n as f64,
+            false_done_of(&all),
+            mean_cost(&all),
+            per_pass(&all),
+            percentile(&lat, 50.0),
+        ));
+    }
+    if let Some(first) = entries.first() {
+        s.push_str(&format!("\n## Paired vs {}\n\n", first.label));
+        s.push_str("| entry | tasks | pass first/other | wins/losses | sign p | false done first/other | $/task first/other | $ per pass first/other |\n|---|---|---|---|---|---|---|---|\n");
+        let fm = first.trial0();
+        for e in &entries[1..] {
+            let em = e.trial0();
+            let keys: Vec<&str> = fm.keys().filter(|k| em.contains_key(*k)).copied().collect();
+            let a: Vec<&Row> = keys.iter().map(|k| fm[k]).collect();
+            let b: Vec<&Row> = keys.iter().map(|k| em[k]).collect();
+            let (mut w, mut l) = (0u64, 0u64);
+            for (x, y) in a.iter().zip(&b) {
+                w += (y.metrics.pass > x.metrics.pass) as u64;
+                l += (y.metrics.pass < x.metrics.pass) as u64;
+            }
+            let pa = a.iter().filter(|r| r.metrics.pass == 1).count();
+            let pb = b.iter().filter(|r| r.metrics.pass == 1).count();
+            s.push_str(&format!(
+                "| {} | {} | {pa}/{pb} | {w}/{l} | {:.4} | {} / {} | {:.6} / {:.6} | {} / {} |\n",
+                e.label,
+                keys.len(),
+                sign_test(w, l),
+                false_done_of(&a),
+                false_done_of(&b),
+                mean_cost(&a),
+                mean_cost(&b),
+                per_pass(&a),
+                per_pass(&b),
+            ));
+        }
+    }
+    Ok(s)
+}
+
 /// Regenerate `<out>/summary.md`.
 pub fn write(out: &Path) -> Result<String> {
     let rows = read_rows(out)?;

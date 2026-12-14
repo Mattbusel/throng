@@ -26,6 +26,14 @@ pub enum EvalCmd {
     },
     /// Regenerate summary.md from results.jsonl.
     Report { out: PathBuf },
+    /// Head-to-head table across several `eval run` output folders.
+    Compare {
+        #[arg(required = true)]
+        outs: Vec<PathBuf>,
+        /// Also write the markdown to this file.
+        #[arg(long)]
+        write: Option<PathBuf>,
+    },
 }
 
 #[derive(clap::Args, Debug)]
@@ -136,6 +144,14 @@ pub async fn run(cmd: EvalCmd) -> Result<i32> {
                 bail!("no results.jsonl in {}", out.display());
             }
             print!("{}", eval::report::write(&out)?);
+            Ok(0)
+        }
+        EvalCmd::Compare { outs, write } => {
+            let md = eval::report::compare(&outs)?;
+            if let Some(w) = write {
+                std::fs::write(&w, &md).with_context(|| w.display().to_string())?;
+            }
+            print!("{md}");
             Ok(0)
         }
     }
