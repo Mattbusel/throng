@@ -95,7 +95,16 @@ function Install-Throng {
 
         # What is ready and what is missing (a model: Claude plan, API key or Ollama).
         Write-Host ""
-        & $dest doctor 2>$null
+        # Windows PowerShell turns a native command's stderr into errors; doctor's
+        # notices must never fail the install.
+        $prevPref = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            & $dest doctor 2>&1 | ForEach-Object { Write-Host "$_" }
+        } catch {
+        } finally {
+            $ErrorActionPreference = $prevPref
+        }
         Write-Host ""
         Write-Host "throng-install: next, cd into a project and run: throng"
     } finally {
