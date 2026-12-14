@@ -205,7 +205,7 @@ pub async fn run(spec: AgentSpec, rt: Runtime, work_root: &Path) -> AgentResult 
             // memory cap, killed when the worker ends or throng exits, so a
             // closed or crashed throng never leaves Claude Code sessions or
             // their scripts running. Its temp is inside its own copy.
-            let job = crate::contain::Contained::prepare(&mut cmd, &dir, &path);
+            let job = crate::contain::Contained::prepare_worker(&mut cmd, &dir, &path);
             match cmd.spawn() {
                 Err(e) => error = Some(format!("could not start Claude Code: {e}")),
                 Ok(mut child) => {

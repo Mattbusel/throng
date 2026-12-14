@@ -100,13 +100,27 @@ impl Contained {
     }
 
     pub fn prepare_with(cmd: &mut tokio::process::Command, workspace: &Path, base_path: &OsStr, cap: u64) -> Contained {
+        Self::prepare_limits(cmd, workspace, base_path, cap, cap)
+    }
+
+    /// A `throng run` worker: each process keeps the cap, the job as a whole
+    /// has none. Workers build and test real repositories through
+    /// `throng grade`, whose compilers run inside the worker's job; a parallel
+    /// Rust build commits more than one script's cap in total, and a job-wide
+    /// cap made rustc fail to load std ("cannot find value `None`").
+    pub fn prepare_worker(cmd: &mut tokio::process::Command, workspace: &Path, base_path: &OsStr) -> Contained {
+        Self::prepare_limits(cmd, workspace, base_path, mem_cap_bytes(), 0)
+    }
+
+    /// `per_job` 0: no cap on the job's total.
+    pub fn prepare_limits(cmd: &mut tokio::process::Command, workspace: &Path, base_path: &OsStr, cap: u64, per_job: u64) -> Contained {
         let tmp = tmp_dir(workspace);
         let _ = std::fs::create_dir_all(&tmp);
         let python = std::env::var_os("THRONG_PYTHON").filter(|p| !p.is_empty()).map(PathBuf::from);
         cmd.env("TEMP", &tmp).env("TMP", &tmp).env("TMPDIR", &tmp).env("PATH", session_path(base_path, &shim_dir(workspace), python.as_deref()));
         let job = JobObject::new(0, false).ok();
         if let Some(j) = &job {
-            if let Err(e) = j.set_memory_limit(cap, cap) {
+            if let Err(e) = j.set_memory_limit(cap, per_job) {
                 tracing::warn!("could not set the script memory limit: {e:#}");
             }
         }
@@ -255,6 +269,29 @@ mod windows_tests {
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
         assert_eq!(count("throngsleeper.exe"), 0);
+    }
+
+    /// Two processes that each stay under the per-process cap but together
+    /// pass it: a worker's job (no job-wide cap) lets both run, as a parallel
+    /// build needs; a session's job refuses the second.
+    #[tokio::test]
+    async fn a_worker_job_caps_each_process_not_the_total() {
+        let script = "$j = Start-Job { $a = [byte[]]::new(700000000); Start-Sleep -Seconds 3; 'CHILD OK' }; Start-Sleep -Seconds 1; try { $b = [byte[]]::new(700000000); 'PARENT OK' } catch { 'PARENT REFUSED' }";
+        let run = |per_job: u64| async move {
+            let d = tempfile::tempdir().unwrap();
+            let mut cmd = tokio::process::Command::new("powershell");
+            cmd.args(["-NoProfile", "-NonInteractive", "-Command", script]).current_dir(d.path()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+            let c = Contained::prepare_limits(&mut cmd, d.path(), &std::env::var_os("PATH").unwrap_or_default(), 1 << 30, per_job);
+            let child = cmd.spawn().unwrap();
+            c.adopt(&child).unwrap();
+            let out = child.wait_with_output().await.unwrap();
+            c.finish();
+            String::from_utf8_lossy(&out.stdout).to_string()
+        };
+        let worker = run(0).await;
+        assert!(worker.contains("PARENT OK"), "{worker}");
+        let session = run(1 << 30).await;
+        assert!(session.contains("PARENT REFUSED"), "{session}");
     }
 
     /// A script past the cap is refused and counted, and the session goes on.
