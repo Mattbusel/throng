@@ -144,6 +144,21 @@ throng eval compare runs/sonnet runs/haiku runs/ladder-stress
 
 Limits: 30 tasks, one trial per arm, one machine. Hidden-test timeouts (10 s per test) depend on machine load. LiveCodeBench problems may be in training data. Problems that accept several valid outputs would make the stress check reject a right answer; none were seen here.
 
+### Same ladder on SWE-bench Verified (Dec 14 2026, short run)
+
+This is the harder, repository-level check: the first 5 tasks of `bench/swebench/tasks.txt` (1 sympy, 1 matplotlib, 3 django), 2 trials each, graded with the official harness (`swebench` 5.0.2). The arms were Claude Code + sonnet (A), Claude Code + haiku (AH) and throng's ladder (L). L is `throng run --pattern fanout --agents 2 --escalation adaptive --ladder claude-code/haiku --ladder claude-code/sonnet`, with the check in proof mode: a change needs a test that fails without it and passes with it. Every arm had the same task text, a 50-turn cap and a 60-minute cap. The L check drives Docker, so it ran with `THRONG_SANDBOX=off`.
+
+| arm | resolved | said done | false done | cost-equivalent | $ per resolved |
+|---|---|---|---|---|---|
+| Claude Code + sonnet | 4/10 | 10 | 6/10 | $0.35 | $0.087 |
+| Claude Code + haiku | 6/10 | 10 | 4/10 | $0.10 | $0.017 |
+| throng ladder (haiku, then sonnet; proof gate) | 5/10 | 9 | 4/9 | $0.33 | $0.066 |
+
+What it says, without spin:
+- Against Claude Code on sonnet, the ladder resolved one more (2 wins, 1 loss), said "done" wrongly less often (4 of 9 vs 6 of 10), and cost the same.
+- Against Claude Code on haiku, the ladder did not win. Haiku's proof-gated changes passed throng's check on 9 of 10 runs, so the ladder escalated once. Two of those verified changes still failed the hidden tests: a reproduction test the agent writes itself does not prove the issue is fixed. The extra cost is the explorer and the proof runs.
+- Ten runs is small: one task moves a rate by 10 points. Results: `bench/results/swebench-ladder-1214/` (grades, records, patches); table from `bench/swebench/h2h_ladder.py v3t1 v3t2`.
+
 ## Engine benchmark (earlier, same repo)
 
 `docs/bench/engine-5.json` vs `docs/bench/naive-5.json`: 5 agents checking one Rust workspace (1,770 tests) for 4 rounds. Shared engine: 171 s wall, 1,730 s CPU. Five separate worktrees: 1,037 s wall, 7,659 s CPU. 6.0x less wall time, 4.4x less CPU.

@@ -1,0 +1,101 @@
+{
+ "arm": "L",
+ "instance_id": "sympy__sympy-12096",
+ "wall_s": 254.1,
+ "timed_out": false,
+ "exit_code": 2,
+ "throng_status": "unverified",
+ "winner": null,
+ "claimed_done": false,
+ "claim_source": "throng engine verdict (status verified)",
+ "patch_files": [],
+ "patch_bytes": 0,
+ "workers": [
+  {
+   "agent": "e-0",
+   "state": "done",
+   "claim_line": true,
+   "turns": 18,
+   "tool_calls": 17,
+   "tokens_total": 310999,
+   "tokens_exact": true,
+   "assistant_messages": 17,
+   "cost_equiv_usd": 0.0091,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Read": 2,
+    "Bash": 9,
+    "Edit": 5,
+    "Grep": 1
+   }
+  },
+  {
+   "agent": "w-0",
+   "state": "FAILED",
+   "claim_line": false,
+   "turns": 17,
+   "tool_calls": 16,
+   "tokens_total": 310105,
+   "tokens_exact": true,
+   "assistant_messages": 17,
+   "cost_equiv_usd": 0.0098,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Grep": 4,
+    "Read": 2,
+    "Bash": 8,
+    "Edit": 2
+   }
+  },
+  {
+   "agent": "w-1",
+   "state": "FAILED",
+   "claim_line": false,
+   "turns": 22,
+   "tool_calls": 21,
+   "tokens_total": 277587,
+   "tokens_exact": true,
+   "assistant_messages": 17,
+   "cost_equiv_usd": 0.1335,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Grep": 3,
+    "Bash": 13,
+    "Edit": 4,
+    "Read": 1
+   }
+  }
+ ],
+ "tokens": {
+  "input_tokens": 102,
+  "output_tokens": 20382,
+  "cache_read_input_tokens": 836788,
+  "cache_creation_input_tokens": 41419,
+  "cache_write_5m": 0,
+  "cache_write_1h": 41419
+ },
+ "tokens_total": 898691,
+ "cost_equiv_usd": 0.1524,
+ "claude_reported_cost_usd": 0.1524,
+ "model": "sonnet",
+ "test_runs": {
+  "count": 10,
+  "seconds": 66.2
+ },
+ "run_dir": "runs/s56250483",
+ "started_at": 1797256249.5910916,
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 2,
+  "proof_gate": true,
+  "ladder": [
+   "claude-code/haiku",
+   "claude-code/sonnet"
+  ]
+ }
+}

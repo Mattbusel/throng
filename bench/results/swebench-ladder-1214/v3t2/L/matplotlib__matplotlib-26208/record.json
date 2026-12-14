@@ -1,0 +1,86 @@
+{
+ "arm": "L",
+ "instance_id": "matplotlib__matplotlib-26208",
+ "wall_s": 846.1,
+ "timed_out": false,
+ "exit_code": 0,
+ "throng_status": "verified",
+ "winner": "w-0",
+ "claimed_done": true,
+ "claim_source": "throng engine verdict (status verified)",
+ "patch_files": [
+  "lib/matplotlib/axes/_base.py",
+  "lib/matplotlib/tests/test_axes.py"
+ ],
+ "patch_bytes": 4949,
+ "workers": [
+  {
+   "agent": "e-0",
+   "state": "done",
+   "claim_line": true,
+   "turns": 28,
+   "tool_calls": 27,
+   "tokens_total": 600065,
+   "tokens_exact": true,
+   "assistant_messages": 23,
+   "cost_equiv_usd": 0.0172,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Bash": 6,
+    "Grep": 6,
+    "Read": 11,
+    "Write": 1,
+    "Edit": 3
+   }
+  },
+  {
+   "agent": "w-0",
+   "state": "VERIFIED",
+   "claim_line": true,
+   "turns": 34,
+   "tool_calls": 33,
+   "tokens_total": 836007,
+   "tokens_exact": true,
+   "assistant_messages": 24,
+   "cost_equiv_usd": 0.0275,
+   "has_result": true,
+   "result_subtype": "success",
+   "tool_names": {
+    "Bash": 5,
+    "Grep": 9,
+    "Read": 13,
+    "Edit": 6
+   }
+  }
+ ],
+ "tokens": {
+  "input_tokens": 94,
+  "output_tokens": 33562,
+  "cache_read_input_tokens": 1329838,
+  "cache_creation_input_tokens": 72578,
+  "cache_write_5m": 0,
+  "cache_write_1h": 72578
+ },
+ "tokens_total": 1436072,
+ "cost_equiv_usd": 0.0447,
+ "claude_reported_cost_usd": 0.0446,
+ "model": "sonnet",
+ "test_runs": {
+  "count": 5,
+  "seconds": 594.2
+ },
+ "run_dir": "runs/s57175602",
+ "started_at": 1797257173.901491,
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 2,
+  "proof_gate": true,
+  "ladder": [
+   "claude-code/haiku",
+   "claude-code/sonnet"
+  ]
+ }
+}

@@ -1,0 +1,44 @@
+diff --git a/django/template/defaultfilters.py b/django/template/defaultfilters.py
+index 1c84458..5f44678 100644
+--- a/django/template/defaultfilters.py
++++ b/django/template/defaultfilters.py
+@@ -11,6 +11,7 @@ from urllib.parse import quote
+ from django.utils import formats
+ from django.utils.dateformat import format, time_format
+ from django.utils.encoding import iri_to_uri
++from django.utils.functional import Promise
+ from django.utils.html import (
+     avoid_wrapping, conditional_escape, escape, escapejs,
+     json_script as _json_script, linebreaks, strip_tags, urlize as _urlize,
+@@ -674,6 +675,11 @@ def unordered_list(value, autoescape=True):
+ @register.filter(is_safe=False)
+ def add(value, arg):
+     """Add the arg to the value."""
++    # Lazy strings (e.g. gettext_lazy) can't be concatenated with str directly.
++    if isinstance(value, Promise):
++        value = str(value)
++    if isinstance(arg, Promise):
++        arg = str(arg)
+     try:
+         return int(value) + int(arg)
+     except (ValueError, TypeError):
+diff --git a/tests/template_tests/filter_tests/test_add.py b/tests/template_tests/filter_tests/test_add.py
+index 0fcc661..a6d221d 100644
+--- a/tests/template_tests/filter_tests/test_add.py
++++ b/tests/template_tests/filter_tests/test_add.py
+@@ -2,6 +2,7 @@ from datetime import date, timedelta
+ 
+ from django.template.defaultfilters import add
+ from django.test import SimpleTestCase
++from django.utils.translation import gettext_lazy
+ 
+ from ..utils import setup
+ 
+@@ -51,3 +52,7 @@ class FunctionTests(SimpleTestCase):
+ 
+     def test_add(self):
+         self.assertEqual(add('1', '2'), 3)
++
++    def test_add_lazy_string(self):
++        self.assertEqual(add('abc', gettext_lazy('def')), 'abcdef')
++        self.assertEqual(add(gettext_lazy('abc'), 'def'), 'abcdef')

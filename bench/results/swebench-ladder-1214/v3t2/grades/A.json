@@ -1,0 +1,42 @@
+{
+ "sympy__sympy-12096": {
+  "resolved": true,
+  "patch_applied": true,
+  "f2p_pass": 1,
+  "f2p_fail": 0,
+  "p2p_pass": 43,
+  "p2p_fail": 0
+ },
+ "matplotlib__matplotlib-26208": {
+  "resolved": false,
+  "patch_applied": true,
+  "f2p_pass": 0,
+  "f2p_fail": 2,
+  "p2p_pass": 813,
+  "p2p_fail": 0
+ },
+ "django__django-14404": {
+  "resolved": false,
+  "patch_applied": true,
+  "f2p_pass": 0,
+  "f2p_fail": 2,
+  "p2p_pass": 323,
+  "p2p_fail": 0
+ },
+ "django__django-16950": {
+  "resolved": true,
+  "patch_applied": true,
+  "f2p_pass": 1,
+  "f2p_fail": 0,
+  "p2p_pass": 3,
+  "p2p_fail": 0
+ },
+ "django__django-16667": {
+  "resolved": false,
+  "patch_applied": true,
+  "f2p_pass": 1,
+  "f2p_fail": 1,
+  "p2p_pass": 24,
+  "p2p_fail": 0
+ }
+}

@@ -1,0 +1,53 @@
+{
+ "arm": "AH",
+ "instance_id": "matplotlib__matplotlib-26208",
+ "wall_s": 195.6,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "lib/matplotlib/axes/_axes.py",
+  "lib/matplotlib/axes/_base.py",
+  "lib/matplotlib/tests/test_axes.py"
+ ],
+ "patch_bytes": 3570,
+ "turns": 32,
+ "tool_calls": 31,
+ "tokens": {
+  "input_tokens": 46,
+  "output_tokens": 22904,
+  "cache_read_input_tokens": 742624,
+  "cache_creation_input_tokens": 47782,
+  "cache_write_5m": 0,
+  "cache_write_1h": 47782
+ },
+ "tokens_total": 813356,
+ "cost_equiv_usd": 0.0284,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.02843924,
+ "model": "claude-haiku-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 10,
+  "Read": 17,
+  "Edit": 3,
+  "Bash": 1
+ },
+ "test_runs": {
+  "count": 1,
+  "seconds": 82.8
+ },
+ "final_text": "The bug came from `relim()` dropping the limits of `fill_between`/`stackplot` polygons, and it is fixed now.\n\n**Cause:** Plotting on the twin axes with categorical x values changes the shared x-axis units. Each axis listens for that change and calls `relim()` (`_base.py:701`, `_unit_change_handler`). `relim()` rebuilds `dataLim` only from lines, patches and images, and skips collections. The stackplot's limits were therefore discarded, leaving `dataLim` at the null box (\u00b1inf).\n\n**Changes:**\n- `lib/matplotlib/axes/_axes.py`: `_fill_between_x_or_y` stores the explicit limit points and the `updatex`/`updatey` flags on the collection as `_datalim_points`, before adding it.\n- `lib/matplotlib/axes/_base.py`: `relim()` now re-applies those stored limits for each collection that has them. Other collections are still ignored, as before.\n- `lib/matplotlib/tests/test_axes.py`: added `test_relim_keeps_fill_between_limits` and `test_twinx_stackplot_datalim_not_reset_by_categorical_units`, which reproduces the issue's scenario.\n\n**Choices I made:**\n- I fixed it in `relim()` rather than in `_unit_change_handler`, so explicit user `relim()` calls also keep fill limits.\n- I did not change how collections are otherwise handled in `relim()`, to avoid altering limits for other collections.\n\n`swebench-test` passed: 815 passed, 66 skipped, 0 failed, including the two new tests. I could not run the issue's reproduction script directly, so the new twinx test is the check for that scenario.\n\nDONE",
+ "started_at": 1797256760.2484984,
+ "settings": {
+  "model": "haiku",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": false,
+  "ladder": null
+ }
+}

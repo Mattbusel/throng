@@ -1,0 +1,51 @@
+diff --git a/sympy/core/function.py b/sympy/core/function.py
+index 1b8005e..7c3f6e7 100644
+--- a/sympy/core/function.py
++++ b/sympy/core/function.py
+@@ -507,7 +507,23 @@ class Function(Application, Expr):
+             func = getattr(mpmath, fname)
+         except (AttributeError, KeyError):
+             try:
+-                return Float(self._imp_(*self.args), prec)
++                rv = self._imp_(*self.args)
++            except (AttributeError, TypeError, ValueError):
++                return
++            if isinstance(rv, Basic) and not rv.is_Number:
++                # The implementation may return an unevaluated sympy
++                # expression (e.g. f(g(2)) -> g(2)**2); evaluate it
++                # recursively so nested implemented functions are handled.
++                rv = sympify(rv)
++                if rv.free_symbols:
++                    return
++                res = rv._evalf(prec)
++                # _evalf returns the object itself when it cannot evaluate it
++                if res is rv:
++                    return
++                return res
++            try:
++                return Float(rv, prec)
+             except (AttributeError, TypeError, ValueError):
+                 return
+ 
+diff --git a/sympy/core/tests/test_evalf.py b/sympy/core/tests/test_evalf.py
+index 1d63f9e..34f5e3d 100644
+--- a/sympy/core/tests/test_evalf.py
++++ b/sympy/core/tests/test_evalf.py
+@@ -328,6 +328,17 @@ def test_implemented_function_evalf():
+     del f._imp_     # XXX: due to caching _imp_ would influence all other tests
+ 
+ 
++def test_implemented_function_evalf_recursive():
++    from sympy.utilities.lambdify import implemented_function
++    f = implemented_function('f_rec', lambda x: x ** 2)
++    g = implemented_function('g_rec', lambda x: 2 * x)
++    assert f(2).evalf() == 4
++    assert g(2).evalf() == 4
++    assert f(g(2)).evalf() == 16
++
++
++
++
+ def test_evaluate_false():
+     for no in [0, False]:
+         assert Add(3, 2, evaluate=no).is_Add

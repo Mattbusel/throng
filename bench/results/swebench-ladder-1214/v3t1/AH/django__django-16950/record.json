@@ -1,0 +1,50 @@
+{
+ "arm": "AH",
+ "instance_id": "django__django-16950",
+ "wall_s": 40.1,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "django/forms/models.py",
+  "tests/model_formsets/test_uuid.py"
+ ],
+ "patch_bytes": 3921,
+ "turns": 11,
+ "tool_calls": 10,
+ "tokens": {
+  "input_tokens": 22,
+  "output_tokens": 6464,
+  "cache_read_input_tokens": 162751,
+  "cache_creation_input_tokens": 13793,
+  "cache_write_5m": 0,
+  "cache_write_1h": 13793
+ },
+ "tokens_total": 183030,
+ "cost_equiv_usd": 0.0076,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.00762031,
+ "model": "claude-haiku-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Bash": 8,
+  "Edit": 2
+ },
+ "test_runs": {
+  "count": 1,
+  "seconds": 3.8
+ },
+ "final_text": "The fix is in place and the `model_formsets` tests pass (7 run, 0 failures).\n\n**Cause:** In `BaseInlineFormSet.add_fields` (`django/forms/models.py`), when the parent is new, the code clears the parent's `to_field` value whenever that field has a default. The reporter's `Thing.id` is a non-pk UUID with `default=uuid.uuid4`, so it was set to `None`. The subthing's foreign key then pointed at `NULL`. That only applied to the primary key, which Django regenerates on save, so clearing a non-pk alternate key was never correct.\n\n**Changes:**\n- `django/forms/models.py`: only clear the parent's value when the target field is the primary key (`to_field.primary_key and to_field.has_default()`). A non-pk UUID default is now kept and saved as-is.\n- `tests/model_formsets/test_uuid.py`:\n  - Updated `test_inlineformset_factory_nulls_default_pks_alternate_key_relation`, renamed to `test_inlineformset_factory_keeps_default_alternate_key`. It asserted the buggy `None` initial value; it now expects the parent's generated UUID.\n  - Added `test_new_parent_with_alternate_key_saves_children`, which validates and saves a new parent plus an inline child and checks the child links to the parent's UUID.\n\n**Caveats:**\n- I did not run the new tests against the unfixed code to confirm they fail there.\n- I tested through the formset API, not the admin UI itself.\n\nDONE",
+ "started_at": 1797259318.215663,
+ "settings": {
+  "model": "haiku",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": false,
+  "ladder": null
+ }
+}

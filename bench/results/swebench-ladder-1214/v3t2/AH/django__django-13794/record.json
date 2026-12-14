@@ -1,0 +1,52 @@
+{
+ "arm": "AH",
+ "instance_id": "django__django-13794",
+ "wall_s": 29.4,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "django/template/defaultfilters.py",
+  "tests/template_tests/filter_tests/test_add.py"
+ ],
+ "patch_bytes": 2563,
+ "turns": 10,
+ "tool_calls": 9,
+ "tokens": {
+  "input_tokens": 14,
+  "output_tokens": 4207,
+  "cache_read_input_tokens": 74847,
+  "cache_creation_input_tokens": 7367,
+  "cache_write_5m": 0,
+  "cache_write_1h": 7367
+ },
+ "tokens_total": 86435,
+ "cost_equiv_usd": 0.0043,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.004326770000000001,
+ "model": "claude-haiku-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 3,
+  "Read": 1,
+  "Edit": 4,
+  "Bash": 1
+ },
+ "test_runs": {
+  "count": 1,
+  "seconds": 4.1
+ },
+ "final_text": "The `add` filter now handles lazy strings. When `value + arg` raises, and either side is a lazy `Promise` (such as `gettext_lazy`), it falls back to `str(value) + str(arg)`. Other type mismatches still return `''`, as before.\n\nChanges:\n- **`django/template/defaultfilters.py`**: imported `Promise` and added the fallback in `add`.\n- **`tests/template_tests/filter_tests/test_add.py`**: added template tests for a lazy value and a lazy argument, plus a function-level test covering str+lazy, lazy+str and lazy+lazy.\n\n`swebench-test` reported RESULT: PASS (27 tests, all OK). The output didn't list the new test names, so I'm relying on the pass result rather than having confirmed each new test ran.\n\nDONE",
+ "started_at": 1797259690.0893793,
+ "settings": {
+  "model": "haiku",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": false,
+  "ladder": null
+ }
+}

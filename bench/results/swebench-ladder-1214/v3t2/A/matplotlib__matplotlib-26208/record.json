@@ -1,0 +1,51 @@
+{
+ "arm": "A",
+ "instance_id": "matplotlib__matplotlib-26208",
+ "wall_s": 209.4,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "lib/matplotlib/axes/_base.py",
+  "lib/matplotlib/tests/test_axes.py"
+ ],
+ "patch_bytes": 1471,
+ "turns": 14,
+ "tool_calls": 13,
+ "tokens": {
+  "input_tokens": 26,
+  "output_tokens": 4042,
+  "cache_read_input_tokens": 164283,
+  "cache_creation_input_tokens": 9304,
+  "cache_write_5m": 0,
+  "cache_write_1h": 9304
+ },
+ "tokens_total": 177655,
+ "cost_equiv_usd": 0.0941,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.09411629999999999,
+ "model": "claude-sonnet-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 1,
+  "Bash": 11,
+  "Edit": 1
+ },
+ "test_runs": {
+  "count": 2,
+  "seconds": 156.7
+ },
+ "final_text": "`ax1.dataLim` no longer turns into \u00b1inf when you call `ax2.plot` on a twinx axes after a stackplot on `ax1`. `swebench-test` ends with RESULT: PASS, 814 tests, including the new one.\n\n**Cause:** plotting string categories on `ax2` changes the units on the shared x-axis. That calls `ax1.relim()`, which resets `dataLim` and rebuilds it only from lines, patches and images. A stackplot is a `PolyCollection`, so it was skipped and the limits stayed empty (inf).\n\n**Fix:** in `lib/matplotlib/axes/_base.py`, `relim()` now also includes `PolyCollection` artists, such as those from `stackplot` and `fill_between`. It takes their limits from `artist.get_datalim(self.transData)` and skips them if the result isn't finite.\n\n**Test:** I added `test_twinx_stackplot_datalim` to `lib/matplotlib/tests/test_axes.py`. It reproduces the issue and checks that `ax1`'s y limits stay finite and unchanged.\n\nI didn't run your exact reproduction script.\n\nDONE",
+ "started_at": 1797256959.460176,
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": false,
+  "ladder": null
+ }
+}

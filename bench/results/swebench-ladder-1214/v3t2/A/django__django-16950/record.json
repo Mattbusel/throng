@@ -1,0 +1,51 @@
+{
+ "arm": "A",
+ "instance_id": "django__django-16950",
+ "wall_s": 16.8,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "django/forms/models.py"
+ ],
+ "patch_bytes": 860,
+ "turns": 5,
+ "tool_calls": 4,
+ "tokens": {
+  "input_tokens": 8,
+  "output_tokens": 1218,
+  "cache_read_input_tokens": 33789,
+  "cache_creation_input_tokens": 4559,
+  "cache_write_5m": 0,
+  "cache_write_1h": 4559
+ },
+ "tokens_total": 39574,
+ "cost_equiv_usd": 0.0338,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.0338109,
+ "model": "claude-sonnet-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 1,
+  "Read": 1,
+  "Edit": 1,
+  "Bash": 1
+ },
+ "test_runs": {
+  "count": 1,
+  "seconds": 4.2
+ },
+ "final_text": "I changed `BaseInlineFormSet.add_fields` in `django/forms/models.py`. Inline forms for a parent whose foreign key targets a non-pk field with a default, such as the `UUIDField` `id`, no longer blank that field.\n\n`add_fields` was setting the parent's `to_field` value to `None` whenever the parent was being added and that field had a default. For the `Thing` model, that wiped `id` before the inline form was built, which is the null value in the issue. Now the value is only cleared when the field is the parent's primary key, or when the formset has no form data. Otherwise the parent's generated UUID stays and the subthing gets it.\n\n`swebench-test` passes (3 tests). I didn't add a test for this case, and I didn't reproduce the issue's `Thing`/`SubThing` admin setup.\n\nDONE",
+ "started_at": 1797259085.0335922,
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": false,
+  "ladder": null
+ }
+}

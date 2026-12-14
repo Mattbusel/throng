@@ -1,0 +1,50 @@
+{
+ "arm": "A",
+ "instance_id": "django__django-14404",
+ "wall_s": 29.1,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "django/contrib/admin/sites.py"
+ ],
+ "patch_bytes": 563,
+ "turns": 4,
+ "tool_calls": 3,
+ "tokens": {
+  "input_tokens": 6,
+  "output_tokens": 504,
+  "cache_read_input_tokens": 23260,
+  "cache_creation_input_tokens": 927,
+  "cache_write_5m": 0,
+  "cache_write_1h": 927
+ },
+ "tokens_total": 24697,
+ "cost_equiv_usd": 0.0111,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.011086,
+ "model": "claude-sonnet-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 1,
+  "Edit": 1,
+  "Bash": 1
+ },
+ "test_runs": {
+  "count": 1,
+  "seconds": 19.8
+ },
+ "final_text": "I changed `catch_all_view()` in `django/contrib/admin/sites.py` to build its redirect from `request.path` instead of `request.path_info`. `request.path` includes the script name, so the redirect now works with `FORCE_SCRIPT_NAME`.\n\n`swebench-test` ends with RESULT: PASS, with 338 tests passing and none that passed before now failing. I didn't add a test for the `FORCE_SCRIPT_NAME` case, so the suite doesn't cover it directly.\n\nDONE",
+ "started_at": 1797258726.6535392,
+ "settings": {
+  "model": "sonnet",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": false,
+  "ladder": null
+ }
+}

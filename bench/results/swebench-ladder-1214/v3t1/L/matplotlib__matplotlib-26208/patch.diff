@@ -1,0 +1,74 @@
+diff --git a/lib/matplotlib/axes/_base.py b/lib/matplotlib/axes/_base.py
+index 5203e32..3563913 100644
+--- a/lib/matplotlib/axes/_base.py
++++ b/lib/matplotlib/axes/_base.py
+@@ -2451,15 +2451,14 @@ class _AxesBase(martist.Artist):
+         """
+         Recompute the data limits based on current artists.
+ 
+-        At present, `.Collection` instances are not supported.
++        `.Line2D`, `.Patch`, `.AxesImage` and `.Collection` instances are
++        taken into account.
+ 
+         Parameters
+         ----------
+         visible_only : bool, default: False
+             Whether to exclude invisible artists.
+         """
+-        # Collections are deliberately not supported (yet); see
+-        # the TODO note in artists.py.
+         self.dataLim.ignore(True)
+         self.dataLim.set_points(mtransforms.Bbox.null().get_points())
+         self.ignore_existing_data_limits = True
+@@ -2472,6 +2471,22 @@ class _AxesBase(martist.Artist):
+                     self._update_patch_limits(artist)
+                 elif isinstance(artist, mimage.AxesImage):
+                     self._update_image_limits(artist)
++                elif isinstance(artist, mcoll.Collection):
++                    self._update_collection_limits(artist)
++
++    def _update_collection_limits(self, collection):
++        """
++        Include the data limits of *collection* in `.Axes.dataLim`.
++
++        This mirrors the autolim logic of `.Axes.add_collection`. Without it,
++        `.Axes.relim` would drop collections (e.g. the polygons created by
++        `.Axes.fill_between` and `.Axes.stackplot`) from the data limits.
++        """
++        datalim = collection.get_datalim(self.transData)
++        points = datalim.get_points()
++        if not np.isinf(datalim.minpos).all():
++            points = np.concatenate([points, [datalim.minpos]])
++        self.update_datalim(points)
+ 
+     def update_datalim(self, xys, updatex=True, updatey=True):
+         """
+diff --git a/lib/matplotlib/tests/test_axes.py b/lib/matplotlib/tests/test_axes.py
+index 4f01752..997ede8 100644
+--- a/lib/matplotlib/tests/test_axes.py
++++ b/lib/matplotlib/tests/test_axes.py
+@@ -5648,6 +5648,24 @@ def test_twin_with_aspect(twin):
+                        ax_twin.bbox.extents)
+ 
+ 
++def test_relim_keeps_collection_limits():
++    # Regression test: relim() used to drop fill_between/stackplot polygons,
++    # so a unit change (here: string categories on a shared x-axis) would
++    # reset dataLim to null for the stackplot axes.
++    fig, ax1 = plt.subplots()
++    ax1.stackplot(['a', 'b'], [-22.7, 26.5])
++    ax2 = ax1.twinx()
++    ax2.plot(['a', 'b'], [-0.08, -2.98])
++    assert np.isfinite(ax1.dataLim.intervaly).all()
++    assert ax1.dataLim.intervaly[0] <= -22.7
++    assert ax1.dataLim.intervaly[1] >= 26.5
++
++    ax1.relim()
++    assert np.isfinite(ax1.dataLim.intervaly).all()
++    assert ax1.dataLim.intervaly[0] <= -22.7
++    assert ax1.dataLim.intervaly[1] >= 26.5
++
++
+ def test_relim_visible_only():
+     x1 = (0., 10.)
+     y1 = (0., 10.)

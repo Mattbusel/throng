@@ -1,0 +1,13 @@
+diff --git a/sympy/core/function.py b/sympy/core/function.py
+index 1b8005e..04a07ee 100644
+--- a/sympy/core/function.py
++++ b/sympy/core/function.py
+@@ -507,7 +507,7 @@ class Function(Application, Expr):
+             func = getattr(mpmath, fname)
+         except (AttributeError, KeyError):
+             try:
+-                return Float(self._imp_(*self.args), prec)
++                return Float(self._imp_(*[arg.evalf(mlib.libmpf.prec_to_dps(prec)) for arg in self.args]), prec)
+             except (AttributeError, TypeError, ValueError):
+                 return
+ 

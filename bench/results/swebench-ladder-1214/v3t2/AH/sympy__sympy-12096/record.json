@@ -1,0 +1,52 @@
+{
+ "arm": "AH",
+ "instance_id": "sympy__sympy-12096",
+ "wall_s": 38.7,
+ "timed_out": false,
+ "exit_code": 0,
+ "claim_line": true,
+ "claimed_done": true,
+ "claim_source": "DONE line",
+ "patch_files": [
+  "sympy/core/function.py",
+  "sympy/core/tests/test_evalf.py"
+ ],
+ "patch_bytes": 1535,
+ "turns": 10,
+ "tool_calls": 9,
+ "tokens": {
+  "input_tokens": 20,
+  "output_tokens": 4735,
+  "cache_read_input_tokens": 140361,
+  "cache_creation_input_tokens": 16043,
+  "cache_write_5m": 0,
+  "cache_write_1h": 16043
+ },
+ "tokens_total": 161159,
+ "cost_equiv_usd": 0.007,
+ "tokens_exact": true,
+ "claude_reported_cost_usd": 0.00698171,
+ "model": "claude-haiku-5-5",
+ "result_subtype": "success",
+ "is_error": false,
+ "tool_names": {
+  "Grep": 3,
+  "Read": 3,
+  "Edit": 2,
+  "Bash": 1
+ },
+ "test_runs": {
+  "count": 1,
+  "seconds": 5.7
+ },
+ "final_text": "I changed `Function._eval_evalf` so that nested implemented functions evaluate. The fix is in `sympy/core/function.py`: the `_imp_` fallback now calls `evalf(prec)` on each argument before passing them to `_imp_`, so `f(g(2))` becomes `f(4.0)` instead of staying symbolic.\n\nI also added `test_implemented_function_evalf_nested` to `sympy/core/tests/test_evalf.py`. It covers `f(2)`, `g(2)`, `f(g(2))`, `g(f(2))`, and checks `f(g(2))` against `f(4)`.\n\n`swebench-test` reported RESULT: PASS (78 passed, 0 failed, 24 already-failing tests ignored). The run also printed a `RecursionError` traceback from `Mul._eval_is_prime` and counted 12 exceptions. The harness treats these as pre-existing, but I could not confirm that from my side, so it is worth a look if you want certainty.\n\nDONE",
+ "started_at": 1797256185.7826414,
+ "settings": {
+  "model": "haiku",
+  "max_turns": 50,
+  "minutes": 60.0,
+  "agents": 1,
+  "proof_gate": false,
+  "ladder": null
+ }
+}
