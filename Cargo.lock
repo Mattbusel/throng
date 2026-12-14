@@ -4835,6 +4835,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tempfile",
  "throng-arena",
+ "throng-economy",
  "throng-engine",
  "throng-harness",
  "throng-swarmnet",
@@ -4858,6 +4859,20 @@ dependencies = [
  "throng-engine",
  "throng-harness",
  "tokio",
+ "toml 0.8.2",
+]
+
+[[package]]
+name = "throng-economy"
+version = "0.5.2"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "clap",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
  "toml 0.8.2",
 ]
 

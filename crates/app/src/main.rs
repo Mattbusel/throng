@@ -33,6 +33,7 @@ mod cli;
 mod core;
 mod decide_cli;
 mod discover_cli;
+mod economy_cli;
 mod eval_cli;
 mod evolve_cli;
 mod forge;
@@ -316,6 +317,14 @@ enum Cmd {
         #[command(subcommand)]
         cmd: discover_cli::DiscoverCmd,
     },
+    /// The Economic Node: realized-earnings ledger, opportunity discovery,
+    /// hard policy and the approval queue (docs/economy.md).
+    Economy {
+        #[command(flatten)]
+        common: throng_economy::cli::Common,
+        #[command(subcommand)]
+        cmd: throng_economy::cli::EconomyCmd,
+    },
     /// Discover, screen and plan open-source integrations: discover, import,
     /// probe, plan, status (docs/scout.md).
     Scout {
@@ -531,6 +540,7 @@ fn main() {
                     Cmd::Decide { cmd } => decide_cli::run_async(cmd).await,
                     Cmd::Gate(a) => decide_cli::gate(a),
                     Cmd::Discover { cmd } => discover_cli::run(cmd),
+                    Cmd::Economy { common, cmd } => tokio::task::spawn_blocking(move || economy_cli::run(common, cmd)).await?,
                     Cmd::Scout { cmd } => scout_cli::run(cmd).await,
                     Cmd::Models { cmd, all, json } => cli::models(cmd, all, json, cli.data_dir.clone()).await,
                     Cmd::Stats { repo, json } => cli::stats(repo, json, cli.data_dir.clone()),
