@@ -118,12 +118,12 @@ export class ThrongServer {
    *  Falls back to a fixed free port for binaries that predate it. */
   async start(): Promise<Listening> {
     try {
-      return await this.spawn(["serve", "--port", "0", "--token", this.token, "--exit-with-stdin"], true);
+      return await this.spawn(["serve", "--port", "0", `--token=${this.token}`, "--exit-with-stdin"], true);
     } catch (e) {
       if (!/unexpected argument|exit-with-stdin|did not report/i.test(String(e))) throw e;
       this.o.log?.("this throng predates --exit-with-stdin; using a fixed port");
       const port = await freePort();
-      return this.spawn(["serve", "--port", String(port), "--token", this.token], false, port);
+      return this.spawn(["serve", "--port", String(port), `--token=${this.token}`], false, port);
     }
   }
 
