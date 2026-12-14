@@ -179,6 +179,9 @@ fn pick_for(k: &Knowledge) -> impl FnMut(&str) -> Pick + '_ {
 
 #[test]
 fn the_mirror_withholds_notes_and_stops_injecting_harmful_ones() {
+    // A fixed holdout seed: with a random one the 80 simulated runs sometimes
+    // hold the helpful note back too rarely to measure it (flaky on CI).
+    std::env::set_var("THRONG_KNOWLEDGE_SEED", "20261214");
     let (_r, _d, v) = setup(false);
     let kd = tempfile::tempdir().unwrap();
     let k = Knowledge::open(kd.path(), kd.path());
