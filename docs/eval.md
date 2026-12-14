@@ -76,6 +76,15 @@ models in a container or VM. `THRONG_PYTHON` picks the interpreter.
   answer rather than code it has seen fail. Without public tests the first
   rung's answer is returned unverified (the transcript says so). Passing the
   public tests is not proof: an answer can pass them and fail the hidden ones.
+* `ladder-stress[:<max_turns>]`: `ladder` plus a stress check on `python-io`
+  tasks. On the first answer that passes the public tests, the cheapest model
+  is asked once for a stress kit: `gen(rng)` (one small random input) and
+  `brute(inp)` (an obviously correct, slow reference). The kit is trusted only
+  if `brute` reproduces every public test; then the answer must also match
+  `brute` on 30 generated inputs, or the check fails with the counterexample
+  and the ladder moves on. An untrusted or broken kit is skipped and named in
+  the transcript. Output with several valid answers ("print any") can make the
+  stress check reject a right answer.
 * `refute:<k>`, `claims:<k>`, `collective:<k>`: candidate collective
   architectures, each described below. They are hypotheses to benchmark against
   `agent` and `sc-agent:<k>` at matched spend, not established improvements.

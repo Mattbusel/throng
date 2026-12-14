@@ -1,12 +1,19 @@
 """Head-to-head table over separate `throng eval run` folders on the same suite.
 
-Usage: python h2h.py <label>=<out_dir> ... (the first is the reference for paired rows)
+Usage: python h2h.py <label>=<out_dir>[+<out_dir>...] ... (the first is the reference for paired rows)
 Reads each folder's results.jsonl (trial 0). False done = answered and the hidden tests fail.
 """
 import json, math, sys
 
 
-def rows(d):
+def rows(dirs):
+    out = {}
+    for d in dirs.split("+"):
+        out.update(rows1(d))
+    return out
+
+
+def rows1(d):
     out = {}
     for line in open(f"{d}/results.jsonl", encoding="utf-8"):
         r = json.loads(line)

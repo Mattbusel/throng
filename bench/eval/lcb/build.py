@@ -48,6 +48,7 @@ def main():
     ap.add_argument("--n-medium", type=int, default=12)
     ap.add_argument("--n-hard", type=int, default=18)
     ap.add_argument("--seed", type=int, default=20261214)
+    ap.add_argument("--all", action="store_true", help="every medium and hard AtCoder stdin problem (suite lcb-v6-atcoder-all)")
     a = ap.parse_args()
     src_hash = blake3.blake3(open(a.src, "rb").read()).hexdigest()
     by = {"medium": [], "hard": []}
@@ -61,6 +62,9 @@ def main():
     for diff, n in (("medium", a.n_medium), ("hard", a.n_hard)):
         pool = sorted(by[diff], key=lambda d: d["question_id"])
         picked += rng.sample(pool, n)
+    if a.all:
+        chosen = {d["question_id"] for d in picked}
+        picked += [d for diff in ("medium", "hard") for d in sorted(by[diff], key=lambda d: d["question_id"]) if d["question_id"] not in chosen]
     os.makedirs(a.out, exist_ok=True)
     ids = []
     with open(os.path.join(a.out, "tasks.jsonl"), "w", encoding="utf-8", newline="\n") as f:
@@ -73,7 +77,8 @@ def main():
             prompt = f"{d['question_title']}\n\n{d['question_content']}"
             f.write(json.dumps({"id": d["question_id"], "prompt": prompt, "public_tests": public, "tests": hidden}) + "\n")
             ids.append(f"{d['question_id']}\t{d['difficulty']}\t{len(hidden)}")
-    toml = f'''name = "lcb-v6-atcoder"
+    name = "lcb-v6-atcoder-all" if a.all else "lcb-v6-atcoder"
+    toml = f'''name = "{name}"
 version = "1"
 checker = "python-io"
 split = "dev"

@@ -7,7 +7,7 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use parking_lot::Mutex;
-use throng_harness::eval::ladder::retry_prompt;
+use throng_harness::eval::ladder::{retry_prompt, STRESS_PROMPT};
 use throng_harness::eval::runner::read_rows;
 use throng_harness::eval::{self, ModelRef, RunConfig};
 use throng_harness::llm::sched::LlmScheduler;
@@ -17,12 +17,19 @@ const RIGHT: &str = "```python\na, b = map(int, input().split())\nprint(a + b)\n
 const WRONG: &str = "```python\na, b = map(int, input().split())\nprint(a - b)\n```";
 /// Passes the public test (2 3 -> 5) and fails the hidden one (10 20 -> 30).
 const OVERFIT: &str = "```python\nprint(5)\n```";
+/// Right for a < 5 only: passes the public test, fails the hidden one.
+const EDGE: &str = "```python\na, b = map(int, input().split())\nprint(a + b if a < 5 else a * b)\n```";
+/// A stress kit with a correct brute force.
+const KIT: &str = "```python\ndef gen(rng):\n    return f\"{rng.randint(0, 9)} {rng.randint(0, 9)}\"\n\ndef brute(inp):\n    a, b = map(int, inp.split())\n    return str(a + b)\n```";
+/// A kit whose brute force is wrong: it fails the public test, so it is not trusted.
+const BAD_KIT: &str = "```python\ndef gen(rng):\n    return f\"{rng.randint(0, 9)} {rng.randint(0, 9)}\"\n\ndef brute(inp):\n    a, b = map(int, inp.split())\n    return str(a - b)\n```";
 
 /// Answers by model name: `right`, `wrong`, `overfit`, `quit` (no program).
 /// Prices: `cheap*` 1/2 per million tokens, the rest 10/20.
 #[derive(Default)]
 struct Fake {
     prompts: Mutex<Vec<(String, String)>>,
+    bad_kit: std::sync::atomic::AtomicBool,
 }
 
 #[async_trait::async_trait]
@@ -38,8 +45,14 @@ impl Provider for Fake {
     }
     async fn chat(&self, req: &ChatRequest, _on_delta: Delta<'_>) -> Result<ChatResponse, ProviderError> {
         let user = req.messages.iter().find(|m| m.role == throng_harness::llm::Role::User).unwrap().content.clone();
+        let kit = user.starts_with(STRESS_PROMPT);
         self.prompts.lock().push((req.model.clone(), user));
+        if kit {
+            let text = if self.bad_kit.load(std::sync::atomic::Ordering::SeqCst) { BAD_KIT } else { KIT };
+            return Ok(ChatResponse { text: text.into(), usage: Usage { input_tokens: 1000, output_tokens: 100, ..Default::default() }, ..Default::default() });
+        }
         let text = match req.model.trim_start_matches("cheap-") {
+            "edge" => EDGE,
             "right" => RIGHT,
             "wrong" => WRONG,
             "overfit" => OVERFIT,
@@ -226,4 +239,55 @@ async fn the_checker_imports_what_the_session_python_can() {
     }
     let r = eval::python::run("import numpy as np\nprint(int(np.int64(2) + 3))\n", "", None, std::time::Duration::from_secs(60)).await.unwrap();
     assert_eq!((r.exit_code, r.stdout.trim()), (0, "5"));
+}
+
+#[tokio::test]
+async fn the_stress_check_catches_what_the_samples_miss_and_escalates() {
+    if !have_python() {
+        return;
+    }
+    let rig = Rig::new(true);
+    // Plain ladder: the edge-case bug passes the sample and is handed back.
+    let rows = rig.run("plain", &["cheap-edge", "right"], "ladder", None).await;
+    assert_eq!((rows[0].metrics.pass, rows[0].metrics.answered, rows[0].metrics.calls), (0, 1, 1));
+    // With the stress check the brute force finds a counterexample (a >= 5),
+    // the next rung gets it and answers right.
+    rig.fake.prompts.lock().clear();
+    let rows = rig.run("stress", &["cheap-edge", "right"], "ladder-stress", None).await;
+    assert_eq!((rows[0].arm.as_str(), rows[0].metrics.pass, rows[0].metrics.answered, rows[0].metrics.calls), ("ladder-stress", 1, 1, 3));
+    let prompts = rig.fake.prompts.lock();
+    // Session, kit (cheapest model), session; the kit is built once.
+    assert_eq!(prompts.iter().map(|p| p.0.as_str()).collect::<Vec<_>>(), ["cheap-edge", "cheap-edge", "right"]);
+    assert!(prompts[1].1.starts_with(STRESS_PROMPT));
+    assert!(prompts[2].1.contains("disagrees with a brute force") && prompts[2].1.contains("a * b"), "{}", prompts[2].1);
+    let v = output(&rows[0].output_file);
+    let t = v["transcript"].as_array().unwrap();
+    assert!(t.iter().any(|n| n["stress_kit"] == "trusted" && n["cases"] == 30));
+    assert!(t.iter().any(|n| n["check"] == "stress" && n["verified"] == false));
+}
+
+#[tokio::test]
+async fn a_brute_force_that_fails_the_samples_is_not_trusted() {
+    if !have_python() {
+        return;
+    }
+    let rig = Rig::new(true);
+    rig.fake.bad_kit.store(true, std::sync::atomic::Ordering::SeqCst);
+    let rows = rig.run("o", &["cheap-right", "right"], "ladder-stress", None).await;
+    // The kit is skipped, so the right cheap answer stands on the public tests.
+    assert_eq!((rows[0].metrics.pass, rows[0].metrics.calls), (1, 2));
+    let v = output(&rows[0].output_file);
+    let skipped = v["transcript"].as_array().unwrap().iter().find(|n| n["stress_kit"] == "skipped").cloned().unwrap();
+    assert!(skipped["why"].as_str().unwrap().contains("does not reproduce a public test"), "{skipped}");
+}
+
+#[tokio::test]
+async fn a_right_answer_passes_the_stress_check() {
+    if !have_python() {
+        return;
+    }
+    let rig = Rig::new(true);
+    let rows = rig.run("o", &["cheap-right", "right"], "ladder-stress", None).await;
+    assert_eq!((rows[0].metrics.pass, rows[0].metrics.answered, rows[0].metrics.calls), (1, 1, 2));
+    assert_eq!(eval::arm("ladder-stress:30").unwrap().name(), "ladder-stress:30");
 }
