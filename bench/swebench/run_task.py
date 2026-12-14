@@ -195,6 +195,8 @@ def run_b(iid: str, out: Path, a) -> dict:
     env = base_env(arm, iid, a.max_turns)
     env["THRONG_HOME"] = str(WORK / "th")
     env["THRONG_TOOLS_HOME"] = str(WORK / "tools")
+    # The check talks to Docker, which a low-integrity (sandboxed) job cannot reach on Windows.
+    env["THRONG_SANDBOX"] = "off"
     env["PATH"] = str(THRONG.parent) + os.pathsep + env["PATH"]
     cmd = [str(THRONG), "run", "--repo", str(work), "--goal", prompt, "--provider", "claude-code", "--model", a.model,
            *(["--pattern", "solve"] if arm == "C" else
