@@ -40,7 +40,11 @@ async fn a_binary_only_crate_with_a_path_dependency_has_no_doc_unit() {
     }
     let repo = tempfile::tempdir().unwrap();
     let root = repo.path();
-    write(root, "Cargo.toml", "[package]\nname = \"actor\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[[bin]]\nname = \"actor\"\npath = \"src/main.rs\"\n\n[dependencies]\nhelper = { path = \"helper\" }\n");
+    write(
+        root,
+        "Cargo.toml",
+        "[package]\nname = \"actor\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[[bin]]\nname = \"actor\"\npath = \"src/main.rs\"\n\n[dependencies]\nhelper = { path = \"helper\" }\n",
+    );
     write(root, "src/main.rs", "fn main() { println!(\"{}\", helper::one()); }\n#[cfg(test)]\nmod t { #[test] fn one() { assert_eq!(helper::one(), 1); } }\n");
     write(root, "helper/Cargo.toml", "[package]\nname = \"helper\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
     write(root, "helper/src/lib.rs", "pub fn one() -> i32 { 1 }\n");
@@ -96,7 +100,11 @@ async fn an_npm_test_script_sees_the_installed_node_modules() {
     let root = repo.path();
     // A test runner that lives only in node_modules, as vitest does.
     write(root, "package.json", r#"{"name":"n","version":"1.0.0","scripts":{"test":"node node_modules/runner/run.js"}}"#);
-    write(root, "node_modules/runner/run.js", "const add = require('../../add.js');\nif (add(1, 2) !== 3) { console.log('Tests  1 failed (1)'); process.exit(1); }\nconsole.log('Tests  1 passed (1)');\n");
+    write(
+        root,
+        "node_modules/runner/run.js",
+        "const add = require('../../add.js');\nif (add(1, 2) !== 3) { console.log('Tests  1 failed (1)'); process.exit(1); }\nconsole.log('Tests  1 passed (1)');\n",
+    );
     write(root, "add.js", "module.exports = (a, b) => a + b;\n");
     let r = check(root, "test").await;
     assert!(r.ok, "{}", dump(&r));

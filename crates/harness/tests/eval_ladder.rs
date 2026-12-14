@@ -3,10 +3,10 @@
 //! prompt, and hands back nothing when no rung passes. Also the `answered` /
 //! false-"done" metric. Fake providers; no network and no real claude.
 
+use parking_lot::Mutex;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use parking_lot::Mutex;
 use throng_harness::eval::ladder::{retry_prompt, STRESS_PROMPT};
 use throng_harness::eval::runner::read_rows;
 use throng_harness::eval::{self, ModelRef, RunConfig};

@@ -49,9 +49,7 @@ pub fn detect_profiles(root: &Path) -> Vec<Profile> {
 /// pytest-style test files (`test_*.py`, `*_test.py`) at the root or in `tests/`.
 fn has_pytest_files(root: &Path) -> bool {
     let is_test = |n: &str| n.ends_with(".py") && (n.starts_with("test_") || n.ends_with("_test.py"));
-    [root.to_path_buf(), root.join("tests"), root.join("test")]
-        .iter()
-        .any(|d| std::fs::read_dir(d).map(|rd| rd.flatten().any(|e| is_test(&e.file_name().to_string_lossy()))).unwrap_or(false))
+    [root.to_path_buf(), root.join("tests"), root.join("test")].iter().any(|d| std::fs::read_dir(d).map(|rd| rd.flatten().any(|e| is_test(&e.file_name().to_string_lossy()))).unwrap_or(false))
 }
 
 fn has_ext(root: &Path, exts: &[&str]) -> bool {
