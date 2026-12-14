@@ -65,6 +65,15 @@ models in a container or VM. `THRONG_PYTHON` picks the interpreter.
 * `sc-agent:<k>`: k `agent` sessions, round-robin over the models; their final
   answers are clustered and the answer is the earliest response of the largest
   cluster. Compare every multi-session arm with this at the same spend.
+* `ladder[:<max_turns>]`: a verified cost ladder. The rungs are `--models` in
+  order, cheapest first (`claude-code/haiku,claude-code/sonnet`; a model may
+  repeat). Each rung is one `agent` session. throng runs the rung's answer on
+  the task's `public_tests`; a pass is the answer, a failure moves to the next
+  rung with the failed program and the first failing test (input, expected,
+  actual) added to the prompt. When no rung passes, the arm hands back no
+  answer rather than code it has seen fail. Without public tests the first
+  rung's answer is returned unverified (the transcript says so). Passing the
+  public tests is not proof: an answer can pass them and fail the hidden ones.
 * `refute:<k>`, `claims:<k>`, `collective:<k>`: candidate collective
   architectures, each described below. They are hypotheses to benchmark against
   `agent` and `sc-agent:<k>` at matched spend, not established improvements.
@@ -266,12 +275,15 @@ In `--out` (default `.throng/eval/<suite>`):
   every call (characters not allowed in file names are replaced, with a hash).
 * `results.jsonl`: one row per arm, task and trial: `run_id, suite, task, arm,
   trial, models, metrics {pass, score, calls, tokens_in, tokens_out, cost_usd,
-  latency_s, refused, refused_sessions}, failure?, output_file, output_blake3, rescore_command, commit`.
+  latency_s, refused, refused_sessions, script_killed_mem, answered}, failure?, output_file, output_blake3, rescore_command, commit`.
   `tokens_in` includes cache reads and writes.
 * `run.json`: suite hash, arms, models, budgets, seed, version, commit, start and end.
 * `summary.md`: per arm n, pass rate with its 95% Wilson interval, paired
   win/loss against the first arm with an exact two-sided sign test, mean tokens
-  and dollars per task, dollars per solved task, p50/p90 latency, calls per task.
+  and dollars per task, dollars per solved task, p50/p90 latency, calls per task,
+  `answered` (rows where the arm handed back an answer the checker can read: for
+  code, a python block; the arm said "done") and `false done` (answered rows
+  that fail the hidden check, of answered rows).
   A "Matched comparisons" section then gives, for each pair of arms over the
   runs both have, pass rates and mean dollars per task, and marks the pair
   `UNMATCHED` when one spent more than 1.1x the other.

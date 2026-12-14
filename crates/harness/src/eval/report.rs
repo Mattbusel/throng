@@ -70,8 +70,8 @@ pub fn render(rows: &[Row], info: Option<&RunInfo>) -> String {
         ));
     }
     let base = arms.iter().find(|a| by.contains_key(a.as_str()));
-    s.push_str("| arm | n | pass rate | 95% Wilson | win/loss vs first | sign p | tokens/task | $/task | $/solved | p50 s | p90 s | calls/task | refusals (rows/sessions) | output tokens/task |\n");
-    s.push_str("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n");
+    s.push_str("| arm | n | pass rate | 95% Wilson | win/loss vs first | sign p | tokens/task | $/task | $/solved | p50 s | p90 s | calls/task | refusals (rows/sessions) | output tokens/task | answered | false done |\n");
+    s.push_str("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n");
     for a in &arms {
         let Some(mine) = by.get(a.as_str()) else { continue };
         let n = mine.len() as u64;
@@ -94,9 +94,12 @@ pub fn render(rows: &[Row], info: Option<&RunInfo>) -> String {
         let cost: f64 = mine.values().map(|r| r.metrics.cost_usd).sum();
         let latency: Vec<f64> = mine.values().map(|r| r.metrics.latency_s).collect();
         let refusals = format!("{}/{}", mine.values().filter(|r| r.metrics.refused == 1).count(), mine.values().map(|r| r.metrics.refused_sessions).sum::<u64>());
+        let answered = mine.values().filter(|r| r.metrics.answered == 1).count() as u64;
+        let false_done = mine.values().filter(|r| r.metrics.answered == 1 && r.metrics.pass == 0).count() as u64;
+        let false_done = if answered == 0 { "-".to_string() } else { format!("{false_done}/{answered} ({:.1}%)", 100.0 * false_done as f64 / answered as f64) };
         let solved = if passes == 0 { "-".to_string() } else { format!("{:.6}", cost / passes as f64) };
         s.push_str(&format!(
-            "| {a} | {n} | {:.1}% | {:.1}-{:.1}% | {paired} | {:.0} | {:.6} | {solved} | {:.2} | {:.2} | {:.2} | {refusals} | {:.0} |\n",
+            "| {a} | {n} | {:.1}% | {:.1}-{:.1}% | {paired} | {:.0} | {:.6} | {solved} | {:.2} | {:.2} | {:.2} | {refusals} | {:.0} | {answered} | {false_done} |\n",
             100.0 * passes as f64 / n as f64,
             100.0 * lo,
             100.0 * hi,

@@ -94,6 +94,11 @@ pub struct Metrics {
     /// memory cap (THRONG_SCRIPT_MEM_GB).
     #[serde(default)]
     pub script_killed_mem: u64,
+    /// 1 when the arm handed back an answer the checker can read (for code,
+    /// a python block): the arm said "done". `answered` and `pass` 0 is a
+    /// false "done".
+    #[serde(default)]
+    pub answered: u8,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -327,6 +332,7 @@ async fn one(sh: &Shared, job: &Job) -> Result<()> {
             refused,
             refused_sessions,
             script_killed_mem: spent.script_killed_mem,
+            answered: (fail.is_none() && checkers::normalize(sh.suite.meta.checker, &answer).is_some()) as u8,
         },
         rescore_command: format!("throng eval rescore --suite {} --task {} --output {}", quoted(&sh.suite.dir.to_string_lossy()), quoted(&job.task.id), quoted(&output_file)),
         output_file,

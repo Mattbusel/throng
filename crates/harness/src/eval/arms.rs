@@ -223,13 +223,19 @@ impl ArmCtx {
     /// Run the task's public tests on an answer. `None` when the task is not
     /// code or has no public tests.
     pub async fn run_public_tests(&self, task: &Task, answer: &str) -> Option<bool> {
+        self.public_verdict(task, answer).await.map(|v| v.pass)
+    }
+
+    /// [`ArmCtx::run_public_tests`] with the checker's detail (the first
+    /// failing test's input, expected and actual output).
+    pub async fn public_verdict(&self, task: &Task, answer: &str) -> Option<checkers::Verdict> {
         let checker = self.suite.meta.checker;
         let tests = task.public_tests.as_ref()?;
         if !checker.is_code() || tests.as_array().is_some_and(|a| a.is_empty()) || tests.as_str().is_some_and(|s| s.trim().is_empty()) {
             return None;
         }
         let timeout = Duration::from_secs(self.suite.meta.timeout_s.max(1));
-        checkers::run_tests(checker, task, tests, answer, timeout).await.ok().map(|v| v.pass)
+        checkers::run_tests(checker, task, tests, answer, timeout).await.ok()
     }
 
     /// A session was refused: the arm goes on with the others.
@@ -301,6 +307,7 @@ static REGISTRY: LazyLock<Mutex<BTreeMap<String, Factory>>> = LazyLock::new(|| {
     m.insert("claims".into(), Arc::new(|p: &str| Ok(super::collective::claims_arm(count(p)?))));
     m.insert("collective".into(), Arc::new(|p: &str| Ok(super::collective::collective_arm(count(p)?, crate::models::home_dir(), throng_engine::default_data_dir()))));
     m.insert("then".into(), Arc::new(then_arm));
+    m.insert("ladder".into(), Arc::new(super::ladder::ladder_arm));
     m.insert("fsamp".into(), Arc::new(|p: &str| super::formula::arm(p, false)));
     m.insert("fsamp-eg".into(), Arc::new(|p: &str| super::formula::arm(p, true)));
     Mutex::new(m)

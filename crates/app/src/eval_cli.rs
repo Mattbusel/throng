@@ -30,8 +30,8 @@ pub enum EvalCmd {
 
 #[derive(clap::Args, Debug)]
 pub struct RunOpts {
-    /// single, sc:<k>, bon:<k>, agent[:<max_turns>], sc-agent:<k>, refute:<k>,
-    /// claims:<k> or collective:<k> (repeatable).
+    /// single, sc:<k>, bon:<k>, agent[:<max_turns>], sc-agent:<k>,
+    /// ladder[:<max_turns>], refute:<k>, claims:<k> or collective:<k> (repeatable).
     #[arg(long = "arm", required = true)]
     arms: Vec<String>,
     #[command(flatten)]

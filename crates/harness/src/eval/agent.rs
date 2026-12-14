@@ -361,7 +361,7 @@ async fn loop_session(ctx: &ArmCtx, m: &ModelRef, kind: &str, prompt: &str, max_
 
 /// One session of `m` on `task_prompt`; `None` when the budget allows no new
 /// one.
-async fn session(ctx: &ArmCtx, m: &ModelRef, task_prompt: &str, max_turns: u32, session: u64) -> Result<Option<String>> {
+pub(super) async fn session(ctx: &ArmCtx, m: &ModelRef, task_prompt: &str, max_turns: u32, session: u64) -> Result<Option<String>> {
     if let Err(why) = ctx.budget_open() {
         ctx.note(json!({"session": session, "not_started": why.to_string()}));
         return Ok(None);

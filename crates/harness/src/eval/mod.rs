@@ -8,6 +8,8 @@
 //! * `agent`    `agent` and `sc-agent:k`: native-harness sessions with Python
 //! * `cluster`  grouping final answers by mathematical equivalence
 //! * `evidence` model-written scripts that throng executes itself
+//! * `ladder`   `ladder[:turns]`: cheapest model first, throng checks every answer
+//!   on the public tests and escalates on a failure; no verified answer, no answer
 //! * `collective` the `refute:k`, `claims:k` and `collective:k` arms
 //! * `runner`   arm x task x trial, resume, output files and result rows
 //! * `formula` `fsamp:k` and `fsamp-eg:k`: formula search with and without e-graph dedupe
@@ -24,6 +26,7 @@ pub mod evidence;
 pub mod failure;
 pub mod formula;
 pub mod heldout;
+pub mod ladder;
 pub mod python;
 pub mod report;
 pub mod runner;

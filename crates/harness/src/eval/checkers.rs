@@ -185,13 +185,26 @@ pub async fn run_tests(checker: Checker, task: &Task, tests: &Value, text: &str,
         if !r.timed_out && r.exit_code == 0 && r.stdout.split_whitespace().eq(want.split_whitespace()) {
             passed += 1;
         } else if detail.is_empty() {
-            detail = if r.timed_out { format!("test {i} timed out") } else { format!("test {i} failed (exit {})", r.exit_code) };
+            detail = if r.timed_out {
+                format!("test {i} timed out after {} s; input: {}", timeout.as_secs(), snippet(&input))
+            } else {
+                format!("test {i} failed (exit {}); input: {}; expected: {}; got: {}", r.exit_code, snippet(&input), snippet(&want), snippet(&r.stdout))
+            };
         }
         if r.timed_out {
             break;
         }
     }
     Ok(Verdict { pass: passed == cases.len(), score: passed as f64 / cases.len() as f64, detail })
+}
+
+/// The first 300 characters of `s`, for failure details.
+fn snippet(s: &str) -> String {
+    let t = s.trim();
+    if t.chars().count() <= 300 {
+        return format!("{t:?}");
+    }
+    format!("{:?} (+{} chars)", t.chars().take(300).collect::<String>(), t.chars().count() - 300)
 }
 
 async fn func(task: &Task, tests: &Value, code: &str, timeout: Duration) -> Result<Verdict> {
