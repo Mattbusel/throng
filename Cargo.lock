@@ -4533,7 +4533,7 @@ dependencies = [
 
 [[package]]
 name = "throng"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4564,7 +4564,7 @@ dependencies = [
 
 [[package]]
 name = "throng-arena"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4581,7 +4581,7 @@ dependencies = [
 
 [[package]]
 name = "throng-engine"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -4609,7 +4609,7 @@ dependencies = [
 
 [[package]]
 name = "throng-harness"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "async-trait",

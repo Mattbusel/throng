@@ -483,6 +483,27 @@ fn parse_loose_calls(text: &str, start_id: usize) -> Vec<ToolCall> {
     }
 
     if out.is_empty() {
+        // Claude's own tool-call markup, which Claude models write out as text when
+        // their native tools are off (the claude-code lane):
+        //   <invoke name="run"><parameter name="command">ls</parameter></invoke>
+        static INVOKE: OnceLock<Regex> = OnceLock::new();
+        static IPARAM: OnceLock<Regex> = OnceLock::new();
+        let invoke = INVOKE.get_or_init(|| Regex::new(r#"(?s)<invoke\s+name\s*=\s*["']([A-Za-z_]+)["']\s*>(.*?)(?:</invoke>|$)"#).unwrap());
+        let iparam = IPARAM.get_or_init(|| Regex::new(r#"(?s)<parameter\s+name\s*=\s*["']([A-Za-z_]+)["']\s*>(.*?)</parameter>"#).unwrap());
+        for c in invoke.captures_iter(text) {
+            let args: serde_json::Map<String, Value> = iparam
+                .captures_iter(&c[2])
+                .map(|p| {
+                    let v = &p[2];
+                    let v = serde_json::from_str::<Value>(v.trim()).ok().filter(|x| x.is_number() || x.is_array() || x.is_object() || x.is_boolean()).unwrap_or_else(|| Value::String(v.to_string()));
+                    (p[1].to_string(), v)
+                })
+                .collect();
+            push(&c[1], Value::Object(args), &mut out);
+        }
+    }
+
+    if out.is_empty() {
         // The tool name as the tag: attributes, a JSON body or one child tag per argument.
         static NAMED: OnceLock<Regex> = OnceLock::new();
         static CHILD: OnceLock<Regex> = OnceLock::new();
@@ -965,6 +986,13 @@ mod tests {
         let n = parse_text_calls("<todo>{\"items\": [{\"text\": \"x\", \"status\": \"pending\"}]}</todo>", 0);
         assert_eq!(n[0].name, "todo");
         assert!(parse_text_calls("use the <b>bold</b> tag and <check> later", 0).is_empty());
+        let inv = parse_text_calls("I'll look.\n\n<invoke name=\"run\">\n<parameter name=\"command\">dir /s /b \"C:\\vault\\*.md\"</parameter>\n</invoke>\n<invoke name=\"search\">\n<parameter name=\"query\">- [ ]</parameter>\n<parameter name=\"glob\">**/*.md</parameter>\n</invoke>", 0);
+        assert_eq!(inv.len(), 2, "{inv:?}");
+        assert_eq!(inv[0].name, "run");
+        assert_eq!(inv[0].args["command"], "dir /s /b \"C:\\vault\\*.md\"");
+        assert_eq!(inv[1].name, "search");
+        assert_eq!(inv[1].args["query"], "- [ ]");
+        assert!(parse_text_calls("<invoke name=\"rm_rf\"><parameter name=\"x\">y</parameter></invoke>", 0).is_empty(), "unknown tools stay text");
         let hopeless = parse_text_calls("<tool name=\"read_file\">not json at all</tool>", 0);
         assert!(hopeless[0].args.get("_malformed").is_some());
         let f = "```json\n{\"tool\": \"finish\", \"args\": {\"summary\": \"ok\"}}\n```";

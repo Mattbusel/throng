@@ -2,8 +2,9 @@
 
 Release notes come from this file: the release job publishes the section whose heading matches the tag (`## 0.2.0` for `v0.2.0`).
 
-## Unreleased
+## 0.5.1 (2026-12-14)
 
+- Fix: with the Claude plan (`claude-code`) provider, tool calls the model wrote in Claude's own `<invoke>`/`<parameter>` markup were printed as text instead of run. They now run like any other text-protocol call; unknown tool names are still ignored.
 - The verified cost ladder is the default. When you don't pin a model, Claude plan runs start each task on haiku and move to sonnet only when throng's check rejects haiku's change. In `throng eval` on LiveCodeBench v6 (30 AtCoder medium and hard problems), the ladder passed 28/30 at $0.011 per pass; Claude Code on sonnet alone passed 24/30 at $0.040 (docs/benchmarks.md). Pin `--model` (or `model` in `.github/throng.toml`) to turn it off.
 - Every run result shows its false "done" count: how many workers handed in a change as done that throng's check then rejected. It appears in `throng run` output, the Action's outputs and every pull request.
 - Rust repositories get the mutation gate by default: a change is verified only if its tests catch small bugs injected into the changed lines. A gate set in `.throng/config.toml` replaces this default.
