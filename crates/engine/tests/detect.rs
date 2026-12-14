@@ -116,4 +116,19 @@ fn parses_jest_and_vitest() {
     assert_eq!((c.passed, c.failed), (4, 1));
     let c = parse_jest_counts(" Tests  1 failed | 4 passed | 2 skipped (7)\n").unwrap();
     assert_eq!((c.passed, c.failed, c.ignored), (4, 1, 2));
+    // vitest's colored summary, as it prints it through `npm run test`.
+    let c = parse_counts("\x1b[2m      Tests \x1b[22m \x1b[1m\x1b[32m1 passed\x1b[39m\x1b[22m\x1b[90m (1)\x1b[39m\n").unwrap();
+    assert_eq!((c.passed, c.failed), (1, 0));
+    assert_eq!(strip_ansi("a\x1b[1;32mb\x1b[0m\x1b]8;;http://x\x07c"), "abc");
+}
+
+#[test]
+fn bare_pytest_files_are_detected() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(d.path().join("tests")).unwrap();
+    std::fs::write(d.path().join("tests/test_add.py"), "def test_add():\n    assert 1 + 1 == 2\n").unwrap();
+    std::fs::write(d.path().join("add.py"), "").unwrap();
+    assert_eq!(get(&detect_profiles(d.path()), "test").program, "python -m pytest -q");
+    let none = dir(&[("main.py", "print(1)")]);
+    assert!(detect_profiles(none.path()).is_empty());
 }

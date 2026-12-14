@@ -21,7 +21,7 @@ pub fn detect_profiles(root: &Path) -> Vec<Profile> {
     let has = |n: &str| root.join(n).exists();
     let mut v = if has("package.json") {
         node(root)
-    } else if ["pyproject.toml", "setup.py", "setup.cfg", "tox.ini", "pytest.ini"].iter().any(|f| has(f)) {
+    } else if ["pyproject.toml", "setup.py", "setup.cfg", "tox.ini", "pytest.ini", "conftest.py"].iter().any(|f| has(f)) || has_pytest_files(root) {
         python(root)
     } else if has("go.mod") {
         go()
@@ -44,6 +44,14 @@ pub fn detect_profiles(root: &Path) -> Vec<Profile> {
     // "test" first, stable otherwise.
     v.sort_by_key(|p| p.name != "test");
     v
+}
+
+/// pytest-style test files (`test_*.py`, `*_test.py`) at the root or in `tests/`.
+fn has_pytest_files(root: &Path) -> bool {
+    let is_test = |n: &str| n.ends_with(".py") && (n.starts_with("test_") || n.ends_with("_test.py"));
+    [root.to_path_buf(), root.join("tests"), root.join("test")]
+        .iter()
+        .any(|d| std::fs::read_dir(d).map(|rd| rd.flatten().any(|e| is_test(&e.file_name().to_string_lossy()))).unwrap_or(false))
 }
 
 fn has_ext(root: &Path, exts: &[&str]) -> bool {
@@ -230,5 +238,43 @@ pub fn parse_jest_counts(out: &str) -> Option<TestCounts> {
 
 /// Try every non-Rust summary format.
 pub fn parse_counts(out: &str) -> Option<TestCounts> {
+    // vitest and jest color their summary even when piped (FORCE_COLOR, CI
+    // detection); "\x1b[32m1 passed\x1b[39m" must still count.
+    let out = &strip_ansi(out);
     parse_pytest_counts(out).or_else(|| parse_jest_counts(out)).or_else(|| parse_go_counts(out))
+}
+
+/// `s` without ANSI escape sequences (CSI `ESC [ ... letter` and OSC).
+pub fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        if c != '\x1b' {
+            out.push(c);
+            continue;
+        }
+        match it.peek() {
+            Some('[') => {
+                it.next();
+                for d in it.by_ref() {
+                    if ('@'..='~').contains(&d) {
+                        break;
+                    }
+                }
+            }
+            Some(']') => {
+                it.next();
+                while let Some(d) = it.next() {
+                    if d == '\x07' || (d == '\x1b' && it.peek() == Some(&'\\')) {
+                        if d == '\x1b' {
+                            it.next();
+                        }
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }

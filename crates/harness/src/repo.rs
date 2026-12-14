@@ -67,6 +67,9 @@ pub fn snapshot(repo: &Path, data_dir: &Path) -> Result<PathBuf> {
     if stale.is_file() {
         let _ = std::fs::remove_file(&stale);
     }
+    // Installed dependencies (node_modules) are not copied; link the
+    // repository's own so the engine's slots can link them in turn.
+    let _ = throng_engine::link_dependency_dirs(&repo, &dest);
     // Keep a .gitignore-less walk consistent: drop now-empty dirs lazily (harmless if left).
     let _ = walk_files(&dest);
     Ok(dest)

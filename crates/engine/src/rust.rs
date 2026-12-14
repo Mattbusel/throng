@@ -396,6 +396,11 @@ impl RustModel {
                 }
             }
         }
+        // Packages `cargo test` builds test targets for. A local library
+        // outside them (a path dependency that is not a workspace member) is
+        // compiled but `cargo test --doc` does not test it; counting it made a
+        // binary-only crate get a doc unit that fails with "no library targets".
+        let tested: BTreeSet<&str> = arts.iter().filter(|a| a.profile.as_ref().is_some_and(|p| p.test)).map(|a| a.package_id.as_str()).collect();
         for a in arts.iter().filter(|a| is_local(a)) {
             let Some(t) = a.target.as_ref() else { continue };
             m.local_names.insert(t.name.replace('-', "_"));
@@ -418,7 +423,9 @@ impl RustModel {
                 continue;
             }
             if !is_test && matches!(kind0, "lib" | "rlib" | "dylib" | "cdylib" | "staticlib" | "proc-macro") {
-                m.has_lib = true;
+                if tested.contains(a.package_id.as_str()) {
+                    m.has_lib = true;
+                }
                 if let Some(f) = a.filenames.iter().find(|f| f.ends_with(".rlib") || f.ends_with(".rmeta")) {
                     if let Ok(txt) = std::fs::read_to_string(dep_info_path(f)) {
                         m.lib_deps.extend(parse_dep_info(&txt, slot_root));

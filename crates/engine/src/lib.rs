@@ -1627,12 +1627,18 @@ impl Engine {
                     } else {
                         shell_argv(&[profile.program.clone()].into_iter().chain(profile.args.clone()).collect::<Vec<_>>())
                     };
+                    // Installed dependencies are never copied into a slot
+                    // (tree::SKIP_DIRS); link the repository's own.
+                    let linked = link_dependency_dirs(&job.project.base.root, &slot.src);
                     let r =
                         self.spawn_job(faults::Site::new(&agent, faults::Phase::Test, &profile.name), obj, Spawn { program: &prog, args: &args, cwd: &slot.src, env: &env, timeout }, &cancel).await;
                     if cancel.is_cancelled() {
                         return (false, 0);
                     }
                     let (code, out) = match r {
+                        Ok(c) if !c.timed_out && c.exit_code != 0 && c.output.trim().is_empty() => {
+                            (c.exit_code, format!("[throng] `{}` exited {} and printed nothing.{}", profile.program, c.exit_code, linked.hint()))
+                        }
                         Ok(c) if !c.timed_out => (c.exit_code, c.output),
                         Ok(c) => (-2, format!("{}\n[throng: timed out]", c.output)),
                         Err(e) => (-1, format!("{e:#}")),
@@ -2237,4 +2243,82 @@ fn parse_hex(s: &str) -> Option<Hash> {
         *b = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()?;
     }
     Some(h)
+}
+
+/// What [`link_dependency_dirs`] found.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct LinkedDeps {
+    /// Folders linked into the slot (relative paths).
+    pub linked: Vec<String>,
+    /// `package.json` folders that have no `node_modules` in the repository.
+    pub missing_node_modules: Vec<String>,
+}
+
+impl LinkedDeps {
+    fn hint(&self) -> String {
+        if self.missing_node_modules.is_empty() {
+            String::new()
+        } else {
+            format!(" No node_modules next to package.json in {}: install the dependencies (npm install) in the repository first.", self.missing_node_modules.join(", "))
+        }
+    }
+}
+
+/// Link the repository's installed dependency folders (`node_modules`, at the
+/// root and one level down for workspaces) into a slot, which never gets a
+/// copy of them. A link that already exists is kept. Windows uses a directory
+/// junction (no privilege needed), Unix a symlink.
+pub fn link_dependency_dirs(repo: &Path, slot_src: &Path) -> LinkedDeps {
+    let mut out = LinkedDeps::default();
+    let mut dirs = vec![String::new()];
+    if let Ok(rd) = std::fs::read_dir(repo) {
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if e.file_type().map(|t| t.is_dir()).unwrap_or(false) && !tree::SKIP_DIRS.contains(&n.as_str()) && !n.starts_with('.') {
+                dirs.push(n);
+            }
+        }
+    }
+    for d in dirs {
+        let (r, s) = if d.is_empty() { (repo.to_path_buf(), slot_src.to_path_buf()) } else { (repo.join(&d), slot_src.join(&d)) };
+        if !r.join("package.json").is_file() {
+            continue;
+        }
+        let label = if d.is_empty() { ".".to_string() } else { d.clone() };
+        let from = r.join("node_modules");
+        if !from.is_dir() {
+            out.missing_node_modules.push(label);
+            continue;
+        }
+        let to = s.join("node_modules");
+        if std::fs::symlink_metadata(&to).is_ok() || !s.is_dir() {
+            continue;
+        }
+        if link_dir(&from, &to) {
+            out.linked.push(if d.is_empty() { "node_modules".into() } else { format!("{d}/node_modules") });
+        }
+    }
+    out
+}
+
+fn link_dir(from: &Path, to: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        // mklink rejects forward slashes, which paths built from a
+        // `--data-dir C:/...` argument carry.
+        let win = |p: &Path| p.to_string_lossy().replace('/', "\\");
+        std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(win(to))
+            .arg(win(from))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(from, to).is_ok()
+    }
 }
