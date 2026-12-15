@@ -19,16 +19,18 @@ use crate::actions::{authorize, is_stopped, ActionLog, Contacts};
 use crate::config::Config;
 use crate::connectors::{self, SyncReport};
 use crate::coordinator::{Coordinator, FileCoordinator};
+pub use crate::discovery::Proposal;
 use crate::discovery::{self, Opportunity};
+use crate::executor::Executor;
 use crate::http::{CurlTransport, Http, Secret};
-use crate::ledger::{from_usd, usd, Kind, Ledger, NewEntry, Totals};
+use crate::ledger::{from_usd, usd, Entry, Kind, Ledger, NewEntry, Totals};
 use crate::policy::{Action, Ctx, Policy, Verdict};
 use crate::strategy::{evaluate, Move, Phase, Strategy};
-use crate::util::{now, read_json_or_default, rfc3339, write_json_atomic, Lock};
+use crate::util::{now, parse_rfc3339, read_json_or_default, rfc3339, write_json_atomic, Lock};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -51,6 +53,69 @@ pub struct State {
     pub actions_len: u64,
     #[serde(default)]
     pub actions_head: String,
+    /// Experiment start when `economy.toml` sets none: the first tick that
+    /// knew about epochs (unix seconds).
+    #[serde(default)]
+    pub epoch: u64,
+    /// Lines of `inbox.jsonl` already taken in.
+    #[serde(default)]
+    pub inbox_read: u64,
+}
+
+/// Append proposals to the node's opportunity inbox (`inbox.jsonl`). The
+/// next tick takes them in and judges them by the node's own rules.
+pub fn inbox_append(home: &Path, proposals: &[discovery::Proposal]) -> Result<usize> {
+    if proposals.is_empty() {
+        return Ok(0);
+    }
+    std::fs::create_dir_all(home)?;
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(home.join("inbox.jsonl"))?;
+    for p in proposals {
+        let mut p = p.clone();
+        if p.received_at == 0 {
+            p.received_at = now();
+        }
+        writeln!(f, "{}", serde_json::to_string(&p)?)?;
+    }
+    f.sync_data()?;
+    Ok(proposals.len())
+}
+
+/// What counts as the node's own: entries at or after the epoch that its
+/// strategies earned or spent, its own model calls and its own spending.
+/// Owner seed capital is spendable (never net). Everything else in the
+/// ledger is company money shown for context only.
+#[derive(Clone, Debug, Default)]
+pub struct Attribution {
+    pub epoch: u64,
+    pub tags: BTreeSet<String>,
+}
+
+impl Attribution {
+    pub fn of(cfg: &Config, state: &State, fallback: u64) -> Attribution {
+        let epoch = cfg.epoch.as_deref().and_then(parse_rfc3339).or((state.epoch > 0).then_some(state.epoch)).unwrap_or(fallback);
+        Attribution { epoch, tags: state.strategies.iter().map(|s| s.tag.clone()).collect() }
+    }
+
+    /// From the files in the home (for the CLI).
+    pub fn load(home: &Path) -> Attribution {
+        let cfg = Config::load(home).unwrap_or_default();
+        let st: State = read_json_or_default(&home.join("state.json")).unwrap_or_default();
+        // before the first tick that sets the epoch: the last tick (a node
+        // upgraded from an earlier version), or 0 for a fresh home
+        let fallback = st.last_tick;
+        Attribution::of(&cfg, &st, fallback)
+    }
+
+    pub fn owns(&self, e: &Entry) -> bool {
+        if e.kind == Kind::Contribution {
+            return e.source == "owner:seed";
+        }
+        if e.ts < self.epoch {
+            return false;
+        }
+        e.source == "spend:node" || e.source.starts_with("model:") || e.strategy.as_deref().is_some_and(|t| self.tags.contains(t))
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -66,7 +131,14 @@ pub struct TickReport {
     pub actions_taken: Vec<String>,
     pub forbidden: Vec<String>,
     pub jobs: Vec<String>,
+    /// Executor notes: dispatches, outcomes, failures with reasons.
+    #[serde(default)]
+    pub executor: Vec<String>,
+    /// Company ledger totals, all time (context only).
     pub ledger: Totals,
+    /// Earned and spent by the node itself since the epoch (the score).
+    #[serde(default)]
+    pub earned: Totals,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -174,6 +246,12 @@ impl Node {
                 }
             }
         }
+        // proposals stay until they are judged; the connectors do not re-find them
+        for p in prev.iter().filter(|p| p.source == "proposal") {
+            if !ops.iter().any(|o| o.id == p.id) {
+                ops.push(p.clone());
+            }
+        }
         discovery::rank(&mut ops);
         if let Some(x) = &self.cfg.x402 {
             let mut done = 0;
@@ -181,7 +259,8 @@ impl Node {
                 if done >= d.validate_top {
                     break;
                 }
-                if o.source != "x402-bazaar" || o.validation.is_some() || o.rejected.is_some() || o.category == "other" {
+                let proposal = o.source == "proposal" && o.incumbent.is_some();
+                if !(o.source == "x402-bazaar" || proposal) || o.validation.is_some() || o.rejected.is_some() || (o.category == "other" && !proposal) {
                     continue;
                 }
                 done += 1;
@@ -193,6 +272,53 @@ impl Node {
         }
         discovery::rank(&mut ops);
         ops
+    }
+
+    /// New proposals from `inbox.jsonl` become opportunities, judged by the
+    /// node's own rules: an x402 proposal naming an incumbent payee is
+    /// validated on-chain like a connector-found one; anything it cannot
+    /// validate stays listed and never becomes a strategy.
+    fn take_inbox(&self, policy: &Policy, state: &mut State, mut ops: Vec<Opportunity>, notes: &mut Vec<String>) -> Result<Vec<Opportunity>> {
+        let text = std::fs::read_to_string(self.path("inbox.jsonl")).unwrap_or_default();
+        let lines: Vec<&str> = text.lines().collect();
+        if (lines.len() as u64) <= state.inbox_read {
+            return Ok(ops);
+        }
+        let mut added = 0;
+        let mut checked = 0;
+        for l in &lines[state.inbox_read as usize..] {
+            let Ok(p) = serde_json::from_str::<discovery::Proposal>(l) else {
+                notes.push("inbox: skipped a line that is not a proposal".into());
+                continue;
+            };
+            let mut o = discovery::proposal_opportunity(&p, now());
+            if ops.iter().any(|x| x.id == o.id) {
+                continue;
+            }
+            if let (Some(x), true) = (&self.cfg.x402, o.rejected.is_none() && o.incumbent.is_some() && checked < self.cfg.discovery.validate_top) {
+                if policy.evaluate(&Action::FetchPublic { platform: "base".into(), url: x.rpc_url.clone() }, &Ctx::default()).is_allow() {
+                    checked += 1;
+                    if let Err(e) = discovery::validate_x402(&self.http, &x.rpc_url, self.cfg.discovery.validate_blocks, &mut o) {
+                        notes.push(format!("validate {}: {e:#}", o.id));
+                    }
+                }
+            }
+            notes.push(format!(
+                "inbox: {} \"{}\" from {}: {}",
+                o.id,
+                o.title,
+                p.source,
+                if o.validated() { "validated".to_string() } else { o.rejected.clone().unwrap_or_else(|| "not validated yet".into()) }
+            ));
+            ops.push(o);
+            added += 1;
+        }
+        state.inbox_read = lines.len() as u64;
+        if added > 0 {
+            discovery::rank(&mut ops);
+            write_json_atomic(&self.path("opportunities.json"), &ops)?;
+        }
+        Ok(ops)
     }
 
     pub fn tick(&mut self, opts: &TickOptions) -> Result<TickReport> {
@@ -210,6 +336,10 @@ impl Node {
         let mut contacts = Contacts::load(&self.home)?;
         let mut coord = FileCoordinator::open(&self.path("jobs.jsonl"))?;
         let mut rep = TickReport { at: rfc3339(t), stopped: is_stopped(&self.home), ..Default::default() };
+        if state.epoch == 0 {
+            state.epoch = self.cfg.epoch.as_deref().and_then(parse_rfc3339).unwrap_or(t);
+        }
+        let epoch = Attribution::of(&self.cfg, &state, t).epoch;
 
         // 1. the ledger (reads run even when stopped)
         if !opts.skip_sync {
@@ -222,7 +352,7 @@ impl Node {
 
         // 2. strategies move only on ledger numbers
         for s in state.strategies.iter_mut() {
-            let (net, spent) = s.measure(&ledger);
+            let (net, spent) = s.measure_since(&ledger, epoch);
             s.realized_net = net;
             s.spent = spent;
             let gate = (self.scale_gate)(s);
@@ -244,6 +374,7 @@ impl Node {
         } else {
             prev
         };
+        let ops = self.take_inbox(&policy, &mut state, ops, &mut rep.discovery)?;
         rep.opportunities = ops.len();
         rep.validated = ops.iter().filter(|o| o.validated()).count();
 
@@ -283,7 +414,23 @@ impl Node {
             }
         }
 
+        // 6. the executor: queued jobs go to the router, outcomes come back
+        write_json_atomic(&self.path("state.json"), &state)?;
+        if self.cfg.executor.enabled() {
+            let mut ex = Executor::new(&self.home, &self.cfg.executor, &policy);
+            rep.executor = ex.run(&mut ledger, &mut log, &mut contacts, &mut coord)?;
+        }
+        for s in state.strategies.iter_mut() {
+            for step in s.plan.iter_mut() {
+                if let Some(j) = step.routed.as_deref().and_then(|id| coord.get(id)) {
+                    step.outcome = Some(j.outcome());
+                }
+            }
+        }
+
         rep.ledger = ledger.summary(None).all;
+        let attr = Attribution::of(&self.cfg, &state, t);
+        rep.earned = ledger.summary_where(|e| attr.owns(e)).all;
         state.ticks += 1;
         state.last_tick = t;
         state.ledger_len = ledger.entries().len() as u64;
@@ -292,7 +439,10 @@ impl Node {
         state.actions_head = log.head().to_string();
         write_json_atomic(&self.path("state.json"), &state)?;
         let ctx = build_ctx(&self.home, &policy, &ledger, &log, &contacts, t);
-        write_json_atomic(&self.path("status.json"), &status_of(&self.home, &state, &ledger, &log, &ctx, &policy, &ops, &rep))?;
+        write_json_atomic(&self.path("status.json"), &status_of(&self.home, &state, &ledger, &log, &ctx, &policy, &ops, &rep, &coord, &attr))?;
+        for n in &rep.executor {
+            self.journal(&format!("executor: {n}"));
+        }
         self.journal(&format!(
             "tick {}: {}sync {}/{} ok, {} opportunities ({} validated), {} new strategies, {} actions taken, {} forbidden",
             state.ticks,
@@ -323,7 +473,14 @@ pub fn record_seed(ledger: &mut Ledger, seed_usd: f64) -> Result<()> {
 /// The moment the policy judges an action in: stop flag, model spend,
 /// realized net, spending so far, seed capital, messages and contacts.
 pub fn build_ctx(home: &Path, _policy: &Policy, ledger: &Ledger, log: &ActionLog, contacts: &Contacts, t: u64) -> Ctx {
-    let s = ledger.summary(None);
+    build_ctx_with(home, ledger, log, contacts, t, &Attribution::load(home))
+}
+
+/// [`build_ctx`] with an explicit attribution: realized net and the
+/// spendable balance come only from what the node itself earned and spent
+/// since the epoch, plus owner seed capital.
+pub fn build_ctx_with(home: &Path, ledger: &Ledger, log: &ActionLog, contacts: &Contacts, t: u64, attr: &Attribution) -> Ctx {
+    let s = ledger.summary_where(|e| attr.owns(e));
     let mut strategy_spent_usd = BTreeMap::new();
     let mut reinvested = 0i64;
     for e in ledger.entries().iter().filter(|e| e.kind == Kind::Cost && e.source == "spend:node") {
@@ -364,7 +521,14 @@ pub fn take_action(
     let ctx = build_ctx(home, policy, ledger, log, contacts, t);
     match authorize(policy, action.clone(), &ctx) {
         Ok(c) => {
-            let job = coord.submit(&c, strategy, budget_usd)?;
+            let reserved = match &action {
+                Action::SendMessage { to, .. } => {
+                    serde_json::json!({"contacts_before": to.iter().map(|w| (w.trim().to_ascii_lowercase(), contacts.0.get(&w.trim().to_ascii_lowercase()).cloned())).collect::<BTreeMap<_, _>>(), "day": crate::util::day(t)})
+                }
+                Action::Spend { usd: amount, .. } => serde_json::json!({"spend_usd": amount, "day": crate::util::day(t)}),
+                _ => Value::Null,
+            };
+            let job = coord.submit_reserved(&c, strategy, budget_usd, reserved)?;
             match &action {
                 Action::Spend { usd: amount, platform, strategy: st, .. } => {
                     let tag = strategy.map(String::from).or_else(|| st.clone());
@@ -391,8 +555,26 @@ pub fn take_action(
 /// The status document: ledger totals, spendable balance, connector health,
 /// strategies, recent actions and the top opportunities. No secrets.
 #[allow(clippy::too_many_arguments)]
-pub fn status_of(home: &Path, state: &State, ledger: &Ledger, log: &ActionLog, ctx: &Ctx, policy: &Policy, ops: &[Opportunity], rep: &TickReport) -> Value {
+pub fn status_of(
+    home: &Path,
+    state: &State,
+    ledger: &Ledger,
+    log: &ActionLog,
+    ctx: &Ctx,
+    policy: &Policy,
+    ops: &[Opportunity],
+    rep: &TickReport,
+    coord: &FileCoordinator,
+    attr: &Attribution,
+) -> Value {
     let s = ledger.summary(None);
+    let own = ledger.summary_where(|e| attr.owns(e));
+    let mut by_state: BTreeMap<&str, u64> = BTreeMap::new();
+    for j in coord.jobs() {
+        *by_state.entry(j.state.name()).or_insert(0) += 1;
+    }
+    let mut jobs_recent: Vec<&crate::coordinator::JobRec> = coord.jobs().collect();
+    jobs_recent.sort_by_key(|j| std::cmp::Reverse(j.updated));
     let recent: Vec<&crate::actions::Record> = log.records().iter().rev().take(20).collect();
     serde_json::json!({
         "home": home.display().to_string(),
@@ -400,13 +582,20 @@ pub fn status_of(home: &Path, state: &State, ledger: &Ledger, log: &ActionLog, c
         "stopped": ctx.stopped,
         "ticks": state.ticks,
         "last_tick": rfc3339(state.last_tick),
-        "ledger": {"totals": s.all, "by_source": s.by_source, "by_strategy": s.by_strategy, "entries": ledger.entries().len(), "head": ledger.head()},
+        "epoch": rfc3339(attr.epoch),
+        "earned_by_throng": {"since": rfc3339(attr.epoch), "totals": own.all, "by_source": own.by_source, "by_strategy": own.by_strategy, "note": "the score: what the node's own strategies earned and spent since the epoch, its model calls and spending; the spendable balance is this net plus seed capital"},
+        "ledger": {"totals": s.all, "by_source": s.by_source, "by_strategy": s.by_strategy, "entries": ledger.entries().len(), "head": ledger.head(), "note": "company totals, all time: context only, never spendable"},
         "spendable_usd": ctx.reinvest_room(policy.cfg.reinvest_share),
+        "executor": {"router": if policy_executor_enabled(home) { "configured" } else { "not configured (jobs.jsonl only)" }, "jobs": by_state, "recent": jobs_recent.iter().take(20).map(|j| { let mut o = j.outcome(); o["kind"] = serde_json::json!(j.job.action.kind()); o["strategy"] = serde_json::json!(j.job.strategy); o }).collect::<Vec<_>>(), "notes": rep.executor},
         "connectors": rep.sync,
-        "strategies": state.strategies.iter().map(|s| serde_json::json!({"id": s.id, "phase": s.phase, "title": s.title, "realized_net": s.realized_net, "spent": s.spent, "budget_usd": s.budget_usd, "deadline": s.deadline.map(rfc3339)})).collect::<Vec<_>>(),
+        "strategies": state.strategies.iter().map(|s| serde_json::json!({"id": s.id, "phase": s.phase, "title": s.title, "realized_net": s.realized_net, "spent": s.spent, "budget_usd": s.budget_usd, "deadline": s.deadline.map(rfc3339), "steps": s.plan.iter().map(|st| serde_json::json!({"kind": st.action.kind(), "job": st.routed, "outcome": st.outcome})).collect::<Vec<_>>()})).collect::<Vec<_>>(),
         "actions": {"total": log.records().len(), "head": log.head(), "recent": recent.iter().map(|r| serde_json::json!({"seq": r.seq, "ts": rfc3339(r.ts), "strategy": r.strategy, "kind": r.action.kind(), "verdict": r.verdict, "job": r.job})).collect::<Vec<_>>()},
         "opportunities_top": ops.iter().take(10).map(|o| serde_json::json!({"id": o.id, "title": o.title, "measurable": o.measurable, "validated": o.validated(), "rejected": o.rejected, "net_per_usd": o.net_per_usd, "net_per_hour": o.net_per_hour, "demand": o.demand})).collect::<Vec<_>>(),
     })
+}
+
+fn policy_executor_enabled(home: &Path) -> bool {
+    Config::load(home).map(|c| c.executor.enabled()).unwrap_or(false)
 }
 
 /// Status from the files alone (no network): for the CLI and the CGI endpoint.
@@ -489,10 +678,66 @@ mod tests {
         assert_eq!(s.all.costs, -50_000_000);
         assert_eq!(s.all.net, -50_000_000);
         assert_eq!(s.all.contributions, 50_000_000);
-        // earned money becomes spendable
-        e.ledger.append(NewEntry::usd(now(), "stripe:t", "ch1", Kind::Income, 5_000_000, true, "t")).unwrap();
+        // money the node's own strategy earned becomes spendable
+        own_strategy(&e.home, "s1", 1);
+        e.ledger.append(NewEntry::usd(now(), "stripe:t", "ch1", Kind::Income, 5_000_000, true, "t").tagged(Some("s1".into()))).unwrap();
         assert!(e.act(spend(6.0)).is_err());
         assert!(e.act(spend(5.0)).is_ok());
+    }
+
+    fn own_strategy(home: &Path, tag: &str, epoch: u64) {
+        let mut st: State = read_json_or_default(&home.join("state.json")).unwrap();
+        st.strategies.push(Strategy {
+            id: tag.into(),
+            opportunity: format!("op-{tag}"),
+            title: tag.into(),
+            tag: tag.into(),
+            phase: Phase::Trial,
+            budget_usd: 1.0,
+            budget_days: 30,
+            created_at: epoch,
+            started_at: Some(epoch),
+            deadline: None,
+            realized_net: 0,
+            spent: 0,
+            plan: vec![],
+            history: vec![],
+        });
+        st.epoch = epoch;
+        write_json_atomic(&home.join("state.json"), &st).unwrap();
+    }
+
+    #[test]
+    fn company_money_is_never_spendable_and_only_own_earnings_after_the_epoch_count() {
+        let mut e = env(0.0);
+        let epoch = now() - 1000;
+        own_strategy(&e.home, "st-x402-geo", epoch);
+        // company income from before the experiment, tagged or not
+        e.ledger.append(NewEntry::usd(epoch - 86_400, "stripe:t", "old", Kind::Income, 49_000_000, true, "t")).unwrap();
+        e.ledger.append(NewEntry::usd(epoch - 86_400, "stripe:t", "old2", Kind::Income, 9_000_000, true, "t").tagged(Some("st-x402-geo".into()))).unwrap();
+        // company income after the epoch that the node did not earn
+        e.ledger.append(NewEntry::usd(epoch + 10, "stripe:t", "co", Kind::Income, 20_000_000, true, "t").tagged(Some("company-product".into()))).unwrap();
+        e.ledger.append(NewEntry::usd(epoch + 10, "x402:base", "tx1", Kind::Income, 30_000, true, "t").tagged(Some("x402".into()))).unwrap();
+        e.ledger.append(NewEntry::usd(epoch + 10, "apify:usage", "c1", Kind::Cost, -19_000_000, true, "t")).unwrap();
+        assert!(e.act(spend(0.01)).is_err(), "nothing earned by the node: no cash");
+        let ctx = build_ctx(&e.home, &e.policy, &e.ledger, &e.log, &e.contacts, now());
+        assert_eq!(ctx.reinvest_room(1.0), 0.0);
+        assert_eq!(ctx.realized_net_usd, 0.0);
+        // the node's own model spend after the epoch counts against it
+        crate::connectors::record_model_call(&mut e.ledger, "m1", "anthropic", 0.25, Some("st-x402-geo")).unwrap();
+        let ctx = build_ctx(&e.home, &e.policy, &e.ledger, &e.log, &e.contacts, now());
+        assert!((ctx.realized_net_usd + 0.25).abs() < 1e-9);
+        // its own income after the epoch counts
+        e.ledger.append(NewEntry::usd(epoch + 20, "stripe:t", "mine", Kind::Income, 3_000_000, true, "t").tagged(Some("st-x402-geo".into()))).unwrap();
+        let ctx = build_ctx(&e.home, &e.policy, &e.ledger, &e.log, &e.contacts, now());
+        assert!((ctx.reinvest_room(1.0) - 2.75).abs() < 1e-9, "{}", ctx.reinvest_room(1.0));
+        // epoch from economy.toml wins over state.json
+        let cfg = Config { epoch: Some(rfc3339(epoch + 15)), ..Config::default() };
+        cfg.save(&e.home).unwrap();
+        let a = Attribution::load(&e.home);
+        assert_eq!(a.epoch, epoch + 15);
+        let s = e.ledger.summary_where(|x| a.owns(x));
+        assert_eq!(s.all.income, 3_000_000);
     }
 
     #[test]

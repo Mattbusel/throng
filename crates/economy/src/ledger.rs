@@ -284,7 +284,11 @@ impl Ledger {
         }
         let sign_ok = match n.kind {
             Kind::Income | Kind::Inbound | Kind::Contribution => n.amount >= 0,
-            Kind::Fee | Kind::Cost => n.amount <= 0,
+            Kind::Fee => n.amount <= 0,
+            // A spend is booked as a cost when its job is queued; if the
+            // spend never happens, the executor releases it with a positive
+            // `spend:node` entry `<job>:released` (and only that).
+            Kind::Cost => n.amount <= 0 || (n.source == "spend:node" && n.external_id.ends_with(":released")),
             Kind::Refund => true,
         };
         if !sign_ok {
@@ -323,6 +327,26 @@ impl Ledger {
         let mut s = Summary { since, ..Default::default() };
         for e in &self.entries {
             if since.is_some_and(|t| e.ts < t) {
+                continue;
+            }
+            if !e.settled && self.has(&e.source, &e.external_id, true) {
+                continue;
+            }
+            if e.currency != "usd" {
+                s.non_usd_entries += 1;
+            }
+            s.all.add(e);
+            s.by_source.entry(e.source.clone()).or_default().add(e);
+            s.by_strategy.entry(e.strategy.clone().unwrap_or_else(|| "(overhead)".into())).or_default().add(e);
+        }
+        s
+    }
+
+    /// Like [`Ledger::summary`], over the entries `keep` accepts.
+    pub fn summary_where(&self, keep: impl Fn(&Entry) -> bool) -> Summary {
+        let mut s = Summary::default();
+        for e in &self.entries {
+            if !keep(e) {
                 continue;
             }
             if !e.settled && self.has(&e.source, &e.external_id, true) {

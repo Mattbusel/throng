@@ -466,6 +466,112 @@ pub fn validate_x402(http: &Http, rpc_url: &str, window_blocks: u64, o: &mut Opp
     Ok(())
 }
 
+/// A proposed opportunity from outside the node's connectors (the router's
+/// objective job, an operator): kept in `inbox.jsonl` and judged by the
+/// node's own rules. It can become a strategy only when the node validates
+/// real payments on its payment path, exactly like a connector-found one.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Proposal {
+    pub title: String,
+    pub description: String,
+    pub payment: ProposalPayment,
+    /// URLs showing real buyers or payments.
+    pub buyer_evidence: Vec<String>,
+    pub expected_margin: String,
+    pub capabilities_needed: Vec<String>,
+    /// Who proposed it (router job id, `cli`).
+    pub source: String,
+    pub received_at: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProposalPayment {
+    /// `x402`, `stripe` or anything else.
+    pub rail: String,
+    /// x402: an incumbent seller's payout address (validated on-chain).
+    pub payee: String,
+    /// x402: the incumbent's paid resource (checked for a 402 answer).
+    pub resource: String,
+    pub price_usd: f64,
+}
+
+/// The ```opportunity blocks of a report, as proposals.
+pub fn parse_proposals(report: &str, source: &str) -> (Vec<Proposal>, Vec<String>) {
+    let (mut out, mut errs) = (vec![], vec![]);
+    let mut rest = report;
+    while let Some(i) = rest.find("```opportunity") {
+        let after = &rest[i + "```opportunity".len()..];
+        let Some(end) = after.find("```") else { break };
+        match serde_json::from_str::<Proposal>(after[..end].trim()) {
+            Ok(mut p) if !p.title.trim().is_empty() => {
+                p.source = source.into();
+                out.push(p);
+            }
+            Ok(_) => errs.push("an opportunity block without a title".into()),
+            Err(e) => errs.push(format!("an opportunity block is not JSON of the expected shape: {e}")),
+        }
+        rest = &after[end + 3..];
+    }
+    (out, errs)
+}
+
+/// A proposal as an opportunity. Only x402 proposals that name an incumbent
+/// payee can be validated (on-chain payments to it); every other rail stays
+/// unvalidated, so it can never become a strategy here.
+pub fn proposal_opportunity(p: &Proposal, at: u64) -> Opportunity {
+    let rail = p.payment.rail.trim().to_ascii_lowercase();
+    let text = format!("{} {} {}", p.title, p.description, p.payment.resource);
+    let category = categorize(&text);
+    let id = format!("op-prop-{}", &blake3_hex(format!("{}|{}|{}", p.title.trim().to_ascii_lowercase(), p.payment.payee.to_ascii_lowercase(), p.payment.resource).as_bytes())[..10]);
+    let payee_ok = p.payment.payee.len() == 42 && p.payment.payee.starts_with("0x") && p.payment.payee[2..].chars().all(|c| c.is_ascii_hexdigit());
+    let incumbent = (rail == "x402" && payee_ok && p.payment.resource.starts_with("https://")).then(|| (p.payment.payee.to_ascii_lowercase(), p.payment.resource.clone()));
+    let mut o = Opportunity {
+        id,
+        source: "proposal".into(),
+        title: p.title.chars().take(160).collect(),
+        category: category.clone(),
+        url: p.payment.resource.clone(),
+        demand: format!(
+            "proposed by {}: {} | expected margin: {} | needs: {} | buyer evidence: {}",
+            if p.source.is_empty() { "?" } else { &p.source },
+            p.description.chars().take(600).collect::<String>(),
+            p.expected_margin.chars().take(200).collect::<String>(),
+            if p.capabilities_needed.is_empty() { "-".to_string() } else { p.capabilities_needed.join(", ") },
+            p.buyer_evidence.iter().take(5).cloned().collect::<Vec<_>>().join(" ")
+        ),
+        payment: format!("{} (proposed{})", if rail.is_empty() { "unknown rail" } else { &rail }, if p.payment.price_usd > 0.0 { format!(", ${:.4}", p.payment.price_usd) } else { String::new() }),
+        measurable: rail == "x402" || rail == "stripe",
+        price_usd: p.payment.price_usd.max(0.0),
+        market_30d_usd: 0.0,
+        sellers: 1,
+        est_revenue_30d_usd: 0.0,
+        est_cost_usd: BUILD_COST_USD,
+        est_hours: BUILD_HOURS,
+        p_success: 0.3,
+        net_per_usd: 0.0,
+        net_per_hour: 0.0,
+        incumbent,
+        validation: None,
+        rejected: None,
+        discovered_at: at,
+        evidence: p.buyer_evidence.iter().take(5).map(|u| Evidence { url: u.clone(), fetched_at: 0, blake3: String::new(), excerpt: "cited by the proposer, not fetched".into() }).collect(),
+    };
+    if let Some(t) = speculation_terms(&text) {
+        o.rejected = Some(format!("speculation is banned (matched {t})"));
+    } else if category == "crypto-data" {
+        o.rejected = Some("crypto-data is sold to traders (speculative crypto is banned)".into());
+    } else if o.incumbent.is_none() {
+        o.rejected = Some(format!(
+            "no validator for this proposal (rail {:?}; x402 needs an incumbent payee 0x... and its https resource): it cannot be validated against real payments",
+            if rail.is_empty() { "?" } else { &rail }
+        ));
+    }
+    o.score();
+    o
+}
+
 /// Measurable and validated first, then expected net per dollar, per hour.
 pub fn rank(ops: &mut [Opportunity]) {
     ops.sort_by(|a, b| {
@@ -502,6 +608,26 @@ mod tests {
         // 3000 calls * $0.01 * repeat(10x -> 1.0) + 100 * $0.02 * 0.05
         assert!((o.market_30d_usd - (30.0 + 0.1)).abs() < 1e-9, "{}", o.market_30d_usd);
         assert_eq!(o.incumbent.as_ref().unwrap().0, "0xaaa");
+    }
+
+    #[test]
+    fn proposals_parse_and_only_validatable_ones_can_qualify() {
+        let r = "Report.\n```opportunity\n{\"title\":\"PDF to text API\",\"description\":\"convert pdf documents\",\"payment\":{\"rail\":\"x402\",\"payee\":\"0x1111111111111111111111111111111111111111\",\"resource\":\"https://pdf.example.com/convert\",\"price_usd\":0.01},\"buyer_evidence\":[\"https://x402scan.example/pdf\"],\"expected_margin\":\"80%\",\"capabilities_needed\":[\"public_inbound_endpoint\"]}\n```\nand\n```opportunity\n{\"title\":\"consulting\",\"payment\":{\"rail\":\"invoice\"}}\n```\n```opportunity\nnot json\n```\n```opportunity\n{\"title\":\"memecoin sniper bot\",\"payment\":{\"rail\":\"x402\",\"payee\":\"0x1111111111111111111111111111111111111111\",\"resource\":\"https://a.example/x\"}}\n```";
+        let (ps, errs) = parse_proposals(r, "router:j1");
+        assert_eq!(ps.len(), 3);
+        assert_eq!(errs.len(), 1);
+        assert_eq!(ps[0].source, "router:j1");
+        let a = proposal_opportunity(&ps[0], 1);
+        assert_eq!(a.source, "proposal");
+        assert_eq!(a.category, "documents");
+        assert!(a.measurable && a.rejected.is_none() && !a.validated(), "{a:?}");
+        assert_eq!(a.incumbent.as_ref().unwrap().0, "0x1111111111111111111111111111111111111111");
+        assert!(a.demand.contains("public_inbound_endpoint"));
+        assert_eq!(proposal_opportunity(&ps[0], 2).id, a.id, "stable id: the same proposal twice is one opportunity");
+        let b = proposal_opportunity(&ps[1], 1);
+        assert!(b.rejected.as_deref().unwrap().contains("no validator"));
+        let c = proposal_opportunity(&ps[2], 1);
+        assert!(c.rejected.as_deref().unwrap().contains("speculation"));
     }
 
     #[test]

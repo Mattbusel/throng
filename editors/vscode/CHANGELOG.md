@@ -2,6 +2,12 @@
 
 Each version ships the throng binary of the same version inside the extension. The full release notes are in the [main changelog](https://github.com/Mattbusel/throng/blob/main/CHANGELOG.md).
 
+## 0.5.5 (2026-12-15)
+
+- The Economic Node (`throng economy`) now runs the jobs its policy allows on a throng router and records each job's outcome; outward actions happen only through tools you configure, after a second policy check at the moment of execution.
+- The Economic Node counts as its own only what its strategies earned and spent after its start date; money the company already had is shown for context and never spendable.
+- Router coordinators can plan with any OpenAI-compatible local model server, and OpenWrt upgrades keep custom model API addresses.
+
 ## 0.5.4 (2026-12-15)
 
 - Fixed vault searches made only of common words or punctuation ("to do", "- [ ]") returning nothing; they now match as a phrase.

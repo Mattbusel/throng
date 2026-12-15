@@ -18,6 +18,7 @@ pub mod llm;
 pub mod netmon;
 pub mod nodes;
 pub mod research;
+pub mod services;
 
 use crate::config::Config;
 use crate::core::Core;
@@ -66,7 +67,12 @@ pub fn start(cfg: Config) -> std::io::Result<Arc<Core>> {
     let id = init_state(&cfg)?;
     let swarm = TcpListener::bind(&cfg.listen)?;
     let api = TcpListener::bind(&cfg.api_listen)?;
+    let svc = if cfg.service_listen.trim().is_empty() { None } else { Some(TcpListener::bind(cfg.service_listen.trim())?) };
     let core = Core::new(cfg, id);
+    if let Some(l) = svc {
+        let c = core.clone();
+        spawn("services", 128 * 1024, move || services::serve(c, l));
+    }
     *core.bound.lock().unwrap() = Some((swarm.local_addr()?, api.local_addr()?));
     let c = core.clone();
     spawn("listen", 128 * 1024, move || {

@@ -30,6 +30,17 @@ chmod 700 "$HOME_DIR"
 # Seed capital (policy.seed_capital_usd, default 0) is set by the owner in
 # economy.toml only.
 [ -f "$HOME_DIR/economy.toml" ] || /usr/bin/throng-economy --home "$HOME_DIR" init ${THRONG_ECONOMY_WALLET:+--wallet "$THRONG_ECONOMY_WALLET"} ${THRONG_ECONOMY_IDENTITY:+--identity "$THRONG_ECONOMY_IDENTITY"} ${THRONG_ECONOMY_POSTAL:+--postal-address "$THRONG_ECONOMY_POSTAL"}
+# The executor (jobs to throng-router's control API on this router). Set
+# THRONG_ECONOMY_ROUTER_URL (e.g. http://127.0.0.1:7788) to add it to a home
+# that has none; without it, jobs only go to jobs.jsonl.
+if [ -n "$THRONG_ECONOMY_ROUTER_URL" ] && ! grep -q '^\[executor\]' "$HOME_DIR/economy.toml"; then
+	cat >> "$HOME_DIR/economy.toml" <<EXEC
+
+[executor]
+router_url = "$THRONG_ECONOMY_ROUTER_URL"
+token_file = "${THRONG_ECONOMY_ROUTER_TOKEN:-/etc/throng/api_token}"
+EXEC
+fi
 umask 077
 touch "$HOME_DIR/secrets.env"
 chmod 600 "$HOME_DIR/secrets.env"

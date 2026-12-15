@@ -40,7 +40,7 @@ impl Cleared {
     }
 }
 
-fn limits_of(policy: &Policy, ctx: &Ctx) -> Value {
+pub fn limits_of(policy: &Policy, ctx: &Ctx) -> Value {
     serde_json::json!({
         "stopped": ctx.stopped,
         "model_spent_today_usd": ctx.model_spent_today_usd,
@@ -77,6 +77,10 @@ pub struct Record {
     /// The job it became (allowed actions).
     pub job: Option<String>,
     pub prev: String,
+    /// `execute`: the execution-time check of a job's side effect by the
+    /// policy gate (the record of the decision to queue it has none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
 }
 
 pub struct ActionLog {
@@ -138,7 +142,23 @@ impl ActionLog {
     }
 
     pub fn append(&mut self, strategy: Option<&str>, action: Action, verdict: Verdict, why: &str, limits: Value, job: Option<String>) -> Result<&Record> {
-        let r = Record { seq: self.recs.len() as u64, ts: now(), strategy: strategy.map(String::from), action, verdict, why: why.into(), limits, job, prev: self.head().to_string() };
+        self.append_stage(strategy, action, verdict, why, limits, job, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn append_stage(&mut self, strategy: Option<&str>, action: Action, verdict: Verdict, why: &str, limits: Value, job: Option<String>, stage: Option<&str>) -> Result<&Record> {
+        let r = Record {
+            seq: self.recs.len() as u64,
+            ts: now(),
+            strategy: strategy.map(String::from),
+            action,
+            verdict,
+            why: why.into(),
+            limits,
+            job,
+            prev: self.head().to_string(),
+            stage: stage.map(String::from),
+        };
         let line = serde_json::to_string(&r)?;
         let mut f = OpenOptions::new().create(true).append(true).open(&self.path)?;
         f.write_all(format!("{line}\n").as_bytes())?;
@@ -151,7 +171,7 @@ impl ActionLog {
     /// Allowed messages sent on the UTC day of `ts`.
     pub fn messages_on_day(&self, ts: u64) -> u64 {
         let d = crate::util::day(ts);
-        self.recs.iter().filter(|r| r.verdict.is_allow() && matches!(r.action, Action::SendMessage { .. }) && crate::util::day(r.ts) == d).count() as u64
+        self.recs.iter().filter(|r| r.stage.is_none() && r.verdict.is_allow() && matches!(r.action, Action::SendMessage { .. }) && crate::util::day(r.ts) == d).count() as u64
     }
 }
 

@@ -22,6 +22,16 @@ pub struct Config {
     /// Optional: `cost_usd` of each `throng run` result.json under this
     /// directory is recorded as model spend (off unless set).
     pub throng_runs_dir: Option<PathBuf>,
+    /// Experiment start (RFC 3339, e.g. `2026-12-15T11:35:40Z`). Realized net
+    /// for scoring and the spendable balance count only entries at or after
+    /// it that the node's own strategies earned or spent (plus its own model
+    /// calls and spending). Everything older, and all company income the node
+    /// did not attribute to itself, is shown for context only and is never
+    /// spendable. Unset: the node's first 0.5.5 tick (kept in `state.json`).
+    pub epoch: Option<String>,
+    /// The executor: how cleared jobs reach throng's router and come back
+    /// with outcomes. Unset `router_url`: jobs are only written to `jobs.jsonl`.
+    pub executor: crate::executor::ExecutorCfg,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -131,6 +141,8 @@ impl Default for Config {
             discovery: DiscoveryCfg::default(),
             strategy: StrategyDefaults::default(),
             throng_runs_dir: None,
+            epoch: None,
+            executor: crate::executor::ExecutorCfg::default(),
         }
     }
 }

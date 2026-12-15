@@ -44,7 +44,7 @@ add_peer() {
 }
 
 add_schedule() {
-	local s="$1" enabled cron kind repo rev goal budget research
+	local s="$1" enabled cron kind repo rev goal budget research propose
 	config_get_bool enabled "$s" enabled 1
 	[ "$enabled" = 1 ] || return 0
 	config_get cron "$s" cron
@@ -54,9 +54,11 @@ add_schedule() {
 	config_get goal "$s" goal
 	config_get budget "$s" budget_usd
 	config_get_bool research "$s" research 0
+	config_get_bool propose "$s" propose 0
 	json_add_object ""
 	json_add_string name "$s"
 	json_add_string cron "$cron"
+	json_add_boolean propose "$propose"
 	json_add_object job
 	json_add_string kind "$kind"
 	json_add_string goal "$goal"
@@ -99,7 +101,7 @@ firewall_rule() {
 start_service() {
 	config_load throng
 	local enabled name port wan_open public api_bind api_port state akey okey gkey planner
-	local attempts jb db nd mpj ms tt mdns fetch ws fap jail mem nice lan_ip api_ip
+	local attempts jb db nd mpj ms tt mdns fetch ws fap jail mem nice lan_ip api_ip abase obase gbase svc_port
 	config_get_bool enabled main enabled 0
 	[ "$enabled" = 1 ] || return 0
 	config_get name main name router
@@ -108,10 +110,14 @@ start_service() {
 	config_get public main public_addr
 	config_get api_bind main api_bind loopback
 	config_get api_port main api_port 7788
+	config_get svc_port main service_port
 	config_get state main state_dir /etc/throng
 	config_get akey main anthropic_key
 	config_get okey main openai_key
 	config_get gkey main gemini_key
+	config_get abase main anthropic_base_url
+	config_get obase main openai_base_url
+	config_get gbase main gemini_base_url
 	config_get planner main planner_model anthropic/claude-haiku-5-5
 	config_get attempts main max_attempts 3
 	config_get jb main job_budget_usd 1.0
@@ -150,6 +156,8 @@ start_service() {
 	json_add_string state_dir "$state"
 	json_add_string listen "0.0.0.0:$port"
 	json_add_string api_listen "$api_ip:$api_port"
+	# service gateway: loopback only; a tunnel client on the router publishes it
+	[ -n "$svc_port" ] && json_add_string service_listen "127.0.0.1:$svc_port"
 	json_add_array advertise
 	[ -n "$lan_ip" ] && json_add_string "" "$lan_ip:$port"
 	[ -n "$public" ] && json_add_string "" "$public"
@@ -161,6 +169,9 @@ start_service() {
 	json_add_string anthropic_key_file "$RUN/anthropic.key"
 	json_add_string openai_key_file "$RUN/openai.key"
 	json_add_string gemini_key_file "$RUN/gemini.key"
+	[ -n "$abase" ] && json_add_string anthropic_base_url "$abase"
+	[ -n "$obase" ] && json_add_string openai_base_url "$obase"
+	[ -n "$gbase" ] && json_add_string gemini_base_url "$gbase"
 	json_add_object prices
 	config_list_foreach main price add_price
 	json_close_object

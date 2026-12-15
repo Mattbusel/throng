@@ -57,6 +57,10 @@ pub struct Step {
     /// Approval record or job id once routed.
     #[serde(default)]
     pub routed: Option<String>,
+    /// What execution did with it (state, reason code, detail, artifacts),
+    /// copied from the job each tick so the node sees real results.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<serde_json::Value>,
 }
 
 /// The steps to enter an x402 category: build locally, expose the endpoint,
@@ -71,8 +75,9 @@ pub fn plan_x402(o: &Opportunity, identity: &str) -> Vec<Step> {
             action: Action::LocalWork { description: format!("build and test an x402 endpoint for {} (same request shape as the market, USDC on Base, payTo our wallet)", o.category) },
             why: format!("demand: {}", o.demand),
             routed: None,
+            outcome: None,
         },
-        Step { action: Action::ExposeService { name: name.clone(), port: 443 }, why: "the endpoint must be reachable to be paid; uptime is the edge".into(), routed: None },
+        Step { action: Action::ExposeService { name: name.clone(), port: 443 }, why: "the endpoint must be reachable to be paid; uptime is the edge".into(), routed: None, outcome: None },
         Step {
             action: Action::PublishListing {
                 platform: "x402".into(),
@@ -82,6 +87,7 @@ pub fn plan_x402(o: &Opportunity, identity: &str) -> Vec<Step> {
             },
             why: format!("list it where the buyers already pay: {}", o.payment),
             routed: None,
+            outcome: None,
         },
     ]
 }
@@ -166,7 +172,13 @@ impl Strategy {
 
     /// Ledger numbers for this strategy: (realized net, model spend).
     pub fn measure(&self, ledger: &Ledger) -> (Micros, Micros) {
-        let s = ledger.summary(None);
+        self.measure_since(ledger, 0)
+    }
+
+    /// Realized net and costs under its tag, from entries at or after
+    /// `epoch` only (the experiment start).
+    pub fn measure_since(&self, ledger: &Ledger, epoch: u64) -> (Micros, Micros) {
+        let s = ledger.summary_where(|e| e.ts >= epoch && e.strategy.as_deref() == Some(self.tag.as_str()));
         let t = s.by_strategy.get(&self.tag).cloned().unwrap_or_default();
         (t.net, -t.costs)
     }
