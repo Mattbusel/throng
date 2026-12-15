@@ -1,0 +1,871 @@
+//! Jobs, the dispatcher and the verified cost ladder.
+//!
+//! A code job is planned on the coordinator (a model call that splits the
+//! goal into independent subtasks), each subtask is sent to the best free
+//! worker on the first ladder rung, and a result is accepted only when it is
+//! signed by the worker the task went to, answers that exact task, and
+//! carries the engine's passing verdict with a non-empty diff whose hash
+//! matches. A rejected result moves the subtask one rung up and, when it
+//! can, to another worker. When every subtask is accepted, all patches go
+//! together to a different worker for an integration check; only a passing
+//! integration check completes the job.
+
+use crate::core::Core;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use throng_swarmnet::proto::{role, JobSpec, Msg, RepoRef, TaskKind, TaskResult, TaskSpec};
+use throng_swarmnet::signed::Signed;
+use throng_swarmnet::{hash_hex, now_s, write_private};
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum JobState {
+    Queued,
+    Planning,
+    Running,
+    Integrating,
+    Done,
+    Failed,
+    Cancelled,
+}
+
+impl JobState {
+    pub fn active(self) -> bool {
+        matches!(self, JobState::Queued | JobState::Planning | JobState::Running | JobState::Integrating)
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Attempt {
+    pub task_id: String,
+    pub node: String,
+    pub node_key: String,
+    pub model: String,
+    pub started: u64,
+    pub finished: Option<u64>,
+    /// running | accepted | rejected: why | lost: why
+    pub outcome: String,
+    pub cost_usd: f64,
+    pub summary: String,
+    pub note: String,
+    pub verified: Option<bool>,
+    /// Who signed the result (and, through a peer, the worker inside).
+    pub signer: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Sub {
+    pub title: String,
+    pub prompt: String,
+    /// pending | running | accepted | failed
+    pub state: String,
+    pub attempts: Vec<Attempt>,
+    pub rejections: u32,
+    pub diff: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Job {
+    pub id: String,
+    pub spec: JobSpec,
+    pub state: JobState,
+    pub submitted_by: String,
+    pub created: u64,
+    pub updated: u64,
+    pub budget_usd: f64,
+    pub spent_usd: f64,
+    pub subs: Vec<Sub>,
+    pub integration: Vec<Attempt>,
+    pub patch: Option<String>,
+    pub report: Option<String>,
+    pub error: Option<String>,
+    pub log: Vec<String>,
+    pub fetches: u32,
+}
+
+impl Job {
+    pub fn say(&mut self, s: impl Into<String>) {
+        self.updated = now_s();
+        self.log.push(format!("{} {}", now_s(), s.into()));
+        if self.log.len() > 200 {
+            self.log.remove(0);
+        }
+    }
+    pub fn summary(&self) -> serde_json::Value {
+        serde_json::json!({
+            "id": self.id, "state": self.state, "kind": self.spec.kind, "goal": self.spec.goal.chars().take(160).collect::<String>(),
+            "repo": self.spec.repo.as_ref().map(|r| r.url.clone()), "origin": self.spec.origin, "submitted_by": self.submitted_by,
+            "created": self.created, "updated": self.updated, "spent_usd": self.spent_usd, "budget_usd": self.budget_usd,
+            "subtasks": self.subs.len(), "accepted": self.subs.iter().filter(|s| s.state == "accepted").count(),
+            "attempts": self.subs.iter().map(|s| s.attempts.len()).sum::<usize>() + self.integration.len(),
+            "has_patch": self.patch.is_some(), "error": self.error,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slot {
+    Sub(usize),
+    Integrate,
+}
+
+/// A task executed for a peer coordinator (this one lends its workers).
+#[derive(Clone, Debug)]
+pub struct UpRef {
+    pub peer: String,
+    pub orig_task_id: String,
+    pub orig_hash: String,
+}
+
+pub struct InFlight {
+    pub job_id: String,
+    pub slot: Option<Slot>,
+    pub node_key: String,
+    pub task_hash: String,
+    pub deadline: Instant,
+    pub up: Option<UpRef>,
+}
+
+pub struct Jobs {
+    dir: PathBuf,
+    pub map: BTreeMap<String, Job>,
+    pub inflight: HashMap<String, InFlight>,
+    seen_up: VecDeque<String>,
+    last_minute: u64,
+}
+
+impl Jobs {
+    pub fn load(state: &std::path::Path) -> Jobs {
+        let dir = state.join("jobs");
+        let mut map = BTreeMap::new();
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            for e in rd.flatten() {
+                if let Some(mut j) = std::fs::read(e.path()).ok().and_then(|b| serde_json::from_slice::<Job>(&b).ok()) {
+                    // Anything in flight when we stopped is redone.
+                    match j.state {
+                        JobState::Planning if j.subs.is_empty() => j.state = JobState::Queued,
+                        JobState::Planning | JobState::Running | JobState::Integrating => {
+                            j.state = if j.spec.kind == "research" { JobState::Queued } else { JobState::Running };
+                            for s in j.subs.iter_mut().filter(|s| s.state == "running") {
+                                s.state = "pending".into();
+                                for a in s.attempts.iter_mut().filter(|a| a.outcome == "running") {
+                                    a.outcome = "lost: coordinator restarted".into();
+                                }
+                            }
+                            for a in j.integration.iter_mut().filter(|a| a.outcome == "running") {
+                                a.outcome = "lost: coordinator restarted".into();
+                            }
+                            j.say("resumed after restart");
+                        }
+                        _ => {}
+                    }
+                    map.insert(j.id.clone(), j);
+                }
+            }
+        }
+        Jobs { dir, map, inflight: HashMap::new(), seen_up: VecDeque::new(), last_minute: 0 }
+    }
+
+    pub fn save(&self, id: &str) {
+        if let Some(j) = self.map.get(id) {
+            let _ = write_private(&self.dir.join(format!("{id}.json")), serde_json::to_string(j).unwrap_or_default().as_bytes());
+        }
+    }
+
+    /// Tasks this coordinator has running on each node.
+    pub fn busy_by_node(&self) -> HashMap<String, u32> {
+        let mut m = HashMap::new();
+        for f in self.inflight.values() {
+            *m.entry(f.node_key.clone()).or_insert(0) += 1;
+        }
+        m
+    }
+
+    fn attempt_mut(&mut self, task_id: &str) -> Option<&mut Attempt> {
+        let f = self.inflight.get(task_id)?;
+        let (jid, slot) = (f.job_id.clone(), f.slot?);
+        let j = self.map.get_mut(&jid)?;
+        match slot {
+            Slot::Sub(i) => j.subs.get_mut(i)?.attempts.iter_mut().find(|a| a.task_id == task_id),
+            Slot::Integrate => j.integration.iter_mut().find(|a| a.task_id == task_id),
+        }
+    }
+
+    /// Charge a model call to the job and attempt behind a task.
+    pub fn charge(&mut self, task_id: &str, usd: f64) {
+        if let Some(a) = self.attempt_mut(task_id) {
+            a.cost_usd += usd;
+        }
+        if let Some(jid) = self.inflight.get(task_id).map(|f| f.job_id.clone()) {
+            if let Some(j) = self.map.get_mut(&jid) {
+                j.spent_usd += usd;
+            }
+        }
+    }
+}
+
+pub fn submit(core: &Arc<Core>, mut spec: JobSpec, by: &str) -> Result<String, String> {
+    spec.goal = spec.goal.trim().to_string();
+    if spec.goal.is_empty() || spec.goal.len() > 8000 {
+        return Err("goal must be 1-8000 characters".into());
+    }
+    match spec.kind.as_str() {
+        "code" => {
+            let r = spec.repo.as_ref().ok_or("a code job needs repo.url")?;
+            if r.url.trim().is_empty() || r.url.starts_with('-') || r.rev.starts_with('-') {
+                return Err("bad repo url or rev".into());
+            }
+        }
+        "research" => {}
+        k => return Err(format!("unknown job kind {k} (code, research)")),
+    }
+    let (api, _) = core.cfg.planner();
+    if core.cfg.key(&api).is_none() {
+        return Err(format!("no {api} API key configured on the coordinator (planner {})", core.cfg.planner_model));
+    }
+    let id = format!("j{}", &throng_swarmnet::random_id()[..12]);
+    let budget = spec.budget_usd.unwrap_or(core.cfg.job_budget_usd).clamp(0.01, core.cfg.job_budget_usd.max(0.01));
+    let now = now_s();
+    let mut job = Job {
+        id: id.clone(),
+        spec,
+        state: JobState::Queued,
+        submitted_by: by.into(),
+        created: now,
+        updated: now,
+        budget_usd: budget,
+        spent_usd: 0.0,
+        subs: vec![],
+        integration: vec![],
+        patch: None,
+        report: None,
+        error: None,
+        log: vec![],
+        fetches: 0,
+    };
+    job.say(format!("submitted by {by}, budget ${budget:.2}"));
+    let mut jobs = core.jobs.lock().unwrap();
+    jobs.map.insert(id.clone(), job);
+    jobs.save(&id);
+    drop(jobs);
+    core.note(format!("job {id} submitted by {by}"));
+    core.poke();
+    Ok(id)
+}
+
+pub fn cancel(core: &Arc<Core>, id: &str) -> bool {
+    let tasks: Vec<(String, String)> = {
+        let mut jobs = core.jobs.lock().unwrap();
+        let Some(j) = jobs.map.get_mut(id) else { return false };
+        if !j.state.active() {
+            return false;
+        }
+        j.state = JobState::Cancelled;
+        j.say("cancelled");
+        let t: Vec<(String, String)> = jobs.inflight.iter().filter(|(_, f)| f.job_id == id).map(|(t, f)| (t.clone(), f.node_key.clone())).collect();
+        for (t, _) in &t {
+            jobs.inflight.remove(t);
+        }
+        jobs.save(id);
+        t
+    };
+    for (t, k) in tasks {
+        if let Some(l) = core.live.lock().unwrap().get(&k) {
+            let _ = l.writer.send(&Msg::Cancel { task_id: t });
+        }
+    }
+    true
+}
+
+/// The dispatcher: runs until stop, woken by events or every second.
+pub fn dispatcher(core: Arc<Core>) {
+    while !core.stop.load(std::sync::atomic::Ordering::Relaxed) {
+        {
+            let (m, c) = &core.wake;
+            let g = m.lock().unwrap();
+            let (mut g, _) = c.wait_timeout_while(g, Duration::from_secs(1), |w| !*w).unwrap();
+            *g = false;
+        }
+        tick(&core);
+    }
+}
+
+struct Work {
+    job_id: String,
+    slot: Slot,
+    kind: TaskKind,
+    repo: RepoRef,
+    needs: Vec<String>,
+    avoid: Vec<String>,
+    model: String,
+}
+
+pub fn tick(core: &Arc<Core>) {
+    cron(core);
+    timeouts(core);
+    // Start queued jobs.
+    let mut starts = vec![];
+    {
+        let mut jobs = core.jobs.lock().unwrap();
+        let mut active = jobs.map.values().filter(|j| matches!(j.state, JobState::Planning | JobState::Running | JobState::Integrating)).count() as u32;
+        let ids: Vec<String> = jobs.map.values().filter(|j| j.state == JobState::Queued).map(|j| j.id.clone()).collect();
+        for id in ids {
+            if active >= core.cfg.max_parallel_jobs {
+                break;
+            }
+            let j = jobs.map.get_mut(&id).unwrap();
+            j.state = JobState::Planning;
+            j.say(if j.spec.kind == "research" { "research started on the coordinator" } else { "planning" });
+            starts.push((id.clone(), j.spec.kind.clone()));
+            jobs.save(&id);
+            active += 1;
+        }
+    }
+    for (id, kind) in starts {
+        let c = core.clone();
+        let _ =
+            std::thread::Builder::new().name("plan".into()).stack_size(512 * 1024).spawn(
+                move || {
+                    if kind == "research" {
+                        crate::research::run_research(&c, &id)
+                    } else {
+                        crate::research::plan_job(&c, &id)
+                    }
+                },
+            );
+    }
+    // Collect work.
+    let mut work = vec![];
+    {
+        let mut jobs = core.jobs.lock().unwrap();
+        let ladder = core.cfg.ladder.clone();
+        let ids: Vec<String> = jobs.map.values().filter(|j| j.state == JobState::Running).map(|j| j.id.clone()).collect();
+        for id in ids {
+            let j = jobs.map.get_mut(&id).unwrap();
+            let repo = j.spec.repo.clone().unwrap_or_default();
+            let pending = j.subs.iter().filter(|s| s.state == "pending").count().max(1);
+            let left = (j.budget_usd - j.spent_usd).max(0.0);
+            if left <= 0.0 {
+                j.state = JobState::Failed;
+                j.error = Some("job budget spent".into());
+                j.say("failed: budget spent");
+                jobs.save(&id);
+                continue;
+            }
+            let goal = j.spec.goal.clone();
+            let n = j.subs.len();
+            for (i, s) in j.subs.iter().enumerate() {
+                if s.state != "pending" {
+                    continue;
+                }
+                let rung = (s.rejections as usize).min(ladder.len() - 1);
+                let prompt = format!(
+                    "You are worker {} of {n} in a throng swarm coordinated from a router. The whole job: {goal}\n\nYour part: {}\n{}\n\nChange only what your part needs. Your change is accepted only if the repository's checks pass on it.",
+                    i + 1,
+                    s.title,
+                    s.prompt
+                );
+                work.push(Work {
+                    job_id: id.clone(),
+                    slot: Slot::Sub(i),
+                    kind: TaskKind::Agent { prompt, model: ladder[rung].clone(), budget_usd: (left / pending as f64).max(0.02) },
+                    repo: repo.clone(),
+                    needs: j.spec.needs.clone(),
+                    avoid: s.attempts.iter().filter(|a| a.outcome.starts_with("rejected") || a.outcome.starts_with("lost")).map(|a| a.node_key.clone()).collect(),
+                    model: ladder[rung].clone(),
+                });
+            }
+            if !j.subs.is_empty() && j.subs.iter().all(|s| s.state == "accepted") {
+                if j.integration.iter().filter(|a| a.outcome.starts_with("lost")).count() >= 3 {
+                    j.state = JobState::Failed;
+                    j.error = Some("integration check lost 3 times".into());
+                    jobs.save(&id);
+                    continue;
+                }
+                j.state = JobState::Integrating;
+                j.say("all subtasks accepted; integration check");
+                let patches: Vec<String> = j.subs.iter().filter_map(|s| s.diff.clone()).collect();
+                let authors: Vec<String> = j.subs.iter().filter_map(|s| s.attempts.iter().find(|a| a.outcome == "accepted").map(|a| a.node_key.clone())).collect();
+                work.push(Work { job_id: id.clone(), slot: Slot::Integrate, kind: TaskKind::Check { patches }, repo, needs: j.spec.needs.clone(), avoid: authors, model: String::new() });
+                jobs.save(&id);
+            }
+        }
+    }
+    for w in work {
+        let Some((key, name)) = pick_node(core, &w.needs, &w.avoid, true) else {
+            if w.slot == Slot::Integrate {
+                // Nobody free: try again next tick.
+                let mut jobs = core.jobs.lock().unwrap();
+                if let Some(j) = jobs.map.get_mut(&w.job_id) {
+                    if j.state == JobState::Integrating {
+                        j.state = JobState::Running;
+                    }
+                }
+            }
+            continue;
+        };
+        let task_id = format!("t{}", &throng_swarmnet::random_id()[..14]);
+        let now = now_s();
+        let spec = TaskSpec {
+            task_id: task_id.clone(),
+            job_id: w.job_id.clone(),
+            repo: w.repo.clone(),
+            kind: w.kind.clone(),
+            issued_at: now,
+            expires_at: now + 300,
+            timeout_s: core.cfg.task_timeout_s,
+            coordinator: core.cfg.name.clone(),
+            to: key.clone(),
+        };
+        let signed = Signed::seal(&core.id, &spec);
+        let hash = signed.body_hash();
+        // Record before sending, so a fast result finds it.
+        {
+            let mut jobs = core.jobs.lock().unwrap();
+            jobs.inflight.insert(
+                task_id.clone(),
+                InFlight {
+                    job_id: w.job_id.clone(),
+                    slot: Some(w.slot),
+                    node_key: key.clone(),
+                    task_hash: hash,
+                    deadline: Instant::now() + Duration::from_secs(core.cfg.task_timeout_s + 60),
+                    up: None,
+                },
+            );
+            let Some(j) = jobs.map.get_mut(&w.job_id) else { continue };
+            let a = Attempt { task_id: task_id.clone(), node: name.clone(), node_key: key.clone(), model: w.model.clone(), started: now, outcome: "running".into(), ..Default::default() };
+            match w.slot {
+                Slot::Sub(i) => {
+                    let s = &mut j.subs[i];
+                    s.state = "running".into();
+                    s.attempts.push(a);
+                    let t = s.title.clone();
+                    j.say(format!("subtask {} \"{t}\" -> {name} on {}", i + 1, w.model));
+                }
+                Slot::Integrate => {
+                    j.integration.push(a);
+                    j.say(format!("integration check -> {name}"));
+                }
+            }
+            jobs.save(&w.job_id);
+        }
+        let sent = core.live.lock().unwrap().get(&key).map(|l| l.writer.send(&Msg::Task { task: signed })).unwrap_or_else(|| Err(std::io::Error::new(std::io::ErrorKind::NotConnected, "gone")));
+        if sent.is_err() {
+            lose(core, &task_id, "send failed");
+        }
+    }
+}
+
+/// The best connected node for a task: free slots, toolchains, load, link
+/// quality (RTT, loss, Wi-Fi signal) from the router's own view.
+pub fn pick_node(core: &Core, needs: &[String], avoid: &[String], allow_peers: bool) -> Option<(String, String)> {
+    let live = core.live.lock().unwrap();
+    let busy = core.jobs.lock().unwrap().busy_by_node();
+    let net = core.net.lock().unwrap();
+    let mut best: Option<(f64, String, String)> = None;
+    for (k, l) in live.iter() {
+        let is_peer = l.caps.kind == "peer";
+        if is_peer {
+            if !(allow_peers && l.has(role::FEDERATE)) {
+                continue;
+            }
+        } else if !l.has(role::RUN) {
+            continue;
+        }
+        let used = busy.get(k).copied().unwrap_or(0) + if is_peer { l.caps.busy } else { 0 };
+        if l.caps.slots == 0 || used >= l.caps.slots {
+            continue;
+        }
+        if !needs.iter().all(|n| l.caps.toolchains.iter().any(|t| t == n)) {
+            continue;
+        }
+        let free = (l.caps.slots - used) as f64 / l.caps.slots as f64;
+        let mut s = free + (l.caps.cores.min(32) as f64 / 32.0) * 0.5;
+        s -= (l.caps.load1 / l.caps.cores.max(1) as f64).min(2.0) * 0.3;
+        s -= (l.rtt_ms().unwrap_or(50.0) / 200.0).min(1.0) * 0.5;
+        s -= l.loss() * 2.0;
+        let ip = l.addr.rsplit_once(':').map(|(h, _)| h.trim_matches(['[', ']'])).unwrap_or("");
+        if let Some(info) = net.link_info(ip) {
+            if let Some(sig) = info.signal {
+                if sig < -75 {
+                    s -= 0.6;
+                } else if sig < -67 {
+                    s -= 0.25;
+                }
+            }
+        }
+        if is_peer {
+            s -= 0.3; // local workers first
+        }
+        // Avoided nodes (rejected or lost this subtask) rank below all others.
+        let rank = if avoid.contains(k) { s - 10.0 } else { s };
+        if best.as_ref().map(|b| rank > b.0).unwrap_or(true) {
+            best = Some((rank, k.clone(), l.name.clone()));
+        }
+    }
+    best.map(|b| (b.1, b.2))
+}
+
+fn timeouts(core: &Arc<Core>) {
+    let now = Instant::now();
+    let late: Vec<(String, String)> = core.jobs.lock().unwrap().inflight.iter().filter(|(_, f)| f.deadline < now).map(|(t, f)| (t.clone(), f.node_key.clone())).collect();
+    for (t, k) in late {
+        if let Some(l) = core.live.lock().unwrap().get(&k) {
+            let _ = l.writer.send(&Msg::Cancel { task_id: t.clone() });
+        }
+        lose(core, &t, "timed out");
+    }
+}
+
+/// A task ended without a usable result: put its subtask back in the queue.
+fn lose(core: &Core, task_id: &str, why: &str) {
+    let up = {
+        let mut jobs = core.jobs.lock().unwrap();
+        if let Some(a) = jobs.attempt_mut(task_id) {
+            a.outcome = format!("lost: {why}");
+            a.finished = Some(now_s());
+        }
+        let Some(f) = jobs.inflight.remove(task_id) else { return };
+        if let Some(up) = f.up {
+            Some(up)
+        } else {
+            let max = core.cfg.max_attempts as usize;
+            if let Some(j) = jobs.map.get_mut(&f.job_id) {
+                match f.slot {
+                    Some(Slot::Sub(i)) if j.state == JobState::Running => {
+                        j.subs[i].state = "pending".into();
+                        j.say(format!("subtask {} lost: {why}", i + 1));
+                        if j.subs[i].attempts.len() >= max + 2 {
+                            j.subs[i].state = "failed".into();
+                            j.state = JobState::Failed;
+                            j.error = Some(format!("subtask {} lost {} times", i + 1, j.subs[i].attempts.len()));
+                        }
+                    }
+                    Some(Slot::Integrate) if j.state == JobState::Integrating => {
+                        j.state = JobState::Running;
+                        j.say(format!("integration check lost: {why}"));
+                    }
+                    _ => {}
+                }
+                let id = j.id.clone();
+                jobs.save(&id);
+            }
+            None
+        }
+    };
+    if let Some(up) = up {
+        reply_up_failure(core, &up, why);
+    }
+    core.poke();
+}
+
+pub fn on_disconnect(core: &Core, key: &str) {
+    let tasks: Vec<String> = core.jobs.lock().unwrap().inflight.iter().filter(|(_, f)| f.node_key == key).map(|(t, _)| t.clone()).collect();
+    for t in tasks {
+        lose(core, &t, "node disconnected");
+    }
+}
+
+pub fn on_progress(core: &Core, key: &str, task_id: &str, note: &str) {
+    let mut jobs = core.jobs.lock().unwrap();
+    let Some(f) = jobs.inflight.get(task_id).filter(|f| f.node_key == key) else { return };
+    let jid = f.job_id.clone();
+    if let Some(j) = jobs.map.get_mut(&jid) {
+        j.say(format!("{task_id}: {}", note.chars().take(200).collect::<String>()));
+    }
+}
+
+/// Why a result is not acceptable, or None.
+pub fn judge(r: &TaskResult, need_diff: bool) -> Option<String> {
+    if !r.ok {
+        return Some(format!("did not finish: {}", r.error.clone().unwrap_or_default()));
+    }
+    match r.verified {
+        Some(true) => {}
+        Some(false) => return Some(format!("engine check failed: {}", if r.note.is_empty() { &r.summary } else { &r.note })),
+        None => return Some("no change to verify".into()),
+    }
+    if hash_hex(r.diff.as_bytes()) != r.diff_hash {
+        return Some("diff does not match its hash".into());
+    }
+    if need_diff && r.diff.trim().is_empty() {
+        return Some("empty diff".into());
+    }
+    if let Some(inner) = &r.inner {
+        match inner.open::<TaskResult>(None) {
+            Ok(i) if i.diff_hash == r.diff_hash && i.verified == r.verified => {}
+            Ok(_) => return Some("peer result does not match the worker's signed result".into()),
+            Err(e) => return Some(format!("worker signature inside peer result: {e}")),
+        }
+    }
+    None
+}
+
+pub fn on_result(core: &Arc<Core>, key: &str, signed: Signed) {
+    let sign_pub = core.live.lock().unwrap().get(key).map(|l| l.sign_pub);
+    let Some(sign_pub) = sign_pub else { return };
+    let r: TaskResult = match signed.open(Some(&sign_pub)) {
+        Ok(r) => r,
+        Err(e) => {
+            core.note(format!("result rejected from {}: {e}", &key[..12]));
+            return;
+        }
+    };
+    let up = {
+        let jobs = core.jobs.lock().unwrap();
+        match jobs.inflight.get(&r.task_id) {
+            Some(f) if f.node_key == key && f.task_hash == r.task_hash => f.up.clone(),
+            Some(_) => {
+                core.note(format!("result for {} from the wrong node or for another task body: ignored", r.task_id));
+                return;
+            }
+            None => {
+                core.note(format!("result for unknown or finished task {}: ignored", r.task_id));
+                return;
+            }
+        }
+    };
+    if let Some(up) = up {
+        core.jobs.lock().unwrap().inflight.remove(&r.task_id);
+        forward_up(core, &up, &r, signed);
+        core.poke();
+        return;
+    }
+    let short = |s: &str| s.chars().take(12).collect::<String>();
+    let signer = match &r.inner {
+        Some(i) => format!("{} via {}", short(&i.signer), short(&signed.signer)),
+        None => short(&signed.signer),
+    };
+    let mut jobs = core.jobs.lock().unwrap();
+    let Some(f) = jobs.inflight.remove(&r.task_id) else { return };
+    let max = core.cfg.max_attempts;
+    let Some(j) = jobs.map.get_mut(&f.job_id) else { return };
+    let now = now_s();
+    let fill = |a: &mut Attempt, outcome: String| {
+        a.finished = Some(now);
+        a.outcome = outcome;
+        a.summary = r.summary.chars().take(400).collect();
+        a.note = r.note.chars().take(400).collect();
+        a.verified = r.verified;
+        a.signer = signer.clone();
+    };
+    match f.slot {
+        Some(Slot::Sub(i)) if j.state == JobState::Running => {
+            let verdict = judge(&r, true);
+            let s = &mut j.subs[i];
+            if let Some(a) = s.attempts.iter_mut().find(|a| a.task_id == r.task_id) {
+                fill(a, verdict.as_ref().map(|w| format!("rejected: {w}")).unwrap_or_else(|| "accepted".into()));
+            }
+            match verdict {
+                None => {
+                    s.state = "accepted".into();
+                    s.diff = Some(r.diff.clone());
+                    let lines = r.diff.lines().filter(|l| (l.starts_with('+') || l.starts_with('-')) && !l.starts_with("+++") && !l.starts_with("---")).count();
+                    let msg = format!("subtask {} accepted from {} ({}; {lines} changed lines)", i + 1, r.node, r.summary.lines().last().unwrap_or(""));
+                    j.say(msg);
+                }
+                Some(why) => {
+                    s.rejections += 1;
+                    let n = s.attempts.len() as u32;
+                    if n >= max {
+                        s.state = "failed".into();
+                        j.state = JobState::Failed;
+                        j.error = Some(format!("subtask {} rejected {n} times; last: {why}", i + 1));
+                        j.say(format!("failed: subtask {} rejected {n} times", i + 1));
+                    } else {
+                        s.state = "pending".into();
+                        j.say(format!("subtask {} rejected from {}: {why}; next rung", i + 1, r.node));
+                    }
+                }
+            }
+        }
+        Some(Slot::Integrate) if j.state == JobState::Integrating => {
+            let verdict = judge(&r, false);
+            if let Some(a) = j.integration.iter_mut().find(|a| a.task_id == r.task_id) {
+                fill(a, verdict.as_ref().map(|w| format!("rejected: {w}")).unwrap_or_else(|| "accepted".into()));
+            }
+            match verdict {
+                None => {
+                    let patch = if r.diff.trim().is_empty() { j.subs.iter().filter_map(|s| s.diff.clone()).collect::<Vec<_>>().join("\n") } else { r.diff.clone() };
+                    j.patch = Some(patch);
+                    j.state = JobState::Done;
+                    j.say(format!("done: integration check passed on {} ({})", r.node, r.summary.lines().last().unwrap_or("")));
+                }
+                Some(why) => {
+                    j.state = JobState::Failed;
+                    j.error = Some(format!("integration check: {why}"));
+                    j.say(format!("failed: integration check on {}: {why}", r.node));
+                }
+            }
+        }
+        _ => {}
+    }
+    let id = j.id.clone();
+    let line = format!("job {id}: {:?}", j.state);
+    jobs.save(&id);
+    drop(jobs);
+    core.note(line);
+    core.poke();
+}
+
+// ---- lending workers to a peer coordinator ----
+
+pub fn on_upstream_task(core: &Arc<Core>, peer: &str, signed: Signed) {
+    let (w, sign_pub) = match core.upstream.lock().unwrap().get(peer) {
+        Some(u) => (u.writer.clone(), u.sign_pub),
+        None => return,
+    };
+    let spec: TaskSpec = match signed.open(Some(&sign_pub)) {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = w.send(&Msg::Error { reason: format!("task refused: {e}") });
+            return;
+        }
+    };
+    let up = UpRef { peer: peer.into(), orig_task_id: spec.task_id.clone(), orig_hash: signed.body_hash() };
+    if spec.to != core.noise_b64() {
+        return reply_up_failure(core, &up, "task addressed to another node");
+    }
+    {
+        let mut jobs = core.jobs.lock().unwrap();
+        if jobs.seen_up.contains(&spec.task_id) {
+            drop(jobs);
+            return reply_up_failure(core, &up, "task replayed");
+        }
+        jobs.seen_up.push_back(spec.task_id.clone());
+        while jobs.seen_up.len() > 4096 {
+            jobs.seen_up.pop_front();
+        }
+    }
+    let Some((key, name)) = pick_node(core, &[], &[], false) else { return reply_up_failure(core, &up, "no free worker") };
+    let task_id = format!("t{}", &throng_swarmnet::random_id()[..14]);
+    let now = now_s();
+    let local = TaskSpec { task_id: task_id.clone(), coordinator: core.cfg.name.clone(), to: key.clone(), issued_at: now, expires_at: now + 300, ..spec.clone() };
+    let s = Signed::seal(&core.id, &local);
+    core.jobs.lock().unwrap().inflight.insert(
+        task_id.clone(),
+        InFlight {
+            job_id: spec.job_id.clone(),
+            slot: None,
+            node_key: key.clone(),
+            task_hash: s.body_hash(),
+            deadline: Instant::now() + Duration::from_secs(spec.timeout_s + 60),
+            up: Some(up.clone()),
+        },
+    );
+    core.note(format!("peer {peer}: task {} -> {name}", spec.task_id));
+    let sent = core.live.lock().unwrap().get(&key).map(|l| l.writer.send(&Msg::Task { task: s }).is_ok()).unwrap_or(false);
+    if !sent {
+        lose(core, &task_id, "send failed");
+    }
+}
+
+fn forward_up(core: &Core, up: &UpRef, r: &TaskResult, worker_signed: Signed) {
+    let outer = TaskResult { task_id: up.orig_task_id.clone(), task_hash: up.orig_hash.clone(), node: format!("{}/{}", core.cfg.name, r.node), inner: Some(worker_signed), ..r.clone() };
+    let s = Signed::seal(&core.id, &outer);
+    if let Some(u) = core.upstream.lock().unwrap().get(&up.peer) {
+        let _ = u.writer.send(&Msg::Result { result: s });
+    }
+    core.note(format!("peer {}: result for {} returned (verified {:?})", up.peer, up.orig_task_id, r.verified));
+}
+
+fn reply_up_failure(core: &Core, up: &UpRef, why: &str) {
+    let r = TaskResult {
+        task_id: up.orig_task_id.clone(),
+        task_hash: up.orig_hash.clone(),
+        node: core.cfg.name.clone(),
+        ok: false,
+        error: Some(why.into()),
+        diff_hash: hash_hex(b""),
+        ..Default::default()
+    };
+    let s = Signed::seal(&core.id, &r);
+    if let Some(u) = core.upstream.lock().unwrap().get(&up.peer) {
+        let _ = u.writer.send(&Msg::Result { result: s });
+    }
+}
+
+fn drop_up_tasks(core: &Core, pred: impl Fn(&UpRef) -> bool) {
+    let hit: Vec<(String, String)> = core.jobs.lock().unwrap().inflight.iter().filter(|(_, f)| f.up.as_ref().map(&pred).unwrap_or(false)).map(|(t, f)| (t.clone(), f.node_key.clone())).collect();
+    for (t, k) in hit {
+        core.jobs.lock().unwrap().inflight.remove(&t);
+        if let Some(l) = core.live.lock().unwrap().get(&k) {
+            let _ = l.writer.send(&Msg::Cancel { task_id: t });
+        }
+    }
+}
+
+pub fn cancel_upstream(core: &Core, peer: &str, orig: &str) {
+    drop_up_tasks(core, |u| u.peer == peer && u.orig_task_id == orig);
+}
+
+pub fn upstream_lost(core: &Core, peer: &str) {
+    drop_up_tasks(core, |u| u.peer == peer);
+}
+
+// ---- schedules ----
+
+fn cron(core: &Arc<Core>) {
+    let minute = now_s() / 60;
+    {
+        let mut jobs = core.jobs.lock().unwrap();
+        if jobs.last_minute == minute {
+            return;
+        }
+        let first = jobs.last_minute == 0;
+        jobs.last_minute = minute;
+        if first {
+            return;
+        }
+    }
+    for s in &core.cfg.schedules {
+        let Ok(c) = crate::cron::Cron::parse(&s.cron) else { continue };
+        if !c.matches(minute * 60) {
+            continue;
+        }
+        let busy = core.jobs.lock().unwrap().map.values().any(|j| j.state.active() && j.spec.origin.as_deref() == Some(s.name.as_str()));
+        if busy {
+            core.note(format!("schedule {}: previous run still active, skipped", s.name));
+            continue;
+        }
+        let mut spec = s.job.clone();
+        spec.origin = Some(s.name.clone());
+        match submit(core, spec, &format!("schedule:{}", s.name)) {
+            Ok(id) => core.note(format!("schedule {} started job {id}", s.name)),
+            Err(e) => core.note(format!("schedule {}: {e}", s.name)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn res(verified: Option<bool>, diff: &str) -> TaskResult {
+        TaskResult { ok: true, verified, diff: diff.into(), diff_hash: hash_hex(diff.as_bytes()), ..Default::default() }
+    }
+    #[test]
+    fn judge_accepts_only_verified_matching_diffs() {
+        assert!(judge(&res(Some(true), "+x\n"), true).is_none());
+        assert!(judge(&res(Some(false), "+x\n"), true).is_some());
+        assert!(judge(&res(None, ""), true).is_some());
+        assert!(judge(&res(Some(true), ""), true).is_some());
+        assert!(judge(&res(Some(true), ""), false).is_none());
+        let mut r = res(Some(true), "+x\n");
+        r.diff = "+y\n".into();
+        assert!(judge(&r, true).unwrap().contains("hash"));
+        let mut r = res(Some(true), "+x\n");
+        r.ok = false;
+        assert!(judge(&r, true).is_some());
+        // A peer result whose inner worker result disagrees is refused.
+        let w = throng_swarmnet::Identity::generate();
+        let mut r = res(Some(true), "+x\n");
+        r.inner = Some(Signed::seal(&w, &res(Some(false), "+x\n")));
+        assert!(judge(&r, true).is_some());
+        r.inner = Some(Signed::seal(&w, &res(Some(true), "+x\n")));
+        assert!(judge(&r, true).is_none());
+    }
+}
