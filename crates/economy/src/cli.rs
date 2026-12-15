@@ -393,18 +393,28 @@ pub fn run_with(common: &Common, cmd: EconomyCmd, prep: impl FnOnce(Node) -> Nod
             if json {
                 println!("{}", serde_json::to_string_pretty(&ops.iter().take(top).collect::<Vec<_>>())?);
             } else {
+                let f = |x: Option<f64>, d: usize| x.map(|v| format!("{v:.d$}")).unwrap_or_else(|| "-".into());
+                println!("{:<26} {:>7} {:>8} {:>10} {:>5} {:>9} {:>11} {:>9} {:>3} {:>9}", "opportunity", "heat", "buyers7d", "vol7d$", "mom", "buyers30d", "vol30d$", "sellers", "val", "net/$");
                 for o in ops.iter().take(top) {
+                    let h = &o.heat;
+                    let oc = h.onchain.as_ref();
                     println!(
-                        "{:<34} meas={} valid={} net/$={:>9.2} net/h={:>8.2}  {}{}",
-                        o.id,
-                        o.measurable as u8,
-                        o.validated() as u8,
+                        "{:<26} {:>7.2} {:>8} {:>10} {:>5} {:>9.0} {:>11.2} {:>9} {:>3} {:>9.2}  {}{}",
+                        o.id.chars().take(26).collect::<String>(),
+                        h.score,
+                        oc.map(|c| c.buyers.to_string()).unwrap_or_else(|| "-".into()),
+                        f(oc.map(|c| c.volume_usd), 2),
+                        f(oc.and_then(|c| c.momentum()), 2),
+                        h.buyers_30d,
+                        h.volume_30d_usd,
+                        format!("{}/{}", h.sellers_live, h.sellers),
+                        if o.validated() { "yes" } else { "no" },
                         o.net_per_usd,
-                        o.net_per_hour,
-                        o.demand,
-                        o.rejected.as_ref().map(|r| format!("  [rejected: {r}]")).unwrap_or_default()
+                        o.title.chars().take(60).collect::<String>(),
+                        o.rejected.as_ref().map(|r| format!("  [rejected: {}]", r.chars().take(120).collect::<String>())).unwrap_or_default()
                     );
                 }
+                println!("heat: measured demand only (buyers7d, vol7d$ and mom = on-chain USDC payments to the market's top payees, newer vs older half of the window; buyers30d and vol30d$ = Bazaar 30-day counts, repeat-weighted; sellers = paid in 7 days / all). Never earnings.");
             }
             Ok(0)
         }

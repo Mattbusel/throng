@@ -612,6 +612,7 @@ pub fn remote(a: RemoteArgs) -> anyhow::Result<i32> {
                 needs: flag("--needs").map(|n| n.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()).unwrap_or_default(),
                 research: a.cmd.iter().any(|x| x == "--research"),
                 origin: None,
+                priority: 0,
             };
             Msg::Submit { job: spec }
         }

@@ -2,6 +2,10 @@
 
 Each version ships the throng binary of the same version inside the extension. The full release notes are in the [main changelog](https://github.com/Mattbusel/throng/blob/main/CHANGELOG.md).
 
+## 0.5.10 (2026-12-15)
+
+- The Economic Node now ranks markets by how many buyers are paying in them right now and how much they spend, read from real payments, and builds for the busiest markets first. A crowded market no longer counts against an idea: many sellers with paying customers shows the demand is real. Ideas that name a market but not a seller to check can now be checked against real payments too. Earnings are still measured only by money actually received.
+
 ## 0.5.9 (2026-12-15)
 
 - The Economic Node gets its own USDC wallet, funded by a share of the payments its services receive, with anything above a small buffer swept to the owner automatically. It can pay for x402-priced APIs and send USDC within strict per-payment and per-day limits, only from money it earned, and needs no ETH for gas.

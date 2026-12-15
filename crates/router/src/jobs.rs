@@ -299,6 +299,13 @@ pub fn cancel(core: &Arc<Core>, id: &str) -> bool {
     true
 }
 
+/// Job ids, highest `spec.priority` first, then oldest first.
+pub fn by_priority<'a>(jobs: impl Iterator<Item = &'a Job>) -> Vec<String> {
+    let mut v: Vec<&Job> = jobs.collect();
+    v.sort_by(|a, b| b.spec.priority.cmp(&a.spec.priority).then(a.created.cmp(&b.created)).then(a.id.cmp(&b.id)));
+    v.into_iter().map(|j| j.id.clone()).collect()
+}
+
 /// The dispatcher: runs until stop, woken by events or every second.
 pub fn dispatcher(core: Arc<Core>) {
     while !core.stop.load(std::sync::atomic::Ordering::Relaxed) {
@@ -331,7 +338,7 @@ pub fn tick(core: &Arc<Core>) {
         let mut jobs = core.jobs.lock().unwrap();
         let mut active = jobs.map.values().filter(|j| matches!(j.state, JobState::Planning | JobState::Running | JobState::Integrating)).count() as u32;
         let t = now_s();
-        let ids: Vec<String> = jobs.map.values().filter(|j| j.state == JobState::Queued && j.retry_at <= t).map(|j| j.id.clone()).collect();
+        let ids = by_priority(jobs.map.values().filter(|j| j.state == JobState::Queued && j.retry_at <= t));
         for id in ids {
             if active >= core.cfg.max_parallel_jobs {
                 break;
@@ -362,7 +369,8 @@ pub fn tick(core: &Arc<Core>) {
     {
         let mut jobs = core.jobs.lock().unwrap();
         let ladder = core.cfg.ladder.clone();
-        let ids: Vec<String> = jobs.map.values().filter(|j| j.state == JobState::Running).map(|j| j.id.clone()).collect();
+        // higher priority first claims free worker slots
+        let ids = by_priority(jobs.map.values().filter(|j| j.state == JobState::Running));
         for id in ids {
             let j = jobs.map.get_mut(&id).unwrap();
             let repo = j.spec.repo.clone().unwrap_or_default();
@@ -883,6 +891,34 @@ mod tests {
     fn res(verified: Option<bool>, diff: &str) -> TaskResult {
         TaskResult { ok: true, verified, diff: diff.into(), diff_hash: hash_hex(diff.as_bytes()), ..Default::default() }
     }
+    #[test]
+    fn higher_priority_jobs_go_first_then_oldest() {
+        let job = |id: &str, created: u64, priority: i64| Job {
+            id: id.into(),
+            spec: JobSpec { kind: "code".into(), goal: "g".into(), priority, ..Default::default() },
+            state: JobState::Queued,
+            submitted_by: "t".into(),
+            created,
+            updated: created,
+            budget_usd: 1.0,
+            spent_usd: 0.0,
+            subs: vec![],
+            integration: vec![],
+            patch: None,
+            report: None,
+            error: None,
+            log: vec![],
+            fetches: 0,
+            retries: 0,
+            retry_at: 0,
+        };
+        let jobs = [job("a", 1, 0), job("b", 2, 5), job("c", 3, 5), job("d", 0, 1)];
+        assert_eq!(by_priority(jobs.iter()), vec!["b", "c", "d", "a"]);
+        // priority 0 stays off the wire: older peers see the same spec
+        assert!(!serde_json::to_string(&jobs[0].spec).unwrap().contains("priority"));
+        assert!(serde_json::to_string(&jobs[1].spec).unwrap().contains("\"priority\":5"));
+    }
+
     #[test]
     fn judge_accepts_only_verified_matching_diffs() {
         assert!(judge(&res(Some(true), "+x\n"), true).is_none());

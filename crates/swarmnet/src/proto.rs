@@ -142,6 +142,15 @@ pub struct JobSpec {
     /// Who scheduled it (a schedule name), for the record.
     #[serde(default)]
     pub origin: Option<String>,
+    /// Higher goes first when jobs wait for planning or for worker slots
+    /// (ties: oldest first). The Economic Node sets it from its ranking;
+    /// scheduled jobs and other clients leave it at 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub priority: i64,
+}
+
+fn is_zero(v: &i64) -> bool {
+    *v == 0
 }
 
 fn code_kind() -> String {

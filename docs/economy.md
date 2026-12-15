@@ -39,11 +39,15 @@ nothing stays resident.
 1. **Ledger sync.** Every connector reads its source and appends new entries.
 2. **Strategies.** Each strategy's realized net and spend are read from the
    ledger under its tag, and it moves (start, scale, kill) on those numbers only.
-3. **Discovery** (every 6 hours): read the sources, validate the top
-   candidates, rank.
-4. **New strategies** from validated, measurable opportunities (at most 3
-   active).
-5. **Acting.** Every planned step goes through the policy. Allowed steps run
+3. **Discovery** (every 6 hours): read the sources, rank by market heat,
+   validate the top candidates (hottest first) and measure their on-chain
+   demand, rank again.
+4. **New strategies** from validated, measurable opportunities, in ranking
+   order: by default the hottest validated markets first (at most
+   `max_active` active).
+5. **Acting.** Strategies are ordered: realized net first (positive, zero,
+   negative), hotter markets first among comparable results. Every planned
+   step goes through the policy. Allowed steps run
    at once as jobs for authorized workers; forbidden steps are refused. Both
    go into the actions log. Nothing waits on a person.
 6. **Executing** (when `[executor]` is configured): outcomes of jobs running
@@ -162,11 +166,83 @@ listed with the reason and never becomes a strategy. Nothing in a proposal is
 trusted: estimates come from the node's priors and the on-chain volume, not
 from the proposer.
 
-**Ranking** is by expected net per dollar and per hour: measurable and
-validated first. The estimate uses fixed priors (5% capture of the
-repeat-weighted market divided by the square root of the seller count, 6 build
-hours, $1 of model spend, success 0.3, 0.4 once validated). These numbers only
-order the work. No strategy is ever scored by them.
+**Proposals without an incumbent.** A proposal often names a market but not
+a payee it can be checked against (`"payee": "0x... (confirm on x402scan)"`).
+Each discovery pass keeps the paid Bazaar resources it read in `market.json`;
+an x402 proposal without a checkable payee takes its incumbent from there:
+the top resource on the proposal's own host when the Bazaar lists that host,
+else the top resource of its category (resources sharing most of the
+proposal's words first, then by paid volume; one paid in the last 7 days
+when there is one). Uncategorized proposals need at least two shared words.
+The proposal is then validated on-chain like any other; one with no matching
+market keeps its reason and never becomes a strategy. Other rails and other
+rejections (speculation, crypto-data) are left as they are.
+
+**Ranking** (`[discovery.ranking]`, owner policy). By default (`mode =
+"demand"`) the most competitive markets with the most buyers spending money
+now come first. The order is: not rejected and measurable first, then
+**market heat**, then expected net per dollar and per hour. Validation is not
+a sort key but a gate: nothing opens without real payments, and the node
+validates in heat order, hottest first.
+
+Market heat is measured demand only, never an estimate and never earnings:
+
+| metric | source | term (default weight) |
+|---|---|---|
+| distinct buyers, last 7 days | USDC transfers on Base to the market's top 5 payees (by paid volume) | 2.0 x ln(1 + buyers) |
+| spend volume, last 7 days | same transfers, USD | 1.0 x ln(1 + USD) |
+| momentum | the same window: newer half over older half (clamped 1/4 to 4) | 1.0 x ln(momentum) |
+| buyers, last 30 days | Bazaar unique payers over the market's resources | 1.0 x ln(1 + buyers) |
+| spend volume, last 30 days | Bazaar paid calls x price | 0.5 x ln(1 + USD) |
+| sellers paid in the last 7 days | Bazaar `lastCalledAt` | 0.25 x ln(1 + sellers) |
+
+Recency: 30-day figures of resources not paid in the last 7 days count at
+`stale_weight` (0.25). Bazaar counts are weighted by repeat buying as above.
+Competition never lowers heat: more sellers with paying buyers is proof of a
+hot market, and the seller weight is never negative. The on-chain window is
+read once a day per validated market (`onchain_days`, newest blocks first,
+ranges the RPC refuses halved, at most `onchain_max_calls` calls per market;
+`coverage` says how much was read, and momentum uses only payees read
+completely). Our own payout wallet is never one of the payees.
+
+```toml
+[discovery.ranking]
+mode = "demand"          # or "expected_net": the 0.5.9 order
+w_buyers_7d = 2.0
+w_volume_7d = 1.0
+w_momentum = 1.0
+w_buyers_30d = 1.0
+w_volume_30d = 0.5
+w_sellers = 0.25         # never below 0
+stale_weight = 0.25
+onchain_days = 7.0
+onchain_payees = 5
+onchain_max_calls = 200
+scale_bonus = 1.0
+```
+
+In `demand` mode a validated opportunity opens a strategy when its heat is
+above zero; in `expected_net` mode when its expected net is positive (as in
+0.5.9). Expected net uses fixed priors (5% capture of the repeat-weighted
+market divided by the square root of the seller count, 6 build hours, $1 of
+model spend, success 0.3, 0.4 once validated). Heat and these estimates only
+order the work and size rewards. No strategy is ever scored by them: the
+ledger is the only measure of success.
+
+**Rewards for hot markets.** Among strategies with comparable realized
+results (same sign of realized net), the hotter market's jobs go out first:
+the executor sends queued jobs in that order and gives the router a job
+priority from it (the router starts jobs and hands out free worker slots by
+priority, then age; scheduled jobs keep priority 0). When the ledger shows
+realized net > 0 and the scale gate passes, the budget grows by
+2 x (1 + `scale_bonus` x the strategy's heat percentile among the open
+strategies): x2 for the coldest, x4 for the hottest with the default bonus.
+Heat sizes the reward; it never triggers a scale-up and never counts as
+earnings.
+
+`throng economy opportunities` lists heat and its metrics (buyers and volume
+over 7 and 30 days, momentum, sellers paid in 7 days / all, validated,
+expected net); `status.json` carries them under `opportunities_top[].heat`.
 
 ## Strategies
 
@@ -177,7 +253,8 @@ tagged in the ledger. Its trial starts when it is created.
 * `trial`: budget and deadline run. **Kill** when the budget is spent or the
   deadline passes with realized net <= 0; its unrouted steps are dropped.
 * `scaling`: only after realized net > 0 is in the ledger **and** the scale
-  gate passes; the budget doubles and the deadline extends.
+  gate passes; the budget doubles (up to x4 in the hottest markets, see
+  Ranking) and the deadline extends.
 
 The scale gate: in `throng economy`, a replayable `throng decide` record
 (slug `economy` under the node home) must adopt the strategy over the `hold`
@@ -559,7 +636,8 @@ the ledger.
 | `services-state.json` | the runner's services: revision, port, user, running |
 | `listing.key` | the listing key (mode 600; signs directory sign-ins, holds no funds) |
 | `state.json` | connector cursors, strategies, tick counters, ledger and actions anchors |
-| `opportunities.json` | the last ranked discovery pass with evidence |
+| `opportunities.json` | the last ranked discovery pass with evidence and market heat |
+| `market.json` | the paid x402 Bazaar resources of the last pass (incumbents for proposals) |
 | `status.json` | what `status` and the CGI endpoint serve |
 | `journal.log` | one line per tick |
 | `.throng/decide/economy/` | decide spec, arms and evidence for the scale gate (`throng economy` only) |

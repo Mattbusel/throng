@@ -2,6 +2,16 @@
 
 Release notes come from this file: the release job publishes the section whose heading matches the tag (`## 0.2.0` for `v0.2.0`).
 
+## 0.5.10 (2026-12-15)
+
+The Economic Node now goes after the most competitive markets with the most buyers spending money right now, as the owner's ranking policy.
+
+- **Market heat.** Every opportunity carries a demand score from measured evidence only: distinct buyers and USD volume paid on Base to the market's top 5 payees over the last 7 days (read from the chain, newest blocks first), momentum (the newer half of that window against the older half), the Bazaar's 30-day buyers and volume (recency weighted: resources not paid in the last 7 days count at a quarter) and the number of sellers paid in the last 7 days. More sellers never lowers the score: sellers with paying buyers are proof of a hot market.
+- **Demand-first ranking** (`[discovery.ranking] mode = "demand"`, the default; weights configurable). Heat is the primary sort key, expected net the secondary one; `mode = "expected_net"` keeps the 0.5.9 order. Validation is still required before a strategy opens, and the node validates in heat order, so the hottest validated markets are built first. A validated market opens a strategy when it has measured demand, even when the old expected-net estimate (which divided by the seller count) was negative.
+- **Rewards for hot markets.** Among strategies with comparable realized results (same sign of realized net in the ledger), the hotter market's jobs go out first, and the router gets a job priority (`priority` in the job spec; higher first claims planning and free worker slots; scheduled jobs stay at 0). When the ledger shows realized net > 0 and the scale gate passes, the budget grows x2 for the coldest open market up to x4 for the hottest (`scale_bonus`). Heat sizes rewards; the ledger stays the only measure of success and heat never counts as earnings.
+- **Proposals that name a market but no payee can be validated.** Each discovery pass keeps the paid Bazaar resources in `market.json`; an x402 proposal without a checkable payee takes its incumbent from there (same host first, else its category and shared words) and is validated on-chain like any other.
+- `throng economy opportunities` shows heat, buyers and volume over 7 and 30 days, momentum, sellers (paid in 7 days / all), validation and expected net; `status.json` has them under `opportunities_top[].heat`.
+
 ## 0.5.9 (2026-12-15)
 
 The Economic Node can now pay for things with money it earned, without anyone funding it and without access to the owner's wallet.

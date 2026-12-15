@@ -235,8 +235,34 @@ impl Node {
 
     fn discover(&self, policy: &Policy, prev: &[Opportunity], notes: &mut Vec<String>) -> Vec<Opportunity> {
         let d = &self.cfg.discovery;
+        let rk = &d.ranking;
         let mut ops: Vec<Opportunity> = Vec::new();
         let may = |platform: &str, url: &str| policy.evaluate(&Action::FetchPublic { platform: platform.into(), url: url.into() }, &Ctx::default());
+        let mut market: Vec<discovery::Resource> = read_json_or_default(&self.path("market.json")).unwrap_or_default();
+        if d.x402_pages > 0 {
+            match may("x402", discovery::BAZAAR) {
+                Verdict::Allow => match discovery::discover_x402(&self.http, d.x402_pages) {
+                    Ok((o, rs, n)) => {
+                        notes.push(n);
+                        ops.extend(o);
+                        // the market data proposals find their incumbents in (paid resources only)
+                        market = rs
+                            .into_iter()
+                            .filter(|r| r.calls_30d > 0.0 && r.price_usd > 0.0)
+                            .map(|mut r| {
+                                r.description = r.description.chars().take(200).collect();
+                                r
+                            })
+                            .collect();
+                        if let Err(e) = write_json_atomic(&self.path("market.json"), &market) {
+                            notes.push(format!("market.json: {e:#}"));
+                        }
+                    }
+                    Err(e) => notes.push(format!("x402: discovery failed: {e:#}")),
+                },
+                v => notes.push(format!("x402: not read ({v:?})")),
+            }
+        }
         let mut run = |platform: &str, url: &str, f: &dyn Fn() -> Result<(Vec<Opportunity>, String)>| match may(platform, url) {
             Verdict::Allow => match f() {
                 Ok((o, n)) => {
@@ -247,16 +273,13 @@ impl Node {
             },
             v => notes.push(format!("{platform}: not read ({v:?})")),
         };
-        if d.x402_pages > 0 {
-            run("x402", discovery::BAZAAR, &|| discovery::discover_x402(&self.http, d.x402_pages));
-        }
         if d.apify_pages > 0 {
             run("apify", "https://api.apify.com/v2/store", &|| discovery::discover_apify(&self.http, d.apify_pages));
         }
         if d.bounties {
             run("github", "https://api.github.com/search/issues", &|| discovery::discover_bounties(&self.http));
         }
-        // keep fresh validations (< 24 h) from the previous pass
+        // keep fresh validations and on-chain demand (< 24 h) from the previous pass
         for o in &mut ops {
             if let Some(p) = prev.iter().find(|p| p.id == o.id) {
                 if p.validation.as_ref().is_some_and(|v| now().saturating_sub(v.at) < 86_400) {
@@ -266,33 +289,55 @@ impl Node {
                     o.p_success = p.p_success;
                     o.score();
                 }
+                if p.heat.onchain.as_ref().is_some_and(|c| now().saturating_sub(c.at) < 86_400) {
+                    o.heat.onchain = p.heat.onchain.clone();
+                }
             }
         }
-        // proposals stay until they are judged; the connectors do not re-find them
+        // proposals stay until they are judged; the connectors do not re-find them.
+        // One that named no checkable incumbent gets one from the market data.
         for p in prev.iter().filter(|p| p.source == "proposal") {
             if !ops.iter().any(|o| o.id == p.id) {
-                ops.push(p.clone());
+                let mut p = p.clone();
+                if let Some(n) = discovery::adopt_incumbent(&mut p, &market, now(), rk.onchain_payees) {
+                    notes.push(format!("{}: {n}", p.id));
+                }
+                ops.push(p);
             }
         }
-        discovery::rank(&mut ops);
+        discovery::rank(&mut ops, rk);
         if let Some(x) = &self.cfg.x402 {
-            let mut done = 0;
+            let base_ok = may("base", &x.rpc_url).is_allow();
+            let (mut done, mut measured) = (0, 0);
             for o in ops.iter_mut() {
-                if done >= d.validate_top {
+                if done >= d.validate_top || !base_ok {
                     break;
                 }
                 let proposal = o.source == "proposal" && o.incumbent.is_some();
-                if !(o.source == "x402-bazaar" || proposal) || o.validation.is_some() || o.rejected.is_some() || (o.category == "other" && !proposal) {
+                if !(o.source == "x402-bazaar" || proposal) || o.rejected.is_some() || (o.category == "other" && !proposal) {
                     continue;
                 }
-                done += 1;
-                if let Err(e) = discovery::validate_x402(&self.http, &x.rpc_url, d.validate_blocks, o) {
-                    notes.push(format!("validate {}: {e:#}", o.id));
+                if o.validation.is_none() {
+                    done += 1;
+                    if let Err(e) = discovery::validate_x402(&self.http, &x.rpc_url, d.validate_blocks, o) {
+                        notes.push(format!("validate {}: {e:#}", o.id));
+                    }
+                }
+                // demand now: payments to the market's top payees over the window
+                if o.validated() && o.heat.onchain.is_none() && rk.demand() {
+                    let payees: Vec<String> = o.payees.iter().filter(|p| !p.eq_ignore_ascii_case(&x.wallet)).take(rk.onchain_payees.max(1)).cloned().collect();
+                    match discovery::measure_onchain(&self.http, &x.rpc_url, &payees, rk.onchain_days, x.chunk, rk.onchain_max_calls) {
+                        Ok(m) => {
+                            measured += 1;
+                            o.heat.onchain = Some(m);
+                        }
+                        Err(e) => notes.push(format!("on-chain demand {}: {e:#}", o.id)),
+                    }
                 }
             }
-            notes.push(format!("validated {done} x402 categories on-chain"));
+            notes.push(format!("validated {done} x402 markets on-chain; measured on-chain demand in {measured}"));
         }
-        discovery::rank(&mut ops);
+        discovery::rank(&mut ops, rk);
         ops
     }
 
@@ -308,6 +353,7 @@ impl Node {
         }
         let mut added = 0;
         let mut checked = 0;
+        let mut market: Option<Vec<discovery::Resource>> = None;
         for l in &lines[state.inbox_read as usize..] {
             let Ok(p) = serde_json::from_str::<discovery::Proposal>(l) else {
                 notes.push("inbox: skipped a line that is not a proposal".into());
@@ -316,6 +362,12 @@ impl Node {
             let mut o = discovery::proposal_opportunity(&p, now());
             if ops.iter().any(|x| x.id == o.id) {
                 continue;
+            }
+            if market.is_none() {
+                market = Some(read_json_or_default(&self.path("market.json")).unwrap_or_default());
+            }
+            if let Some(n) = discovery::adopt_incumbent(&mut o, market.as_deref().unwrap_or(&[]), now(), self.cfg.discovery.ranking.onchain_payees) {
+                notes.push(format!("inbox: {}: {n}", o.id));
             }
             if let (Some(x), true) = (&self.cfg.x402, o.rejected.is_none() && o.incumbent.is_some() && checked < self.cfg.discovery.validate_top) {
                 if policy.evaluate(&Action::FetchPublic { platform: "base".into(), url: x.rpc_url.clone() }, &Ctx::default()).is_allow() {
@@ -337,7 +389,7 @@ impl Node {
         }
         state.inbox_read = lines.len() as u64;
         if added > 0 {
-            discovery::rank(&mut ops);
+            discovery::rank(&mut ops, &self.cfg.discovery.ranking);
             write_json_atomic(&self.path("opportunities.json"), &ops)?;
         }
         Ok(ops)
@@ -372,7 +424,12 @@ impl Node {
         state.ledger_head = ledger.head().to_string();
         write_json_atomic(&self.path("state.json"), &state)?;
 
-        // 2. strategies move only on ledger numbers
+        // 2. strategies move only on ledger numbers; a scale-up's size favours
+        // hotter markets (measured demand), never its trigger
+        let prev: Vec<Opportunity> = read_json_or_default(&self.path("opportunities.json"))?;
+        let rk = self.cfg.discovery.ranking.clone();
+        let heat_of = |id: &str| prev.iter().find(|o| o.id == id).map(|o| discovery::heat_score(&o.heat, &rk)).unwrap_or(0.0);
+        let open_heats: Vec<f64> = state.strategies.iter().filter(|s| s.phase != Phase::Killed).map(|s| heat_of(&s.opportunity)).collect();
         for s in state.strategies.iter_mut() {
             let (net, spent) = s.measure_since(&ledger, epoch);
             s.realized_net = net;
@@ -380,13 +437,13 @@ impl Node {
             let gate = (self.scale_gate)(s);
             let m = evaluate(s, net, spent, t, gate);
             if m != Move::Stay {
-                rep.moves.push(format!("{}: {m:?}", s.id));
-                s.apply(&m, t);
+                let factor = if rk.demand() { crate::strategy::scale_factor(heat_of(&s.opportunity), &open_heats, rk.scale_bonus) } else { 2.0 };
+                rep.moves.push(format!("{}: {m:?}{}", s.id, if matches!(m, Move::Scale(_)) { format!(" (budget x{factor:.2})") } else { String::new() }));
+                s.apply_scaled(&m, t, factor);
             }
         }
 
         // 3. discovery
-        let prev: Vec<Opportunity> = read_json_or_default(&self.path("opportunities.json"))?;
         let due = t.saturating_sub(state.last_discovery) >= self.cfg.discovery.every_hours * 3600;
         let ops = if !opts.skip_discovery && (due || opts.force_discovery) {
             let ops = self.discover(&policy, &prev, &mut rep.discovery);
@@ -396,14 +453,17 @@ impl Node {
         } else {
             prev
         };
-        let ops = self.take_inbox(&policy, &mut state, ops, &mut rep.discovery)?;
+        let mut ops = self.take_inbox(&policy, &mut state, ops, &mut rep.discovery)?;
+        // the owner's ranking as configured now (a changed mode applies at once)
+        discovery::rank(&mut ops, &rk);
         rep.opportunities = ops.len();
         rep.validated = ops.iter().filter(|o| o.validated()).count();
 
-        // 4. new strategies from validated, measurable opportunities
+        // 4. new strategies from validated, measurable opportunities, in ranking order
+        // (by default the hottest validated markets first)
         let active = state.strategies.iter().filter(|s| s.phase != Phase::Killed).count();
         let mut room = if rep.stopped { 0 } else { self.cfg.strategy.max_active.saturating_sub(active) };
-        for o in ops.iter().filter(|o| o.measurable && o.validated() && o.rejected.is_none() && o.net_per_usd > 0.0) {
+        for o in ops.iter().filter(|o| discovery::may_open(o, &rk)) {
             if room == 0 {
                 break;
             }
@@ -423,6 +483,12 @@ impl Node {
                 self.journal(&format!("opt-outs: {n} recorded from one-click links"));
             }
         }
+
+        // the executor's order: strategies with better realized results first,
+        // hotter markets first among comparable results
+        let order = crate::strategy::priority_order(&state.strategies, |id| ops.iter().find(|o| o.id == id).map(|o| o.heat.score).unwrap_or(0.0));
+        let priority: BTreeMap<String, usize> = order.iter().enumerate().map(|(i, s)| (s.clone(), i)).collect();
+        state.strategies.sort_by_key(|s| priority.get(&s.id).copied().unwrap_or(usize::MAX));
 
         // 5. every unrouted step goes through the policy and, if allowed, to a worker
         if !rep.stopped {
@@ -448,6 +514,7 @@ impl Node {
         write_json_atomic(&self.path("state.json"), &state)?;
         if self.cfg.executor.enabled() {
             let mut ex = Executor::new(&self.home, &self.cfg.executor, &policy);
+            ex.priority = priority.clone();
             rep.executor = ex.run(&mut ledger, &mut log, &mut contacts, &mut coord)?;
             // the service runner: verified services behind their routes
             let mut sys = crate::runner::Procd { cfg: self.cfg.executor.runner.clone(), toolbox: Some(self.cfg.executor.toolbox.clone()) };
@@ -666,7 +733,7 @@ pub fn status_of(
         "connectors": rep.sync,
         "strategies": state.strategies.iter().map(|s| serde_json::json!({"id": s.id, "phase": s.phase, "title": s.title, "realized_net": s.realized_net, "spent": s.spent, "budget_usd": s.budget_usd, "deadline": s.deadline.map(rfc3339), "steps": s.plan.iter().map(|st| serde_json::json!({"kind": st.action.kind(), "job": st.routed, "outcome": st.outcome})).collect::<Vec<_>>()})).collect::<Vec<_>>(),
         "actions": {"total": log.records().len(), "head": log.head(), "recent": recent.iter().map(|r| serde_json::json!({"seq": r.seq, "ts": rfc3339(r.ts), "strategy": r.strategy, "kind": r.action.kind(), "verdict": r.verdict, "job": r.job})).collect::<Vec<_>>()},
-        "opportunities_top": ops.iter().take(10).map(|o| serde_json::json!({"id": o.id, "title": o.title, "measurable": o.measurable, "validated": o.validated(), "rejected": o.rejected, "net_per_usd": o.net_per_usd, "net_per_hour": o.net_per_hour, "demand": o.demand})).collect::<Vec<_>>(),
+        "opportunities_top": ops.iter().take(10).map(|o| serde_json::json!({"id": o.id, "title": o.title, "measurable": o.measurable, "validated": o.validated(), "rejected": o.rejected, "heat": discovery::heat_json(&o.heat), "net_per_usd": o.net_per_usd, "net_per_hour": o.net_per_hour, "demand": o.demand})).collect::<Vec<_>>(),
     })
 }
 

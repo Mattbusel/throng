@@ -605,6 +605,10 @@ pub struct Executor<'a> {
     router: Option<Box<dyn RouterApi + 'a>>,
     effectors: Box<dyn Effectors + 'a>,
     notes: Vec<String>,
+    /// Strategy id -> its place in the node's order (0 first): queued jobs
+    /// go out in this order, and the router gets it as the job's priority.
+    /// Jobs of no strategy (capability development) go first.
+    pub priority: BTreeMap<String, usize>,
 }
 
 enum Gate {
@@ -623,12 +627,12 @@ impl<'a> Executor<'a> {
             }
         };
         let tools = Tools { home: home.to_path_buf(), cfg: cfg.clone(), net: Box::new(crate::effectors::CurlNet) };
-        Executor { home: home.to_path_buf(), cfg, policy, router, effectors: Box::new(tools), notes }
+        Executor { home: home.to_path_buf(), cfg, policy, router, effectors: Box::new(tools), notes, priority: BTreeMap::new() }
     }
 
     /// With a given router and effectors (tests, other transports).
     pub fn with(home: &Path, cfg: &'a ExecutorCfg, policy: &'a Policy, router: Box<dyn RouterApi + 'a>, effectors: Box<dyn Effectors + 'a>) -> Executor<'a> {
-        Executor { home: home.to_path_buf(), cfg, policy, router: Some(router), effectors, notes: vec![] }
+        Executor { home: home.to_path_buf(), cfg, policy, router: Some(router), effectors, notes: vec![], priority: BTreeMap::new() }
     }
 
     /// One pass: outcomes of running jobs first, then queued jobs out.
@@ -940,12 +944,24 @@ impl<'a> Executor<'a> {
         self.router.as_mut().map(|r| r.submit(spec))
     }
 
+    /// A job's place in the node's order (0 first; no strategy: 0; a
+    /// strategy the node did not rank: after every ranked one).
+    pub fn rank_of(&self, rec: &JobRec) -> usize {
+        rec.job.strategy.as_ref().map(|s| self.priority.get(s).copied().unwrap_or(self.priority.len())).unwrap_or(0)
+    }
+
+    /// The router's priority for a job (higher first; at least 1, above the
+    /// router's own scheduled jobs at 0).
+    fn router_priority(&self, rec: &JobRec) -> i64 {
+        (self.priority.len() as i64 + 1 - self.rank_of(rec) as i64).max(1)
+    }
+
     fn dispatch(&mut self, ledger: &mut Ledger, log: &mut ActionLog, contacts: &mut Contacts, coord: &mut FileCoordinator) -> Result<()> {
         let stopped = is_stopped(&self.home);
         let mut running = coord.jobs().filter(|j| matches!(j.state, JobState::Running(_))).count();
         let t_now = now();
         let mut queued: Vec<JobRec> = coord.jobs().filter(|j| j.state == JobState::Queued && j.not_before <= t_now).cloned().collect();
-        queued.sort_by_key(|j| j.job.created_at);
+        queued.sort_by_key(|j| (self.rank_of(j), j.job.created_at));
         let mut sent = 0;
         for rec in queued {
             if stopped {
@@ -1037,6 +1053,8 @@ impl<'a> Executor<'a> {
                 );
                 json!({"kind": "research", "goal": self.goal(head, &rec), "budget_usd": (rec.job.budget_usd > 0.0).then_some(rec.job.budget_usd), "research": true, "origin": format!("economy:{}", rec.job.id)})
             };
+            let mut spec = spec;
+            spec["priority"] = json!(self.router_priority(&rec));
             match self.router_submit(&spec) {
                 Some(Ok(rj)) => {
                     coord.dispatched(&rec.job.id, &rj)?;
@@ -1886,6 +1904,25 @@ mod tests {
         assert_eq!(e.rec(&j).code.as_deref(), Some("effector_failed"));
         assert!(matches!(e.rec(&j).state, JobState::Failed(ref s) if s.contains("not paid")), "{:?}", e.rec(&j));
         assert_eq!(net.0.borrow().len(), 1, "no second request after a payment demand");
+    }
+
+    #[test]
+    fn queued_jobs_go_out_in_the_nodes_order_with_a_router_priority() {
+        let mut e = env(0.0, &[]);
+        e.cfg.max_running = 1;
+        e.cfg.max_dispatch_per_tick = 1;
+        let mk = |e: &mut Env, s: &str, d: &str| {
+            take_action(&e.home, &e.policy, &mut e.ledger, &mut e.log, &mut e.contacts, &mut e.coord, Some(s), Action::LocalWork { description: d.into() }, "t", 0.5).unwrap().unwrap()
+        };
+        let cold = mk(&mut e, "st-cold", "cold first in time");
+        let hot = mk(&mut e, "st-hot", "hot later");
+        let mut ex = Executor::with(&e.home, &e.cfg, &e.policy, Box::new(e.router.clone()), Box::new(e.tools.clone()));
+        ex.priority = [("st-hot".to_string(), 0), ("st-cold".to_string(), 1)].into_iter().collect();
+        ex.run(&mut e.ledger, &mut e.log, &mut e.contacts, &mut e.coord).unwrap();
+        assert!(e.rec(&hot).router_job.is_some(), "the hotter market's job went out first");
+        assert_eq!(e.rec(&cold).state, JobState::Queued);
+        let sent = e.router.0.borrow().submitted[0].clone();
+        assert_eq!(sent["priority"], json!(3));
     }
 
     #[test]

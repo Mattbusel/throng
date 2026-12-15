@@ -18,8 +18,11 @@
 //! payers, and a live 402 answer from the resource. Evidence (URL, time,
 //! blake3 of the bytes, excerpt) is stored with each opportunity.
 //!
-//! Ranking is by expected net per dollar and per hour. These estimates only
-//! order the work; no strategy is ever scored by them, only by the ledger.
+//! Ranking (`[discovery.ranking]`): by default market heat first, a score
+//! from measured demand only (distinct paying buyers, spend volume, momentum,
+//! recency; more sellers never lowers it), then expected net per dollar and
+//! per hour. Heat and estimates only order the work and size rewards; no
+//! strategy is ever scored by them, only by the ledger.
 
 use crate::connectors::{address_topic, classify_x402, topic_address, usdc_micros, TRANSFER_TOPIC};
 use crate::http::Http;
@@ -96,6 +99,12 @@ pub struct Opportunity {
     pub rejected: Option<String>,
     pub discovered_at: u64,
     pub evidence: Vec<Evidence>,
+    /// Measured demand in the market (never earnings).
+    #[serde(default)]
+    pub heat: Heat,
+    /// The market's top payees by paid volume (on-chain demand is read from them).
+    #[serde(default)]
+    pub payees: Vec<String>,
 }
 
 /// Priors used only for ordering. Documented in docs/economy.md.
@@ -112,6 +121,385 @@ impl Opportunity {
     pub fn validated(&self) -> bool {
         self.validation.as_ref().is_some_and(|v| v.ok)
     }
+}
+
+/// Base produces a block every 2 seconds.
+pub const BASE_BLOCKS_PER_DAY: u64 = 43_200;
+/// A resource paid within this many days counts as live.
+pub const RECENT_DAYS: u64 = 7;
+/// Momentum is clamped to [1/MOMENTUM_MAX, MOMENTUM_MAX].
+pub const MOMENTUM_MAX: f64 = 4.0;
+
+/// Market heat: how many buyers are paying in a market right now, and how
+/// much. Measured only (the Bazaar's facilitator counts and USDC transfers
+/// on Base); never earnings and never an estimate. More sellers with paying
+/// buyers is proof of a hot market, so competition never lowers it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Heat {
+    /// Unique payers over the market's resources, last 30 days (Bazaar),
+    /// weighted by repeat buying (one call per payer counts at 5%).
+    pub buyers_30d: f64,
+    /// Paid calls x price over the market's resources, last 30 days, same weighting.
+    pub volume_30d_usd: f64,
+    /// Of those, at resources paid within the last 7 days.
+    pub buyers_30d_live: f64,
+    pub volume_30d_live_usd: f64,
+    pub sellers: u64,
+    /// Sellers with a resource paid within the last 7 days.
+    pub sellers_live: u64,
+    /// USDC transfers to the market's top payees on Base, last `days` days.
+    pub onchain: Option<Onchain>,
+    /// The score, from the weights in `[discovery.ranking]`.
+    pub score: f64,
+}
+
+/// Payments to a market's top payees, read from the chain.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Onchain {
+    pub at: u64,
+    pub payees: Vec<String>,
+    /// Window asked for.
+    pub days: f64,
+    /// Share of the payee-blocks of the window actually read (1.0: all).
+    pub coverage: f64,
+    /// Distinct paying addresses.
+    pub buyers: u64,
+    pub payments: u64,
+    pub volume_usd: f64,
+    /// Volume in the newer and the older half of the window, over the payees
+    /// read completely (momentum compares them).
+    pub recent_usd: f64,
+    pub older_usd: f64,
+    pub calls: u64,
+    pub note: String,
+}
+
+impl Onchain {
+    /// Newer half over older half of the window; None with no payments.
+    pub fn momentum(&self) -> Option<f64> {
+        if self.older_usd > 0.0 {
+            Some((self.recent_usd / self.older_usd).clamp(1.0 / MOMENTUM_MAX, MOMENTUM_MAX))
+        } else if self.recent_usd > 0.0 {
+            Some(MOMENTUM_MAX)
+        } else {
+            None
+        }
+    }
+}
+
+/// `[discovery.ranking]`: how opportunities are ordered, set by the owner.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RankingCfg {
+    /// `demand` (default): market heat first, expected net second.
+    /// `expected_net`: measurable and validated first, then expected net (0.5.9).
+    pub mode: String,
+    /// ln(1 + distinct on-chain buyers in the window).
+    pub w_buyers_7d: f64,
+    /// ln(1 + on-chain USD volume in the window).
+    pub w_volume_7d: f64,
+    /// ln(momentum): newer half of the window over the older half.
+    pub w_momentum: f64,
+    /// ln(1 + Bazaar 30-day buyers), recency weighted.
+    pub w_buyers_30d: f64,
+    /// ln(1 + Bazaar 30-day USD volume), recency weighted.
+    pub w_volume_30d: f64,
+    /// ln(1 + sellers paid in the last 7 days). Never negative: competition
+    /// never lowers heat.
+    pub w_sellers: f64,
+    /// Weight of 30-day figures from resources not paid in the last 7 days.
+    pub stale_weight: f64,
+    /// On-chain window, days.
+    pub onchain_days: f64,
+    /// Top payees per market read on-chain.
+    pub onchain_payees: usize,
+    /// eth_getLogs calls per market per measurement (public RPC load).
+    pub onchain_max_calls: u64,
+    /// Scaling a strategy multiplies its budget by 2 x (1 + scale_bonus x
+    /// its heat percentile among open strategies): hotter markets get more.
+    pub scale_bonus: f64,
+}
+
+impl Default for RankingCfg {
+    fn default() -> Self {
+        RankingCfg {
+            mode: "demand".into(),
+            w_buyers_7d: 2.0,
+            w_volume_7d: 1.0,
+            w_momentum: 1.0,
+            w_buyers_30d: 1.0,
+            w_volume_30d: 0.5,
+            w_sellers: 0.25,
+            stale_weight: 0.25,
+            onchain_days: 7.0,
+            onchain_payees: 5,
+            onchain_max_calls: 200,
+            scale_bonus: 1.0,
+        }
+    }
+}
+
+impl RankingCfg {
+    pub fn demand(&self) -> bool {
+        !self.mode.eq_ignore_ascii_case("expected_net")
+    }
+}
+
+/// The heat score of measured demand.
+pub fn heat_score(h: &Heat, c: &RankingCfg) -> f64 {
+    let ln1p = |x: f64| x.max(0.0).ln_1p();
+    let stale = c.stale_weight.clamp(0.0, 1.0);
+    let buyers = h.buyers_30d_live + stale * (h.buyers_30d - h.buyers_30d_live).max(0.0);
+    let volume = h.volume_30d_live_usd + stale * (h.volume_30d_usd - h.volume_30d_live_usd).max(0.0);
+    let mut s = c.w_buyers_30d * ln1p(buyers) + c.w_volume_30d * ln1p(volume) + c.w_sellers.max(0.0) * ln1p(h.sellers_live as f64);
+    if let Some(o) = &h.onchain {
+        s += c.w_buyers_7d * ln1p(o.buyers as f64) + c.w_volume_7d * ln1p(o.volume_usd);
+        if let Some(m) = o.momentum() {
+            s += c.w_momentum * m.ln();
+        }
+    }
+    s.max(0.0)
+}
+
+/// The demand metrics of a heat, for status and the CLI.
+pub fn heat_json(h: &Heat) -> Value {
+    let oc = h.onchain.as_ref();
+    json!({
+        "score": (h.score * 1000.0).round() / 1000.0,
+        "buyers_7d": oc.map(|o| o.buyers),
+        "volume_7d_usd": oc.map(|o| (o.volume_usd * 100.0).round() / 100.0),
+        "momentum": oc.and_then(|o| o.momentum()).map(|m| (m * 100.0).round() / 100.0),
+        "onchain_days": oc.map(|o| o.days),
+        "onchain_coverage": oc.map(|o| (o.coverage * 100.0).round() / 100.0),
+        "buyers_30d": h.buyers_30d.round(),
+        "buyers_30d_live": h.buyers_30d_live.round(),
+        "volume_30d_usd": (h.volume_30d_usd * 100.0).round() / 100.0,
+        "volume_30d_live_usd": (h.volume_30d_live_usd * 100.0).round() / 100.0,
+        "sellers": h.sellers,
+        "sellers_live": h.sellers_live,
+    })
+}
+
+/// Heat of a set of Bazaar resources (one market), as of `at`.
+pub fn market_heat(rs: &[&Resource], at: u64) -> Heat {
+    let mut h = Heat::default();
+    let mut sellers = BTreeSet::new();
+    let mut live = BTreeSet::new();
+    for r in rs {
+        let w = repeat_factor(r.calls_30d, r.payers_30d);
+        let (b, v) = (r.payers_30d * w, r.calls_30d * r.price_usd * w);
+        h.buyers_30d += b;
+        h.volume_30d_usd += v;
+        sellers.insert(r.pay_to.as_str());
+        if r.last_called.is_some_and(|t| at.saturating_sub(t) <= RECENT_DAYS * 86_400) {
+            h.buyers_30d_live += b;
+            h.volume_30d_live_usd += v;
+            live.insert(r.pay_to.as_str());
+        }
+    }
+    h.sellers = sellers.len() as u64;
+    h.sellers_live = live.len() as u64;
+    h
+}
+
+/// The payees with the most paid volume in a market, highest first.
+pub fn top_payees(rs: &[&Resource], n: usize) -> Vec<String> {
+    let mut by: BTreeMap<&str, f64> = BTreeMap::new();
+    for r in rs.iter().filter(|r| !r.pay_to.is_empty()) {
+        *by.entry(r.pay_to.as_str()).or_insert(0.0) += r.calls_30d * r.price_usd;
+    }
+    let mut v: Vec<(&str, f64)> = by.into_iter().collect();
+    v.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then(a.0.cmp(b.0)));
+    v.into_iter().take(n).map(|(p, _)| p.to_string()).collect()
+}
+
+/// Is this RPC error "too many results / range too large" (worth a smaller range)?
+fn overflow_error(msg: &str) -> bool {
+    let m = msg.to_ascii_lowercase();
+    ["range", "limit", "exceed", "too many", "too large", "more than", "10000 results"].iter().any(|k| m.contains(k))
+}
+
+/// USDC transfers to `payees` over the last `days` days on Base, read
+/// backwards from the head (newest first) with `eth_getLogs`. A range the
+/// RPC refuses as too large is halved. At most `max_calls` calls; what was
+/// not read lowers `coverage`, and momentum uses only payees read completely.
+pub fn measure_onchain(http: &Http, rpc_url: &str, payees: &[String], days: f64, chunk: u64, max_calls: u64) -> Result<Onchain> {
+    let head = u64::from_str_radix(http.rpc(rpc_url, "eth_blockNumber", json!([]))?.as_str().unwrap_or("0x0").trim_start_matches("0x"), 16)?;
+    let want = ((days.max(0.01) * BASE_BLOCKS_PER_DAY as f64) as u64).max(1);
+    let lo = head.saturating_sub(want - 1);
+    let mid = head.saturating_sub(want / 2);
+    let mut o = Onchain { at: now(), payees: payees.to_vec(), days, calls: 1, ..Default::default() };
+    let mut senders = BTreeSet::new();
+    let mut covered = 0u64;
+    let chunk = chunk.clamp(1, 49_000);
+    for p in payees {
+        let mut hi = head;
+        let mut span = chunk;
+        let (mut rec, mut old) = (0i64, 0i64);
+        let mut complete = false;
+        loop {
+            if o.calls >= max_calls.max(2) {
+                o.note.push_str(&format!("call cap reached at {p}; "));
+                break;
+            }
+            let a = hi.saturating_sub(span - 1).max(lo);
+            o.calls += 1;
+            let r =
+                http.rpc(rpc_url, "eth_getLogs", json!([{"address": BASE_USDC, "topics": [TRANSFER_TOPIC, null, address_topic(p)], "fromBlock": format!("0x{a:x}"), "toBlock": format!("0x{hi:x}")}]));
+            match r {
+                Ok(logs) => {
+                    for l in logs.as_array().cloned().unwrap_or_default() {
+                        let amt = usdc_micros(l.get("data").and_then(|d| d.as_str()).unwrap_or("0x0")).unwrap_or(0);
+                        let block = l.get("blockNumber").and_then(|b| b.as_str()).and_then(|b| u64::from_str_radix(b.trim_start_matches("0x"), 16).ok()).unwrap_or(head);
+                        if let Some(s) = l.get("topics").and_then(|t| t.get(1)).and_then(|t| t.as_str()) {
+                            senders.insert(topic_address(s));
+                        }
+                        o.payments += 1;
+                        o.volume_usd += usd(amt);
+                        if block >= mid {
+                            rec += amt;
+                        } else {
+                            old += amt;
+                        }
+                    }
+                    covered += hi - a + 1;
+                    if a <= lo {
+                        complete = true;
+                        break;
+                    }
+                    hi = a - 1;
+                    span = (span * 2).min(chunk);
+                }
+                Err(e) => {
+                    let msg = format!("{e:#}");
+                    if span > 1 && overflow_error(&msg) {
+                        span /= 2;
+                        continue;
+                    }
+                    o.note.push_str(&format!("{p}: {}; ", msg.chars().take(160).collect::<String>()));
+                    break;
+                }
+            }
+        }
+        if complete {
+            o.recent_usd += usd(rec);
+            o.older_usd += usd(old);
+        }
+    }
+    if covered == 0 && !payees.is_empty() {
+        return Err(anyhow!("no block range could be read: {}", o.note));
+    }
+    o.buyers = senders.len() as u64;
+    o.coverage = if payees.is_empty() { 0.0 } else { covered as f64 / (want * payees.len() as u64) as f64 };
+    Ok(o)
+}
+
+/// Words that say what a proposal sells (for matching it to a market).
+fn keywords(text: &str) -> BTreeSet<String> {
+    const STOP: &[&str] = &[
+        "with",
+        "that",
+        "this",
+        "from",
+        "your",
+        "their",
+        "agent",
+        "agents",
+        "call",
+        "calls",
+        "per",
+        "paid",
+        "pay",
+        "payment",
+        "x402",
+        "usdc",
+        "base",
+        "service",
+        "services",
+        "endpoint",
+        "endpoints",
+        "sell",
+        "sold",
+        "throng",
+        "https",
+        "http",
+        "www",
+        "api",
+        "apis",
+        "and",
+        "the",
+        "for",
+        "over",
+        "into",
+        "data",
+    ];
+    text.to_ascii_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| w.len() >= 4 && !STOP.contains(w)).map(String::from).collect()
+}
+
+fn host_of(url: &str) -> Option<String> {
+    let rest = url.trim().strip_prefix("https://").or_else(|| url.trim().strip_prefix("http://"))?;
+    let h = rest.split(['/', '?', '#', ':']).next()?.to_ascii_lowercase();
+    (h.contains('.') && !h.contains(' ')).then_some(h)
+}
+
+/// The market a proposal names, from the Bazaar resources the node read:
+/// resources on the proposal's own host when there are any, else its
+/// category's resources ordered by how many of its words they share.
+/// Returns the market and how it was matched.
+pub fn proposal_market<'a>(o: &Opportunity, market: &'a [Resource]) -> (Vec<&'a Resource>, &'static str) {
+    let paid = |r: &&Resource| r.calls_30d > 0.0 && r.price_usd > 0.0 && !r.pay_to.is_empty();
+    if let Some(h) = host_of(&o.url) {
+        let on_host: Vec<&Resource> = market.iter().filter(paid).filter(|r| host_of(&r.url).is_some_and(|x| x == h || x.ends_with(&format!(".{h}")) || h.ends_with(&format!(".{x}")))).collect();
+        if !on_host.is_empty() {
+            return (on_host, "host");
+        }
+    }
+    let words = keywords(&format!("{} {}", o.title, o.demand.split(" | ").next().unwrap_or("")));
+    let overlap = |r: &Resource| {
+        let t = format!("{} {}", r.description, r.url).to_ascii_lowercase();
+        words.iter().filter(|w| t.contains(w.as_str())).count()
+    };
+    let mut rs: Vec<&Resource> = if o.category != "other" {
+        market.iter().filter(paid).filter(|r| categorize(&format!("{} {}", r.description, r.url)) == o.category).collect()
+    } else {
+        // no category: only resources sharing at least two of its words
+        market.iter().filter(paid).filter(|r| overlap(r) >= 2).collect()
+    };
+    rs.sort_by(|a, b| overlap(b).cmp(&overlap(a)).then((b.calls_30d * b.price_usd).partial_cmp(&(a.calls_30d * a.price_usd)).unwrap_or(std::cmp::Ordering::Equal)));
+    (rs, if o.category != "other" { "category" } else { "keywords" })
+}
+
+/// A proposal that names no checkable incumbent gets one from the market
+/// data (the top resource of its market, paid within the last 7 days when
+/// possible), so it can be validated on-chain like a connector-found
+/// opportunity. Only x402 proposals; any other rejection stays. Returns a
+/// note when an incumbent was adopted.
+pub fn adopt_incumbent(o: &mut Opportunity, market: &[Resource], at: u64, payees_n: usize) -> Option<String> {
+    if o.source != "proposal" || !o.payment.starts_with("x402") {
+        return None;
+    }
+    let (rs, how) = proposal_market(o, market);
+    if rs.is_empty() {
+        return None;
+    }
+    o.heat = Heat { onchain: o.heat.onchain.take(), ..market_heat(&rs, at) };
+    o.sellers = o.heat.sellers.max(1);
+    o.market_30d_usd = o.heat.volume_30d_usd;
+    o.payees = top_payees(&rs, payees_n.max(1));
+    if o.incumbent.is_some() || !o.rejected.as_deref().is_some_and(|r| r.starts_with("no validator")) {
+        return None;
+    }
+    let live = |r: &&&Resource| r.last_called.is_some_and(|t| at.saturating_sub(t) <= RECENT_DAYS * 86_400);
+    let top = rs.iter().find(live).or_else(|| rs.first())?;
+    o.incumbent = Some((top.pay_to.clone(), top.url.clone()));
+    o.rejected = None;
+    o.measurable = true;
+    if o.price_usd <= 0.0 {
+        o.price_usd = top.price_usd;
+    }
+    Some(format!("incumbent {} at {} from the market data (matched by {how}, {} resources, {} sellers)", top.pay_to, top.url, rs.len(), o.heat.sellers))
 }
 
 const CATEGORIES: &[(&str, &[&str])] = &[
@@ -136,8 +524,10 @@ pub fn categorize(text: &str) -> String {
     CATEGORIES.iter().find(|(_, kws)| kws.iter().any(|k| t.contains(k))).map(|(c, _)| c.to_string()).unwrap_or_else(|| "other".into())
 }
 
-/// One Bazaar resource reduced to what ranking needs.
-#[derive(Clone, Debug)]
+/// One Bazaar resource reduced to what ranking needs. Discovery keeps the
+/// paid ones in `market.json`: proposals find their incumbents there.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Resource {
     pub url: String,
     pub description: String,
@@ -231,6 +621,8 @@ pub fn x402_opportunities(resources: &[Resource], at: u64) -> Vec<Opportunity> {
             rejected: None,
             discovered_at: at,
             evidence: vec![],
+            heat: market_heat(&rs, at),
+            payees: top_payees(&rs, 10),
         };
         if cat == "other" {
             o.p_success = 0.1;
@@ -245,7 +637,8 @@ pub fn x402_opportunities(resources: &[Resource], at: u64) -> Vec<Opportunity> {
     out
 }
 
-pub fn discover_x402(http: &Http, pages: u64) -> Result<(Vec<Opportunity>, String)> {
+/// x402 opportunities, the Base-USDC resources read (the market data) and a note.
+pub fn discover_x402(http: &Http, pages: u64) -> Result<(Vec<Opportunity>, Vec<Resource>, String)> {
     let mut all = Vec::new();
     let mut dropped = 0;
     let mut ev = Vec::new();
@@ -267,7 +660,8 @@ pub fn discover_x402(http: &Http, pages: u64) -> Result<(Vec<Opportunity>, Strin
     for o in &mut ops {
         o.evidence = ev.clone();
     }
-    Ok((ops, format!("x402 Bazaar: {} Base-USDC resources read of {total} listed; {dropped} speculative resources dropped", all.len())))
+    let note = format!("x402 Bazaar: {} Base-USDC resources read of {total} listed; {dropped} speculative resources dropped", all.len());
+    Ok((ops, all, note))
 }
 
 /// Apify Store: paid Actors with recent users. Not measurable (no earnings API).
@@ -332,6 +726,8 @@ pub fn discover_apify(http: &Http, pages: u64) -> Result<(Vec<Opportunity>, Stri
                 rejected: Some("income lands outside the ledger: Apify publishes no earnings or payout API".into()),
                 discovered_at: at,
                 evidence: ev.clone(),
+                heat: Heat { sellers: actors, ..Default::default() },
+                payees: vec![],
             };
             o.score();
             o
@@ -385,6 +781,8 @@ pub fn discover_bounties(http: &Http) -> Result<(Vec<Opportunity>, String)> {
             rejected: Some("payout lands outside the ledger, and the payout is not readable".into()),
             discovered_at: at,
             evidence: vec![ev.clone()],
+            heat: Heat::default(),
+            payees: vec![],
         };
         o.score();
         ops.push(o);
@@ -557,7 +955,12 @@ pub fn proposal_opportunity(p: &Proposal, at: u64) -> Opportunity {
         rejected: None,
         discovered_at: at,
         evidence: p.buyer_evidence.iter().take(5).map(|u| Evidence { url: u.clone(), fetched_at: 0, blake3: String::new(), excerpt: "cited by the proposer, not fetched".into() }).collect(),
+        heat: Heat::default(),
+        payees: vec![],
     };
+    if let Some((payee, _)) = &o.incumbent {
+        o.payees = vec![payee.clone()];
+    }
     if let Some(t) = speculation_terms(&text) {
         o.rejected = Some(format!("speculation is banned (matched {t})"));
     } else if category == "crypto-data" {
@@ -572,12 +975,38 @@ pub fn proposal_opportunity(p: &Proposal, at: u64) -> Opportunity {
     o
 }
 
-/// Measurable and validated first, then expected net per dollar, per hour.
-pub fn rank(ops: &mut [Opportunity]) {
-    ops.sort_by(|a, b| {
-        let k = |o: &Opportunity| (o.rejected.is_none(), o.measurable, o.validated());
-        k(b).cmp(&k(a)).then(b.net_per_usd.partial_cmp(&a.net_per_usd).unwrap_or(std::cmp::Ordering::Equal)).then(b.net_per_hour.partial_cmp(&a.net_per_hour).unwrap_or(std::cmp::Ordering::Equal))
-    });
+/// Order opportunities (and refresh each one's heat score).
+///
+/// * `demand` (default): not rejected and measurable first, then market heat,
+///   then expected net per dollar and per hour. Validation is not a sort
+///   key: it is the gate a strategy must pass before it opens, and the node
+///   validates in this order, hottest first.
+/// * `expected_net`: measurable and validated first, then expected net per
+///   dollar, per hour (the 0.5.9 order).
+pub fn rank(ops: &mut [Opportunity], cfg: &RankingCfg) {
+    for o in ops.iter_mut() {
+        o.heat.score = heat_score(&o.heat, cfg);
+    }
+    let desc = |a: f64, b: f64| b.partial_cmp(&a).unwrap_or(std::cmp::Ordering::Equal);
+    let net = |a: &Opportunity, b: &Opportunity| desc(a.net_per_usd, b.net_per_usd).then(desc(a.net_per_hour, b.net_per_hour));
+    if cfg.demand() {
+        ops.sort_by(|a, b| {
+            let k = |o: &Opportunity| (o.rejected.is_none(), o.measurable);
+            k(b).cmp(&k(a)).then(desc(a.heat.score, b.heat.score)).then(net(a, b)).then(a.id.cmp(&b.id))
+        });
+    } else {
+        ops.sort_by(|a, b| {
+            let k = |o: &Opportunity| (o.rejected.is_none(), o.measurable, o.validated());
+            k(b).cmp(&k(a)).then(net(a, b))
+        });
+    }
+}
+
+/// May a strategy open on this opportunity? Always: measurable, validated
+/// against real payments, not rejected. Then `demand` needs measured heat,
+/// `expected_net` a positive expected net.
+pub fn may_open(o: &Opportunity, cfg: &RankingCfg) -> bool {
+    o.measurable && o.validated() && o.rejected.is_none() && if cfg.demand() { o.heat.score > 0.0 } else { o.net_per_usd > 0.0 }
 }
 
 #[cfg(test)]
@@ -639,7 +1068,9 @@ mod tests {
         apify.measurable = false;
         apify.net_per_usd = 1e9;
         ops.push(apify);
-        rank(&mut ops);
+        rank(&mut ops, &RankingCfg { mode: "expected_net".into(), ..Default::default() });
+        assert!(ops[0].measurable);
+        rank(&mut ops, &RankingCfg::default());
         assert!(ops[0].measurable);
     }
 
@@ -657,6 +1088,179 @@ mod tests {
         let ops = x402_opportunities(&[r], 0);
         assert_eq!(ops[0].category, "crypto-data");
         assert!(ops[0].rejected.is_some());
+    }
+
+    fn res(url: &str, desc: &str, pay_to: &str, calls: f64, payers: f64, price: f64, last: Option<u64>) -> Resource {
+        Resource { url: url.into(), description: desc.into(), price_usd: price, pay_to: pay_to.into(), calls_30d: calls, payers_30d: payers, last_called: last }
+    }
+
+    #[test]
+    fn heat_counts_buyers_volume_recency_and_never_penalizes_sellers() {
+        let at = 100 * 86_400;
+        let fresh = Some(at - 86_400);
+        let stale = Some(at - 20 * 86_400);
+        let a = res("https://a.example/w", "weather", "0xa", 300.0, 100.0, 0.01, fresh);
+        let b = res("https://b.example/w", "weather", "0xb", 300.0, 100.0, 0.01, stale);
+        let h = market_heat(&[&a, &b], at);
+        assert_eq!((h.sellers, h.sellers_live), (2, 1));
+        assert_eq!((h.buyers_30d, h.buyers_30d_live), (200.0, 100.0));
+        let c = RankingCfg::default();
+        // recency: the same market paid this week is hotter than one paid weeks ago
+        let all_fresh = market_heat(&[&a, &res("https://b.example/w", "weather", "0xb", 300.0, 100.0, 0.01, fresh)], at);
+        assert!(heat_score(&all_fresh, &c) > heat_score(&h, &c));
+        // more sellers with paying buyers: never lower (here: higher)
+        let one = market_heat(&[&a], at);
+        let mut two = one.clone();
+        two.sellers_live = 2;
+        two.sellers = 2;
+        assert!(heat_score(&two, &c) > heat_score(&one, &c));
+        let mut neg = c.clone();
+        neg.w_sellers = -5.0;
+        assert!(heat_score(&two, &neg) >= heat_score(&one, &neg), "a negative seller weight is ignored");
+        // more distinct buyers and more volume: hotter
+        let mut more = one.clone();
+        more.buyers_30d_live *= 10.0;
+        more.buyers_30d *= 10.0;
+        assert!(heat_score(&more, &c) > heat_score(&one, &c));
+        // on-chain: buyers, volume and momentum
+        let oc = |buyers, vol, rec, old| Onchain { buyers, volume_usd: vol, recent_usd: rec, older_usd: old, days: 7.0, coverage: 1.0, ..Default::default() };
+        let mut x = one.clone();
+        x.onchain = Some(oc(50, 10.0, 5.0, 5.0));
+        let mut y = one.clone();
+        y.onchain = Some(oc(500, 10.0, 5.0, 5.0));
+        assert!(heat_score(&y, &c) > heat_score(&x, &c));
+        let mut rising = one.clone();
+        rising.onchain = Some(oc(50, 10.0, 8.0, 2.0));
+        let mut falling = one.clone();
+        falling.onchain = Some(oc(50, 10.0, 2.0, 8.0));
+        assert!(heat_score(&rising, &c) > heat_score(&x, &c) && heat_score(&x, &c) > heat_score(&falling, &c));
+        assert_eq!(oc(1, 1.0, 1.0, 0.0).momentum(), Some(MOMENTUM_MAX));
+        assert_eq!(oc(0, 0.0, 0.0, 0.0).momentum(), None);
+        assert_eq!(heat_score(&Heat::default(), &c), 0.0);
+    }
+
+    #[test]
+    fn demand_ranking_puts_the_hottest_measurable_market_first() {
+        let at = 100 * 86_400;
+        let t = Some(at - 3600);
+        let mut rs = vec![];
+        // weather: few sellers, few buyers, but a big expected net per seller
+        rs.push(res("https://w.example/a", "weather forecast", "0xw", 3000.0, 30.0, 0.05, t));
+        // search: crowded and hot (many sellers, many buyers)
+        for i in 0..20 {
+            rs.push(res(&format!("https://s{i}.example/q"), "web search api", &format!("0xs{i}"), 2000.0, 400.0, 0.01, t));
+        }
+        let mut ops = x402_opportunities(&rs, at);
+        for o in &mut ops {
+            o.validation = Some(Validation { ok: true, ..Default::default() });
+        }
+        let net = RankingCfg { mode: "expected_net".into(), ..Default::default() };
+        rank(&mut ops, &net);
+        let by_net: Vec<String> = ops.iter().map(|o| o.category.clone()).collect();
+        let dem = RankingCfg::default();
+        rank(&mut ops, &dem);
+        assert_eq!(ops[0].category, "web-search", "demand: the crowded market with the most buyers first (net order was {by_net:?})");
+        assert!(ops[0].heat.score > ops[1].heat.score);
+        assert_eq!(ops[0].heat.sellers, 20);
+        assert_eq!(ops[0].payees.len(), 10);
+        assert!(may_open(&ops[0], &dem));
+        let mut unvalidated = ops[0].clone();
+        unvalidated.validation = None;
+        assert!(!may_open(&unvalidated, &dem), "validation is still required");
+        let mut cold = ops[0].clone();
+        cold.heat = Heat::default();
+        rank(&mut [cold.clone()], &dem);
+        assert!(!may_open(&cold, &dem), "no measured demand, no strategy");
+        let mut negative_net = ops[0].clone();
+        negative_net.net_per_usd = -1.0;
+        assert!(may_open(&negative_net, &dem) && !may_open(&negative_net, &net));
+        // the setting round-trips through economy.toml
+        let cfg: crate::config::Config = toml::from_str("[discovery.ranking]\nmode = \"expected_net\"\nw_buyers_7d = 3.0\n").unwrap();
+        assert!(!cfg.discovery.ranking.demand());
+        assert_eq!(cfg.discovery.ranking.w_buyers_7d, 3.0);
+        assert_eq!(cfg.discovery.ranking.w_sellers, 0.25);
+        assert!(crate::config::Config::default().discovery.ranking.demand());
+    }
+
+    #[test]
+    fn proposals_without_a_payee_get_an_incumbent_from_the_market() {
+        let at = 100 * 86_400;
+        let market = vec![
+            res("https://inference.taifoon.dev/v1/chat/completions", "LLM chat completions", "0x00000000000000000000000000000000000000aa", 5000.0, 400.0, 0.01, Some(at - 60)),
+            res("https://other.example/llm", "llm inference gpt", "0x00000000000000000000000000000000000000bb", 9000.0, 300.0, 0.02, Some(at - 60)),
+            res("https://pdf.example/convert", "pdf to text convert", "0x00000000000000000000000000000000000000cc", 100.0, 20.0, 0.01, Some(at - 60)),
+        ];
+        let block = |payee: &str, resource: &str, title: &str| {
+            format!("```opportunity\n{{\"title\":\"{title}\",\"description\":\"sell it\",\"payment\":{{\"rail\":\"x402\",\"payee\":\"{payee}\",\"resource\":\"{resource}\",\"price_usd\":0.01}}}}\n```")
+        };
+        // named by host: that seller is the incumbent
+        let (ps, _) = parse_proposals(&block("0x... (confirm from x402scan)", "https://inference.taifoon.dev/v1/chat/completions", "Pay-per-call LLM inference"), "router:j1");
+        let mut a = proposal_opportunity(&ps[0], at);
+        assert!(a.rejected.as_deref().unwrap().starts_with("no validator"));
+        let n = adopt_incumbent(&mut a, &market, at, 5).expect("adopted");
+        assert!(n.contains("host"), "{n}");
+        assert!(a.rejected.is_none() && a.measurable);
+        assert_eq!(a.incumbent.as_ref().unwrap().0, "0x00000000000000000000000000000000000000aa");
+        assert!(a.heat.buyers_30d > 0.0 && !a.payees.is_empty());
+        // named by category only: the category's top resource sharing its words
+        let (ps, _) = parse_proposals(&block("", "unverified", "LLM inference for agents"), "router:j1");
+        let mut b = proposal_opportunity(&ps[0], at);
+        assert_eq!(b.category, "llm-inference");
+        assert!(adopt_incumbent(&mut b, &market, at, 5).unwrap().contains("category"));
+        assert!(b.incumbent.is_some());
+        // no market for it: stays unvalidatable
+        let (ps, _) = parse_proposals(&block("", "unverified", "Underwater basket weaving lessons"), "router:j1");
+        let mut c = proposal_opportunity(&ps[0], at);
+        assert!(adopt_incumbent(&mut c, &market, at, 5).is_none());
+        assert!(c.rejected.is_some());
+        // other rails and other rejections are left alone
+        let (ps, _) = parse_proposals("```opportunity\n{\"title\":\"LLM inference invoices\",\"payment\":{\"rail\":\"invoice\"}}\n```", "cli");
+        let mut d = proposal_opportunity(&ps[0], at);
+        assert!(adopt_incumbent(&mut d, &market, at, 5).is_none() && d.incumbent.is_none());
+        let (ps, _) = parse_proposals(&block("", "https://inference.taifoon.dev/v1/chat/completions", "LLM arbitrage bot"), "cli");
+        let mut e = proposal_opportunity(&ps[0], at);
+        adopt_incumbent(&mut e, &market, at, 5);
+        assert!(e.rejected.as_deref().unwrap().contains("speculation") && e.incumbent.is_none());
+    }
+
+    #[test]
+    fn onchain_demand_reads_the_window_and_halves_refused_ranges() {
+        use crate::http::mock::Mock;
+        let payer = "0x000000000000000000000000000000000000000000000000000000000000dead";
+        let log = |block: u64, amt: u64| json!({"blockNumber": format!("0x{block:x}"), "data": format!("0x{amt:064x}"), "topics": [TRANSFER_TOPIC, payer, "0x0"]});
+        let head = 1_000_000u64;
+        let logs = json!([log(head - 10, 3_000_000), log(head - 40_000, 1_000_000)]);
+        let m = Mock::default().route("https://rpc.example.com/#eth_blockNumber", 200, &json!({"result": format!("0x{head:x}")}).to_string()).route(
+            "https://rpc.example.com/#eth_getLogs",
+            200,
+            &json!({"result": logs}).to_string(),
+        );
+        let mut h = Http::new(Box::new(m), &["rpc.example.com"]);
+        h.skip_dns = true;
+        h.min_interval = std::time::Duration::ZERO;
+        let o = measure_onchain(&h, "https://rpc.example.com/", &["0x00000000000000000000000000000000000000aa".into()], 1.0, 49_000, 100).unwrap();
+        // one day = 43,200 blocks: one 49k chunk covers it
+        assert_eq!(o.calls, 2);
+        assert_eq!(o.coverage, 1.0);
+        assert_eq!((o.buyers, o.payments), (1, 2));
+        assert!((o.volume_usd - 4.0).abs() < 1e-9);
+        assert_eq!((o.recent_usd, o.older_usd), (3.0, 1.0));
+        assert_eq!(o.momentum(), Some(3.0));
+        // a call cap stops early: coverage drops and momentum stays out of it
+        let o = measure_onchain(&h, "https://rpc.example.com/", &["0x00000000000000000000000000000000000000aa".into()], 7.0, 49_000, 3).unwrap();
+        assert!(o.coverage < 1.0 && o.note.contains("cap"));
+        assert_eq!((o.recent_usd, o.older_usd), (0.0, 0.0));
+        // a range the RPC refuses as too large is halved until it fits, then gives up
+        let m = Mock::default().route("https://rpc.example.com/#eth_blockNumber", 200, &json!({"result": format!("0x{head:x}")}).to_string()).route(
+            "https://rpc.example.com/#eth_getLogs",
+            200,
+            &json!({"error": {"code": -32005, "message": "query returned more than 10000 results"}}).to_string(),
+        );
+        let mut h = Http::new(Box::new(m), &["rpc.example.com"]);
+        h.skip_dns = true;
+        h.min_interval = std::time::Duration::ZERO;
+        let e = measure_onchain(&h, "https://rpc.example.com/", &["0x00000000000000000000000000000000000000aa".into()], 1.0, 16, 100).unwrap_err();
+        assert!(e.to_string().contains("no block range"), "{e}");
     }
 
     #[test]

@@ -111,11 +111,13 @@ pub struct DiscoveryCfg {
     pub validate_top: usize,
     /// Base blocks of payment history checked per validated x402 payee.
     pub validate_blocks: u64,
+    /// `[discovery.ranking]`: demand-first ranking and its weights.
+    pub ranking: crate::discovery::RankingCfg,
 }
 
 impl Default for DiscoveryCfg {
     fn default() -> Self {
-        DiscoveryCfg { every_hours: 6, x402_pages: 5, apify_pages: 3, bounties: true, validate_top: 6, validate_blocks: 43_200 }
+        DiscoveryCfg { every_hours: 6, x402_pages: 5, apify_pages: 3, bounties: true, validate_top: 6, validate_blocks: 43_200, ranking: Default::default() }
     }
 }
 

@@ -6,7 +6,8 @@
 //!   recorded in the ledger under its tag: model calls and spending) and its
 //!   deadline run.
 //! * `scaling`: realized net > 0 in the ledger **and** the scale gate passed.
-//!   Budget doubles and the deadline extends.
+//!   Budget doubles (more in hotter markets: [`scale_factor`]) and the
+//!   deadline extends.
 //! * `killed`: budget spent or deadline passed with realized net <= 0. Its
 //!   unrouted steps are dropped.
 //!
@@ -149,6 +150,11 @@ impl Strategy {
     }
 
     pub fn apply(&mut self, m: &Move, now: u64) {
+        self.apply_scaled(m, now, 2.0)
+    }
+
+    /// [`Strategy::apply`] with the budget multiplier of a scale-up.
+    pub fn apply_scaled(&mut self, m: &Move, now: u64, factor: f64) {
         match m {
             Move::Stay => {}
             Move::Start => {
@@ -159,9 +165,10 @@ impl Strategy {
             }
             Move::Scale(why) => {
                 self.phase = Phase::Scaling;
-                self.budget_usd *= 2.0;
+                let f = if factor.is_finite() { factor.max(2.0) } else { 2.0 };
+                self.budget_usd *= f;
                 self.deadline = Some(now + self.budget_days * 86_400);
-                self.history.push((now, format!("scaled: {why}")));
+                self.history.push((now, format!("scaled x{f:.2}: {why}")));
             }
             Move::Kill(why) => {
                 self.phase = Phase::Killed;
@@ -182,6 +189,29 @@ impl Strategy {
         let t = s.by_strategy.get(&self.tag).cloned().unwrap_or_default();
         (t.net, -t.costs)
     }
+}
+
+/// The budget multiplier of a scale-up: 2 x (1 + bonus x the strategy's
+/// heat percentile among the open strategies). The ledger decides whether a
+/// strategy scales; measured demand only decides how much more it gets.
+pub fn scale_factor(heat: f64, open_heats: &[f64], bonus: f64) -> f64 {
+    let others: Vec<f64> = open_heats.iter().copied().filter(|h| h.is_finite()).collect();
+    let pct = if others.len() <= 1 { 1.0 } else { others.iter().filter(|h| **h < heat).count() as f64 / (others.len() - 1) as f64 };
+    2.0 * (1.0 + bonus.max(0.0) * pct.clamp(0.0, 1.0))
+}
+
+/// Open strategies in the order their work goes out: realized net from the
+/// ledger first (positive, then zero, then negative), hotter markets first
+/// among comparable results, then the oldest first.
+pub fn priority_order(strategies: &[Strategy], heat: impl Fn(&str) -> f64) -> Vec<String> {
+    let mut v: Vec<(&Strategy, f64)> = strategies.iter().filter(|s| s.phase != Phase::Killed).map(|s| (s, heat(&s.opportunity))).collect();
+    let tier = |s: &Strategy| match s.realized_net {
+        n if n > 0 => 0,
+        0 => 1,
+        _ => 2,
+    };
+    v.sort_by(|(a, ha), (b, hb)| tier(a).cmp(&tier(b)).then(hb.partial_cmp(ha).unwrap_or(std::cmp::Ordering::Equal)).then(a.created_at.cmp(&b.created_at)).then(a.id.cmp(&b.id)));
+    v.into_iter().map(|(s, _)| s.id.clone()).collect()
 }
 
 #[cfg(test)]
@@ -233,6 +263,38 @@ mod tests {
     }
 
     #[test]
+    fn hotter_markets_get_bigger_scale_ups_and_go_first_among_equals() {
+        let heats = [1.0, 5.0, 9.0];
+        assert_eq!(scale_factor(9.0, &heats, 1.0), 4.0);
+        assert_eq!(scale_factor(1.0, &heats, 1.0), 2.0);
+        assert_eq!(scale_factor(5.0, &heats, 1.0), 3.0);
+        assert_eq!(scale_factor(5.0, &heats, 0.0), 2.0);
+        assert_eq!(scale_factor(5.0, &[5.0], 1.0), 4.0);
+        let mut s = st(Phase::Trial);
+        s.apply_scaled(&Move::Scale("x".into()), 10, 3.0);
+        assert_eq!(s.budget_usd, 3.0);
+        s.apply_scaled(&Move::Scale("x".into()), 10, 0.5);
+        assert_eq!(s.budget_usd, 6.0, "never less than doubling");
+
+        let mk = |id: &str, net: i64, created: u64| {
+            let mut s = st(Phase::Trial);
+            s.id = id.into();
+            s.opportunity = format!("op-{id}");
+            s.realized_net = net;
+            s.created_at = created;
+            s
+        };
+        let mut killed = mk("dead", 0, 0);
+        killed.phase = Phase::Killed;
+        let list = vec![mk("cold", 0, 1), mk("hot", 0, 2), mk("earning-cold", 5, 3), mk("losing-hot", -1, 4), killed];
+        let heat = |op: &str| match op {
+            "op-hot" | "op-losing-hot" => 9.0,
+            _ => 1.0,
+        };
+        assert_eq!(priority_order(&list, heat), vec!["earning-cold", "hot", "cold", "losing-hot"]);
+    }
+
+    #[test]
     fn plan_prices_are_positive_and_lint_clean() {
         let o = Opportunity {
             id: "op-x402-weather".into(),
@@ -257,6 +319,8 @@ mod tests {
             rejected: None,
             discovered_at: 0,
             evidence: vec![],
+            heat: Default::default(),
+            payees: vec![],
         };
         let p = crate::policy::Policy::new(crate::policy::test_config());
         let plan = plan_x402(&o, "Tensorust LLC");
