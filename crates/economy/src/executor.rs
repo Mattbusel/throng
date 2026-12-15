@@ -197,8 +197,29 @@ const TRANSIENT: &[&str] = &[
     "router busy",
 ];
 
+/// Failures of the node's own infrastructure, not of the work: a worker
+/// that could not clone or write the node's workspace, or lacked a toolchain
+/// it should have. Retried like a network error, even when the router
+/// reported them as subtask rejections.
+const INFRA: &[&str] = &[
+    "dubious ownership",
+    "safe.directory",
+    "did not finish: clone",
+    "could not read from remote repository",
+    "permission denied",
+    "read-only file system",
+    "no space left on device",
+    "toolchain",
+    "command not found",
+    "no worker",
+    "no eligible worker",
+];
+
 fn transient_text(reason: &str) -> bool {
     let r = reason.to_ascii_lowercase();
+    if INFRA.iter().any(|p| r.contains(p)) && !r.contains("budget") && !r.contains("forbidden") {
+        return true;
+    }
     if ["budget", "cancelled", "declined", "forbidden", "verif", "rejected"].iter().any(|p| r.contains(p)) && !r.contains("model api 5") {
         return false;
     }
@@ -1614,6 +1635,14 @@ mod tests {
         // classification
         assert!(transient_failure("router_failed", "router job j: planning: connect 10.0.2.2: Network unreachable (os error 101)", "local_work"));
         assert!(transient_failure("router_lost_job", "the router has no job j", "local_work"));
+        // infrastructure failures reported as subtask rejections are retried
+        assert!(transient_failure(
+            "router_failed",
+            "router job j: subtask 3 rejected 3 times; last: did not finish: clone file:///srv/w/s: fatal: detected dubious ownership in repository",
+            "local_work"
+        ));
+        assert!(transient_failure("router_failed", "router job j: subtask 1 rejected 3 times; last: open /srv/w/s/x: Permission denied (os error 13)", "local_work"));
+        assert!(!transient_failure("router_failed", "router job j: subtask 2 rejected 3 times; last: verification failed: tests/a.sh exit 1", "local_work"));
         assert!(transient_failure("effector_failed", "x402scan HTTP 503: down", "publish_listing"));
         assert!(!transient_failure("effector_failed", "email provider HTTP 503", "send_message"), "a message may have gone out");
         assert!(!transient_failure("router_failed", "planning: Network unreachable", "spend"));

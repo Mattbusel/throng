@@ -289,6 +289,22 @@ mod tests {
         assert_eq!(&vk, key.verifying_key());
     }
 
+    /// Live format check without spending: an unfunded key's signed transfer
+    /// sent to Base Sepolia must be rejected for funds, not for its encoding
+    /// or signature. `cargo test -p throng-economy -- --ignored sepolia`
+    #[test]
+    #[ignore]
+    fn sepolia_accepts_the_encoding_and_rejects_only_for_funds() {
+        let key = k256::ecdsa::SigningKey::from_bytes((&[7u8; 32]).into()).unwrap();
+        let data = transfer_data("0x5f2dAbA9EA8B95d86195412A24F3Ab0168791696", 1).unwrap();
+        let tx = Tx { chain_id: 84532, nonce: 0, max_priority: 1_000_000, max_fee: 50_000_000, gas: 60_000, to: hex_to_bytes("0x036CbD53842c5426634e7929541eC2318f3dCF7e").unwrap(), data };
+        let raw = tx.sign(&key).unwrap();
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": "eth_sendRawTransaction", "params": [hx(&raw)]}).to_string();
+        let (_, _, out) = crate::effectors::CurlNet.post("https://sepolia.base.org", &[], &body).unwrap();
+        println!("sender {} -> {out}", address_of(&key));
+        assert!(out.to_ascii_lowercase().contains("insufficient funds"), "{out}");
+    }
+
     #[test]
     fn limits_are_enforced_before_any_call() {
         let d = tempfile::tempdir().unwrap();
