@@ -496,7 +496,10 @@ pub fn pick_node(core: &Core, needs: &[String], avoid: &[String], allow_peers: b
         } else if !l.has(role::RUN) {
             continue;
         }
-        let used = busy.get(k).copied().unwrap_or(0) + if is_peer { l.caps.busy } else { 0 };
+        // A worker's own report counts too: after a coordinator restart it may
+        // still be running tasks this coordinator no longer tracks.
+        let mine = busy.get(k).copied().unwrap_or(0);
+        let used = if is_peer { mine + l.caps.busy } else { mine.max(l.caps.busy) };
         if l.caps.slots == 0 || used >= l.caps.slots {
             continue;
         }

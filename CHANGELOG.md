@@ -4,7 +4,7 @@ Release notes come from this file: the release job publishes the section whose h
 
 ## 0.5.8 (2026-12-15)
 
-- throng-router: a subtask that a worker refuses because it has no free slot (for example a worker still finishing its previous tasks when the coordinator restarts) is no longer recorded as an attempt. It waits 60 seconds and is sent again, so a coordinator restart cannot use up a job's attempts in a burst of refusals (0.5.7 failed such jobs with "lost 5 times").
+- throng-router: a subtask that a worker refuses because it has no free slot (for example a worker still finishing its previous tasks when the coordinator restarts) is no longer recorded as an attempt. It waits 60 seconds and is sent again, so a coordinator restart cannot use up a job's attempts in a burst of refusals (0.5.7 failed such jobs with "lost 5 times"). The coordinator also counts the slots a worker reports busy, not only the tasks it sent itself, so it no longer sends tasks to a worker that is still busy from before a restart.
 
 ## 0.5.7 (2026-12-15)
 
