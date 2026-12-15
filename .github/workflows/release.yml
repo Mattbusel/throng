@@ -278,6 +278,29 @@ jobs:
           else
             gh release create "$GITHUB_REF_NAME" dist/* --title "throng $GITHUB_REF_NAME" --notes-file notes.md --verify-tag $pre
           fi
+      - name: verify the release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Every file built in this run must be on the release (the Linux musl
+          # CLIs are what routers and servers install); OpenWrt packages are
+          # attached by openwrt.yml.
+          have=$(gh release view "$GITHUB_REF_NAME" --json assets -q '.assets[].name')
+          missing=0
+          for f in dist/*; do
+            if ! echo "$have" | grep -qx "$(basename "$f")"; then echo "missing: $(basename "$f")"; missing=1; fi
+          done
+          for f in throng-x86_64-unknown-linux-musl.tar.gz throng-aarch64-unknown-linux-musl.tar.gz; do
+            if [ -f "dist/$f" ] && ! echo "$have" | grep -qx "$f"; then missing=1; fi
+            if [ ! -f "dist/$f" ]; then echo "::warning::$f was not built in this run"; fi
+          done
+          if [ "$missing" = 1 ]; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+            have=$(gh release view "$GITHUB_REF_NAME" --json assets -q '.assets[].name')
+            for f in dist/*; do echo "$have" | grep -qx "$(basename "$f")" || { echo "still missing: $f"; exit 1; }; done
+          fi
+          echo "$have" | sort
       - name: Open VSX (Cursor, Windsurf, VSCodium)
         if: ${{ !contains(github.ref_name, '-') }}
         env:

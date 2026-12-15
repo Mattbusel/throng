@@ -207,10 +207,14 @@ impl Jobs {
     }
 }
 
+/// Longest goal a job may carry (bytes): room for a task plus its standing
+/// constraints (an economy job carries the node's rules and limits).
+pub const MAX_GOAL: usize = 32_000;
+
 pub fn submit(core: &Arc<Core>, mut spec: JobSpec, by: &str) -> Result<String, String> {
     spec.goal = spec.goal.trim().to_string();
-    if spec.goal.is_empty() || spec.goal.len() > 8000 {
-        return Err("goal must be 1-8000 characters".into());
+    if spec.goal.is_empty() || spec.goal.len() > MAX_GOAL {
+        return Err(format!("goal must be 1-{MAX_GOAL} characters"));
     }
     match spec.kind.as_str() {
         "code" => {

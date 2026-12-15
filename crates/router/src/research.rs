@@ -15,6 +15,15 @@ const PLAN_SYSTEM: &str = "You plan work for a swarm of coding agents. A coordin
 
 const RESEARCH_SYSTEM: &str = "You are a research agent running on a router's coordinator. Use web search and fetch_url to find current, sourced facts, then write a concise Markdown report that answers the goal, citing the URLs you used. Do not invent facts or sources.";
 
+/// Anthropic's server-side web search exists only on Anthropic's own API;
+/// compatible servers (llama.cpp and others) do not run it.
+fn server_search(core: &Core) -> bool {
+    llm::parse_url(&core.cfg.base_url("anthropic")).map(|u| u.host == "api.anthropic.com").unwrap_or(false)
+}
+
+const NO_SEARCH: &str =
+    "web_search is not available on this model endpoint; use fetch_url with a public search page URL (for example https://html.duckduckgo.com/html/?q=your+query) or a page you know.";
+
 fn tools(core: &Core, search: bool) -> Vec<Value> {
     let mut t = vec![];
     if core.cfg.fetch.enabled {
@@ -24,7 +33,7 @@ fn tools(core: &Core, search: bool) -> Vec<Value> {
             "input_schema": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"], "additionalProperties": false}
         }));
     }
-    if search && core.cfg.fetch.web_search {
+    if search && core.cfg.fetch.web_search && server_search(core) {
         t.push(json!({"type": "web_search_20260318", "name": "web_search", "max_uses": 4}));
     }
     t
@@ -68,6 +77,9 @@ fn tool_loop(core: &Arc<Core>, job_id: &str, system: &str, user: &str, search: b
     if api == "gemini" {
         return gemini_loop(core, job_id, system, user, &base, &key, &model, price, &policy);
     }
+    if api == "openai" {
+        return openai_loop(core, job_id, system, user, &base, &key, &model, price, &policy);
+    }
     let mut tl = tools(core, search);
     let mut messages: Vec<Value> = vec![json!({"role": "user", "content": user})];
     for _turn in 0..10 {
@@ -96,8 +108,11 @@ fn tool_loop(core: &Arc<Core>, job_id: &str, system: &str, user: &str, search: b
                 let mut results = vec![];
                 for b in content.as_array().into_iter().flatten().filter(|b| b["type"] == "tool_use") {
                     let id = b["id"].as_str().unwrap_or("").to_string();
-                    let url = b["input"]["url"].as_str().unwrap_or("").to_string();
-                    let (out, is_err) = run_fetch(core, job_id, &policy, &url);
+                    let (out, is_err) = match b["name"].as_str().unwrap_or("") {
+                        "fetch_url" => run_fetch(core, job_id, &policy, b["input"]["url"].as_str().unwrap_or("")),
+                        "web_search" => (NO_SEARCH.to_string(), true),
+                        other => (format!("unknown tool {other}; the only tool is fetch_url"), true),
+                    };
                     results.push(json!({"type": "tool_result", "tool_use_id": id, "content": out, "is_error": is_err}));
                 }
                 messages.push(json!({"role": "user", "content": results}));
@@ -155,6 +170,50 @@ fn gemini_loop(core: &Arc<Core>, job_id: &str, system: &str, user: &str, base: &
             results.push(json!({"functionResponse": fr}));
         }
         contents.push(json!({"role": "user", "parts": results}));
+    }
+    Err("too many tool turns".into())
+}
+
+/// The same loop on an OpenAI-compatible chat completions API (OpenAI, or a
+/// local server such as llama.cpp at `openai_base_url`).
+#[allow(clippy::too_many_arguments)]
+fn openai_loop(core: &Arc<Core>, job_id: &str, system: &str, user: &str, base: &str, key: &str, model: &str, price: (f64, f64), policy: &ssrf::Policy) -> Result<String, String> {
+    let mut messages: Vec<Value> = vec![json!({"role": "system", "content": system}), json!({"role": "user", "content": user})];
+    let fetch_tool = core.cfg.fetch.enabled;
+    for _turn in 0..10 {
+        budget_ok(core, job_id)?;
+        let mut body = json!({"model": model, "messages": messages, "max_tokens": 8000});
+        if fetch_tool {
+            body["tools"] = json!([{"type": "function", "function": {"name": "fetch_url", "description": "Fetch a public http(s) URL and return its text (HTML is reduced to text). Private, loopback, link-local and router addresses are refused.", "parameters": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]}}}]);
+        }
+        let r = llm::model_call(base, "openai", key, "/v1/chat/completions", body.to_string().as_bytes(), None, None)?;
+        let text = String::from_utf8_lossy(&r.body).into_owned();
+        charge(core, job_id, llm::usage_of(&text).cost_at(price));
+        if r.status != 200 {
+            return Err(format!("model API {}: {}", r.status, text.chars().take(300).collect::<String>()));
+        }
+        let v: Value = serde_json::from_str(&text).map_err(|e| format!("model reply: {e}"))?;
+        let msg = v["choices"][0]["message"].clone();
+        let calls = msg["tool_calls"].as_array().cloned().unwrap_or_default();
+        if calls.is_empty() {
+            let t = msg["content"].as_str().unwrap_or("").to_string();
+            if t.trim().is_empty() {
+                return Err(format!("empty reply (finish {})", v["choices"][0]["finish_reason"]));
+            }
+            return Ok(t);
+        }
+        messages.push(json!({"role": "assistant", "content": msg["content"].clone(), "tool_calls": calls}));
+        for c in &calls {
+            let id = c["id"].as_str().unwrap_or("").to_string();
+            let name = c["function"]["name"].as_str().unwrap_or("");
+            let args: Value = c["function"]["arguments"].as_str().and_then(|a| serde_json::from_str(a).ok()).unwrap_or_else(|| c["function"]["arguments"].clone());
+            let (out, _err) = match name {
+                "fetch_url" => run_fetch(core, job_id, policy, args["url"].as_str().unwrap_or("")),
+                "web_search" => (NO_SEARCH.to_string(), true),
+                other => (format!("unknown tool {other}; the only tool is fetch_url"), true),
+            };
+            messages.push(json!({"role": "tool", "tool_call_id": id, "content": out}));
+        }
     }
     Err("too many tool turns".into())
 }

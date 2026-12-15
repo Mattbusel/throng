@@ -99,7 +99,7 @@ firewall_rule() {
 start_service() {
 	config_load throng
 	local enabled name port wan_open public api_bind api_port state akey okey gkey planner
-	local attempts jb db nd mpj ms tt mdns fetch ws fap jail mem nice lan_ip api_ip
+	local attempts jb db nd mpj ms tt mdns fetch ws fap jail mem nice lan_ip api_ip abase obase gbase
 	config_get_bool enabled main enabled 0
 	[ "$enabled" = 1 ] || return 0
 	config_get name main name router
@@ -112,6 +112,9 @@ start_service() {
 	config_get akey main anthropic_key
 	config_get okey main openai_key
 	config_get gkey main gemini_key
+	config_get abase main anthropic_base_url
+	config_get obase main openai_base_url
+	config_get gbase main gemini_base_url
 	config_get planner main planner_model anthropic/claude-haiku-5-5
 	config_get attempts main max_attempts 3
 	config_get jb main job_budget_usd 1.0
@@ -161,6 +164,9 @@ start_service() {
 	json_add_string anthropic_key_file "$RUN/anthropic.key"
 	json_add_string openai_key_file "$RUN/openai.key"
 	json_add_string gemini_key_file "$RUN/gemini.key"
+	[ -n "$abase" ] && json_add_string anthropic_base_url "$abase"
+	[ -n "$obase" ] && json_add_string openai_base_url "$obase"
+	[ -n "$gbase" ] && json_add_string gemini_base_url "$gbase"
 	json_add_object prices
 	config_list_foreach main price add_price
 	json_close_object

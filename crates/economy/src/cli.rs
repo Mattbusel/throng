@@ -81,6 +81,15 @@ pub enum EconomyCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Jobs and their outcomes (queued, running on the router, done, failed
+    /// with a reason code).
+    Jobs {
+        /// Only the last N (by last update).
+        #[arg(long, default_value_t = 50)]
+        tail: usize,
+        #[arg(long)]
+        json: bool,
+    },
     /// Run one action (JSON) through the policy now: allowed actions become a
     /// job and are logged; forbidden ones are logged and refused (exit 3).
     Act {
@@ -209,9 +218,21 @@ pub fn run_with(common: &Common, cmd: EconomyCmd, prep: impl FnOnce(Node) -> Nod
                 println!("{}", serde_json::to_string_pretty(&s)?);
             } else {
                 println!("home {}\nticks {} (last {})", home.display(), s["ticks"], s["last_tick"]);
+                if let Some(t) = s.get("earned_by_throng").and_then(|l| l.get("totals")) {
+                    println!(
+                        "earned by throng since {}: net {} (income {}, refunds {}, fees {}, costs {}, pending {})",
+                        s["epoch"].as_str().unwrap_or("?"),
+                        fmt_usd(t["net"].as_i64().unwrap_or(0)),
+                        fmt_usd(t["income"].as_i64().unwrap_or(0)),
+                        fmt_usd(t["refunds"].as_i64().unwrap_or(0)),
+                        fmt_usd(t["fees"].as_i64().unwrap_or(0)),
+                        fmt_usd(t["costs"].as_i64().unwrap_or(0)),
+                        fmt_usd(t["pending_income"].as_i64().unwrap_or(0))
+                    );
+                }
                 if let Some(t) = s.get("ledger").and_then(|l| l.get("totals")) {
                     println!(
-                        "ledger net {} (income {}, refunds {}, fees {}, costs {}, pending {})",
+                        "company totals, all time (context only, never spendable): net {} (income {}, refunds {}, fees {}, costs {}, pending {})",
                         fmt_usd(t["net"].as_i64().unwrap_or(0)),
                         fmt_usd(t["income"].as_i64().unwrap_or(0)),
                         fmt_usd(t["refunds"].as_i64().unwrap_or(0)),
@@ -224,6 +245,9 @@ pub fn run_with(common: &Common, cmd: EconomyCmd, prep: impl FnOnce(Node) -> Nod
                     println!("strategy {} {} {}", st["id"], st["phase"], st["title"]);
                 }
                 println!("stopped {}  spendable ${:.2}  actions logged {}", s["stopped"], s["spendable_usd"].as_f64().unwrap_or(0.0), s["actions"]["total"]);
+                if let Some(x) = s.get("executor") {
+                    println!("executor {}  jobs {}", x["router"].as_str().unwrap_or(""), x["jobs"]);
+                }
             }
             Ok(0)
         }
@@ -282,6 +306,40 @@ pub fn run_with(common: &Common, cmd: EconomyCmd, prep: impl FnOnce(Node) -> Nod
                         crate::policy::Verdict::Forbid(w) => format!("FORBID ({w}) "),
                     };
                     println!("#{} {} [{}] {v}{} {}", r.seq, crate::util::rfc3339(r.ts), r.strategy.clone().unwrap_or_default(), serde_json::to_string(&r.action)?, r.job.clone().unwrap_or_default());
+                }
+            }
+            Ok(0)
+        }
+        EconomyCmd::Jobs { tail, json } => {
+            let c = FileCoordinator::open(&home.join("jobs.jsonl"))?;
+            let mut recs: Vec<_> = c.jobs().collect();
+            recs.sort_by_key(|r| r.updated);
+            let recs = &recs[recs.len().saturating_sub(tail)..];
+            if json {
+                let v: Vec<_> = recs
+                    .iter()
+                    .map(|r| {
+                        let mut o = r.outcome();
+                        o["kind"] = serde_json::json!(r.job.action.kind());
+                        o["strategy"] = serde_json::json!(r.job.strategy);
+                        o["action"] = serde_json::to_value(&r.job.action).unwrap_or_default();
+                        o
+                    })
+                    .collect();
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            } else {
+                for r in recs {
+                    let o = r.outcome();
+                    println!(
+                        "{} {:<8} {:<16} [{}] {}{} {}",
+                        o["updated"].as_str().unwrap_or(""),
+                        o["state"].as_str().unwrap_or(""),
+                        r.job.action.kind(),
+                        r.job.strategy.clone().unwrap_or_default(),
+                        r.job.id,
+                        r.code.as_ref().map(|c| format!(" ({c})")).unwrap_or_default(),
+                        o["detail"].as_str().unwrap_or("").chars().take(200).collect::<String>()
+                    );
                 }
             }
             Ok(0)

@@ -36,7 +36,8 @@ pub struct Config {
     /// table. Unknown models are metered at a high default, never at zero.
     pub prices: std::collections::BTreeMap<String, (f64, f64)>,
     /// Model the coordinator plans and researches with, provider/model
-    /// (anthropic/... or gemini/...).
+    /// (anthropic/..., gemini/... or openai/...; openai means any
+    /// OpenAI-compatible chat completions server at `openai_base_url`).
     pub planner_model: String,
     /// The verified cost ladder: every subtask starts on the first rung and
     /// moves up only when the engine's check rejects the result.
@@ -174,7 +175,7 @@ impl Config {
     /// (api, model) of the planner.
     pub fn planner(&self) -> (String, String) {
         match self.planner_model.split_once('/') {
-            Some((p, m)) if ["anthropic", "gemini"].contains(&p) => (p.to_string(), m.to_string()),
+            Some((p, m)) if ["anthropic", "gemini", "openai"].contains(&p) => (p.to_string(), m.to_string()),
             _ => ("anthropic".into(), self.planner_model.clone()),
         }
     }

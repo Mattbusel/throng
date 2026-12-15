@@ -3,11 +3,14 @@ name: OpenWrt
 # Cross-builds throng-router for router CPUs with each target's own OpenWrt
 # toolchain, runs its tests on that CPU under qemu-user, and packages it with
 # the official OpenWrt SDKs: .apk for 25.12 (current) and .ipk for 24.10.
-# The packages are uploaded as workflow artifacts; nothing is released.
+# The packages are uploaded as workflow artifacts. On a `v*` tag they are
+# also attached to that tag's GitHub Release (made by release.yml), with
+# SHA256SUMS-openwrt.
 
 on:
   push:
     branches: ["**"]
+    tags: ["v*"]
     paths: ["crates/router/**", "crates/swarmnet/**", "openwrt/**", "Cargo.lock", ".github/workflows/openwrt.yml"]
   pull_request:
     paths: ["crates/router/**", "crates/swarmnet/**", "openwrt/**", "Cargo.lock", ".github/workflows/openwrt.yml"]
@@ -132,6 +135,44 @@ jobs:
         with:
           name: throng-router-${{ matrix.pkgarch }}
           path: out/
+
+  release:
+    name: attach to the GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: throng-router-*
+          path: pkgs
+      - name: packages and checksums
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          find pkgs -path '*from-source*' -prune -o -type f \( -name '*.apk' -o -name '*.ipk' \) -print -exec cp {} dist/ \;
+          version="${GITHUB_REF_NAME#v}"
+          ls dist | grep -q -- "-$version-r" || { echo "no packages for $version"; exit 1; }
+          cd dist && sha256sum * | sort -k2 > SHA256SUMS-openwrt && cat SHA256SUMS-openwrt
+      - name: wait for the release, then attach
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # release.yml creates the release with its notes; never create it here.
+          for i in $(seq 1 90); do
+            if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then break; fi
+            echo "release $GITHUB_REF_NAME not there yet ($i)"; sleep 60
+          done
+          gh release view "$GITHUB_REF_NAME" >/dev/null
+          gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          have=$(gh release view "$GITHUB_REF_NAME" --json assets -q '.assets[].name')
+          for f in dist/*; do echo "$have" | grep -qx "$(basename "$f")" || { echo "missing on the release: $f"; exit 1; }; done
+          echo "attached: $(ls dist | wc -l) files"
 
   from-source:
     name: from source in the SDK (aarch64_generic)
