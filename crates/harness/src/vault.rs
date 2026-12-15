@@ -686,10 +686,40 @@ impl Vault {
     /// `vault_search`: the top matches with path, title and best excerpt.
     pub fn search(&self, query: &str, limit: usize) -> Vec<Hit> {
         let q = self.query_terms(query, &[]);
+        if q.is_empty() {
+            return self.phrase_search(query, limit);
+        }
         let base = self.bm25(&q);
         let mut sorted: Vec<(usize, f64)> = base.into_iter().collect();
         sorted.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then(self.notes[a.0].path.cmp(&self.notes[b.0].path)));
         sorted.into_iter().take(limit).map(|(i, s)| self.hit(i, s, "match", &q, 120)).collect()
+    }
+
+    /// A query made only of stop words or punctuation ("to do", "- [ ]") has no
+    /// index terms, so match it as a phrase instead: case-insensitive in the
+    /// title, headings and body, and also with spaces and punctuation removed,
+    /// so "to do" finds "todo" and "To-Do".
+    fn phrase_search(&self, query: &str, limit: usize) -> Vec<Hit> {
+        let raw = query.trim().to_lowercase();
+        if raw.is_empty() {
+            return Vec::new();
+        }
+        let squash = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+        let sq = squash(&raw);
+        let mut found: Vec<(usize, f64)> = Vec::new();
+        for (i, n) in self.notes.iter().enumerate() {
+            let hay = format!("{}\n{}\n{}", n.p.title, n.p.headings.join("\n"), n.p.body).to_lowercase();
+            let mut c = hay.matches(raw.as_str()).count();
+            if c == 0 && sq.chars().count() >= 2 {
+                c = squash(&hay).matches(sq.as_str()).count();
+            }
+            if c > 0 {
+                found.push((i, c as f64));
+            }
+        }
+        found.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then(self.notes[a.0].path.cmp(&self.notes[b.0].path)));
+        let words: Vec<(String, f64)> = raw.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(|w| (w.to_string(), 1.0)).collect();
+        found.into_iter().take(limit).map(|(i, s)| self.hit(i, s, "phrase", &words, 120)).collect()
     }
 
     pub fn tool_search(&self, query: &str) -> String {

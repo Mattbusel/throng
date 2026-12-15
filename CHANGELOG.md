@@ -2,6 +2,11 @@
 
 Release notes come from this file: the release job publishes the section whose heading matches the tag (`## 0.2.0` for `v0.2.0`).
 
+## Unreleased
+
+- Fix: `throng vault search` with a query made only of common words or punctuation ("to do", "- [ ]") returned nothing. Such queries now match as a phrase, also with spaces and punctuation ignored, so "to do" finds "todo" and "To-Do".
+- `throng vault status` shows where each vault path comes from (`[vault] paths` in the user config, or `THRONG_VAULT`) and, when both are set, that `THRONG_VAULT` adds a vault rather than replacing one, with the config file to edit.
+
 ## 0.5.3 (2026-12-14)
 
 This release adds two things: throng running as a swarm coordinator on an OpenWrt Wi-Fi router, and the Economic Node, an always-on node scored only by money actually earned.

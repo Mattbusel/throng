@@ -3,7 +3,7 @@
 use crate::core::Core;
 use clap::Args;
 use serde_json::json;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 use throng_harness::events::{AgentState, SwarmEvent};
 
@@ -300,7 +300,22 @@ pub fn vault_status(repo: PathBuf, json_out: bool, data_dir: Option<PathBuf>) ->
         println!("{}", serde_json::to_string_pretty(&j)?);
         return Ok(0);
     }
-    println!("vault paths     {}", paths.join(", "));
+    let from_env: Vec<PathBuf> = std::env::var_os("THRONG_VAULT").map(|e| std::env::split_paths(&e).collect()).unwrap_or_default();
+    let cfg_paths: Vec<String> = throng_harness::session::config::Config::load(&repo).vault.paths.iter().map(|p| p.trim().to_string()).collect();
+    let user_cfg = throng_harness::session::config::user_config_path();
+    for (k, p) in v.settings.paths.iter().enumerate() {
+        let source = if cfg_paths.iter().any(|c| Path::new(c) == p.as_path()) {
+            format!("from [vault] paths in {}", user_cfg.display())
+        } else if from_env.iter().any(|e| e == p) {
+            "from THRONG_VAULT".to_string()
+        } else {
+            "from config".to_string()
+        };
+        println!("{}{}  ({source})", if k == 0 { "vault paths     " } else { "                " }, p.display());
+    }
+    if !from_env.is_empty() && !cfg_paths.is_empty() {
+        println!("                THRONG_VAULT adds to [vault] paths; to replace a vault, edit {}", user_cfg.display());
+    }
     println!("write-back      {} (folder {})", if v.settings.write { "on" } else { "off" }, v.settings.write_dir);
     println!("notes           {}  (last scan: {} parsed, {} from cache, {} skipped)", v.note_count(), v.scan.parsed, v.scan.cached, v.scan.skipped);
     println!("index age       {} s since the index last changed", v.index_age_secs());

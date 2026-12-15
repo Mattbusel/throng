@@ -419,3 +419,20 @@ fn write_false_writes_nothing_and_write_dir_cannot_escape() {
     assert_eq!(snapshot(root.path()), before);
     assert!(!root.path().parent().unwrap().join("escape").exists());
 }
+
+#[test]
+fn stop_word_only_queries_match_as_a_phrase() {
+    let (_d, _data, v) = setup(false);
+    assert!(v.search("to do", 10).is_empty(), "nothing says to do yet");
+    let root = v.settings.paths[0].clone();
+    put(&root, "Tasks.md", "# Tasks\n\n## To-Do\n\n- [ ] ship the release\n- [x] fix the parser\n");
+    put(&root, "Inbox.md", "# Inbox\n\nthings to do this week\n");
+    let v = Vault::open(v.settings.clone(), _data.path());
+    let hits = v.search("to do", 10);
+    let paths: Vec<&str> = hits.iter().map(|h| h.path.as_str()).collect();
+    assert!(paths.contains(&"Tasks.md") && paths.contains(&"Inbox.md"), "{paths:?}");
+    assert!(hits.iter().all(|h| h.via == "phrase"));
+    let boxes = v.search("- [ ]", 10);
+    assert_eq!(boxes.first().map(|h| h.path.as_str()), Some("Tasks.md"));
+    assert!(v.search("  ", 10).is_empty());
+}
