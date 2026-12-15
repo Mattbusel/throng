@@ -2,6 +2,12 @@
 
 Each version ships the throng binary of the same version inside the extension. The full release notes are in the [main changelog](https://github.com/Mattbusel/throng/blob/main/CHANGELOG.md).
 
+## 0.5.3 (2026-12-14)
+
+- Throng now runs as a swarm coordinator on OpenWrt Wi-Fi routers (`throng-router`, aarch64, armv7, mipsel and x86_64): the router plans jobs, schedules them, sends them to your PCs and servers running `throng worker`, and accepts only engine-verified, signed results. Links are encrypted and authenticated and work across NAT. See docs/openwrt.md.
+- Added the Economic Node (`throng economy`): an always-on node scored only by money actually earned, with a tamper-evident ledger, hard spending and outreach limits and an emergency stop. See docs/economy.md.
+- The binary inside this extension includes `throng worker` and `throng remote` for joining a router coordinator.
+
 ## 0.5.2 (2026-12-14)
 
 - Brought this changelog up to date with every release since 0.2.0. Same throng binary behaviour as 0.5.1.
