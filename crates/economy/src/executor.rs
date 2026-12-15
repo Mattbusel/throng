@@ -107,6 +107,7 @@ pub struct ExecutorCfg {
     pub max_dispatch_per_tick: usize,
     /// Jobs running on the router at once.
     pub max_running: usize,
+    /// A router job still running after this many hours is cancelled. 0 (the default): no limit.
     pub job_timeout_hours: u64,
     pub effector_timeout_s: u64,
     /// The router refuses longer goals.
@@ -290,7 +291,7 @@ impl Default for ExecutorCfg {
             services_owner: String::new(),
             max_dispatch_per_tick: 4,
             max_running: 4,
-            job_timeout_hours: 24,
+            job_timeout_hours: 0,
             effector_timeout_s: 120,
             max_goal_chars: 32_000,
             retry: RetryCfg::default(),
@@ -1112,7 +1113,7 @@ impl<'a> Executor<'a> {
                 }
                 "cancelled" => self.fail(&rec, ledger, coord, "router_cancelled", &format!("router job {rj} was cancelled"), arts)?,
                 _ => {
-                    if now().saturating_sub(rec.updated) > self.cfg.job_timeout_hours * 3600 {
+                    if self.cfg.job_timeout_hours > 0 && now().saturating_sub(rec.updated) > self.cfg.job_timeout_hours * 3600 {
                         if let Some(r) = self.router.as_mut() {
                             let _ = r.cancel(&rj);
                         }

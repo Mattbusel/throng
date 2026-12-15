@@ -111,6 +111,7 @@ pub struct Core {
 
 impl Core {
     pub fn new(cfg: Config, id: Identity) -> Arc<Core> {
+        crate::llm::set_model_timeout(cfg.model_timeout_s);
         let nodes = NodeDb::open(&cfg.state_dir);
         let spend = std::fs::read(cfg.state_dir.join("spend.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let jobs = Jobs::load(&cfg.state_dir);
@@ -289,6 +290,8 @@ pub fn serve_noise(core: &Arc<Core>, s: TcpStream) -> io::Result<()> {
     }
     let Some(rec) = rec else { return Ok(()) };
     core.note(format!("{} connected from {addr}", rec.name));
+    let running = core.live.lock().unwrap().get(&key).and_then(|l| l.caps.running.clone());
+    crate::jobs::reattach(core, &key, running.as_deref());
     core.poke();
     reader.set_timeout(Some(Duration::from_secs(45)))?;
     let r = run_member_link(core, &key, &rec, &mut reader, &writer);
@@ -321,9 +324,11 @@ fn run_member_link(core: &Arc<Core>, key: &str, rec: &NodeRec, reader: &mut Link
                 }
             }
             Msg::Caps { caps } => {
+                let running = caps.running.clone();
                 if let Some(l) = core.live.lock().unwrap().get_mut(key) {
                     l.caps = caps;
                 }
+                crate::jobs::reattach(core, key, running.as_deref());
                 core.poke();
             }
             Msg::Result { result } => {

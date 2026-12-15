@@ -2,6 +2,14 @@
 
 Release notes come from this file: the release job publishes the section whose heading matches the tag (`## 0.2.0` for `v0.2.0`).
 
+## 0.5.11 (2026-12-15)
+
+Long-running work is no longer cut off by time limits or restarted from scratch when a worker's connection drops.
+
+- **No time limits by default.** throng-router: `task_timeout_s` (how long one subtask attempt may run on a worker) now defaults to 0, no limit (was 1800 s); a new `model_timeout_s` (one model call through the coordinator, was a fixed 600 s) defaults to 0, no limit. Workers no longer cap a task at 6 hours and no longer give up on a model call after 15 minutes: many subtasks sharing one slow local model can wait as long as it takes. Economic Node: `executor.job_timeout_hours` defaults to 0, no limit (was 24). All three still accept a number of seconds (hours) where an owner wants one. Coordinators send "no limit" to workers as ten years, so older workers keep their own 6-hour cap.
+- **Running subtasks resume after a reconnect.** When a worker's link drops, its tasks keep running there and wait for it (`reconnect_grace_s`, default 3600 s, 0 waits forever) instead of being marked lost and started over on another worker. A 0.5.11 worker reports the tasks it is still running when it reconnects: those resume, and any it no longer has (it restarted) go back to the queue at once. A result finished while the link was down is kept and delivered after reconnecting, and a model call cut by the drop is sent again once the link is back.
+- OpenWrt: UCI options `task_timeout_s` (default 0), `model_timeout_s` (0) and `reconnect_grace_s` (3600). Values already set in `/etc/config/throng` are kept.
+
 ## 0.5.10 (2026-12-15)
 
 The Economic Node now goes after the most competitive markets with the most buyers spending money right now, as the owner's ranking policy.

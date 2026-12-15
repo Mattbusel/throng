@@ -133,7 +133,9 @@ For MIPS add the flags from the workflow's "Cross environment" step.
 | `ladder` (list) | `anthropic/claude-haiku-5-5`, `anthropic/claude-sonnet-5-5` | The verified cost ladder; also the only models workers may call |
 | `price` (list) | | `model=in,out` in $ per million tokens for models the built-in table lacks; unknown models are metered at $10/$50 |
 | `job_budget_usd`, `daily_budget_usd`, `node_usd_per_day` | `1.0`, `5.0`, `3.0` | Hard spend caps enforced in the gateway |
-| `max_attempts`, `max_subtasks`, `max_parallel_jobs`, `task_timeout_s` | `3`, `4`, `2`, `1800` | |
+| `max_attempts`, `max_subtasks`, `max_parallel_jobs`, `task_timeout_s` | `3`, `4`, `2`, `0` | `task_timeout_s`: longest one subtask attempt may run on a worker, seconds; 0: no limit |
+| `model_timeout_s` | `0` | longest one model call through the coordinator may take, seconds; 0: no limit |
+| `reconnect_grace_s` | `3600` | a worker whose link drops keeps its running tasks: they resume when it reconnects (0.5.11 workers report what they still run; tasks it no longer has go back to the queue at once). Tasks of a worker that does not come back within this many seconds are run again elsewhere; 0: wait forever |
 | `model_call_tries`, `job_retries`, `retry_base_s`, `retry_max_s` | `4`, `4`, `60`, `1800` | Transient failures (network unreachable, DNS, connection refused, timeouts, 429, 5xx, a model server still loading): attempts per model call with backoff 2, 4, 8 s (at most 60 s); a job whose planning or research still failed that way is queued again after `retry_base_s` doubling up to `retry_max_s`, at most `job_retries` times (its log says which attempt). Budgets, cancellations, refusals and 4xx are never retried |
 | `x402_pay_to`, `x402_network`, `x402_facilitator`, `cdp_key_id`, `cdp_key_secret`, `public_url`, `service_name` | (off), `base`, Coinbase CDP | x402 payments on the service gateway (see below) |
 | `mdns` | `1` | Announce `_throng._tcp` on the LAN address |

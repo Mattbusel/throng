@@ -18,6 +18,10 @@ pub struct Caps {
     pub version: String,
     /// "worker", "peer" (a coordinator lending capacity) or "client".
     pub kind: String,
+    /// Task ids it is running now (workers 0.5.11+): after a reconnect the
+    /// coordinator resumes these instead of starting them over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running: Option<Vec<String>>,
 }
 
 /// Tools a task may need, looked up on PATH.
@@ -56,5 +60,6 @@ pub fn probe(kind: &str, slots: u32, busy: u32, version: &str) -> Caps {
         toolchains: TOOLCHAINS.iter().filter(|t| on_path(t)).map(|t| t.to_string()).collect(),
         version: version.into(),
         kind: kind.into(),
+        running: None,
     }
 }

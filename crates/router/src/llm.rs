@@ -139,6 +139,15 @@ impl<R: Read> Read for TolerantEof<R> {
 /// Call a model API with the coordinator's key. `path` is the API path the
 /// client used: /v1/messages (anthropic), /v1/chat/completions (openai),
 /// /v1beta/models/M:generateContent (gemini).
+/// No limit on how long the model takes unless `set_model_timeout` set one
+/// (a slow shared local model can queue a call for a long time).
+static MODEL_TIMEOUT_S: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// `model_timeout_s` from the config (0: no limit).
+pub fn set_model_timeout(s: u64) {
+    MODEL_TIMEOUT_S.store(s, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub fn model_call(base: &str, api: &str, key: &str, path: &str, body: &[u8], version: Option<&str>, beta: Option<&str>) -> Result<Response, String> {
     let ct = ("content-type", "application/json".to_string());
     let (full, headers): (String, Vec<(&str, String)>) = match api {
@@ -156,7 +165,8 @@ pub fn model_call(base: &str, api: &str, key: &str, path: &str, body: &[u8], ver
     };
     let url = parse_url(&full)?;
     let addrs: Vec<SocketAddr> = (url.host.as_str(), url.port).to_socket_addrs().map_err(|e| format!("resolve {}: {e}", url.host))?.collect();
-    request(&url, &addrs, "POST", &headers, body, Duration::from_secs(600), 32 << 20)
+    let t = crate::config::limit_s(MODEL_TIMEOUT_S.load(std::sync::atomic::Ordering::Relaxed));
+    request(&url, &addrs, "POST", &headers, body, Duration::from_secs(t), 32 << 20)
 }
 
 /// Fetch a URL for an agent, through the SSRF guard. Follows up to 3

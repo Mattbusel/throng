@@ -158,6 +158,11 @@ struct Shared {
     children: Mutex<HashMap<String, Arc<Mutex<Option<Child>>>>>,
     busy: AtomicU32,
     next: AtomicU32,
+    /// Tasks running here, or finished with a result not yet delivered: the
+    /// coordinator resumes them after a reconnect.
+    running: Mutex<HashSet<String>>,
+    /// Results finished while the link was down, sent after reconnecting.
+    outbox: Mutex<Vec<(String, Msg)>>,
     shim_port: u16,
     slots: u32,
     data: PathBuf,
@@ -167,6 +172,41 @@ struct Shared {
 impl Shared {
     fn send(&self, m: &Msg) -> bool {
         self.writer.lock().unwrap().as_ref().map(|w| w.send(m).is_ok()).unwrap_or(false)
+    }
+
+    /// A task's result: sent now, or kept until the link is back.
+    fn deliver(&self, task_id: &str, m: Msg) {
+        if self.send(&m) {
+            self.running.lock().unwrap().remove(task_id);
+        } else {
+            self.outbox.lock().unwrap().push((task_id.to_string(), m));
+        }
+    }
+
+    /// Results kept while the link was down.
+    fn flush(&self) {
+        let kept: Vec<(String, Msg)> = std::mem::take(&mut *self.outbox.lock().unwrap());
+        for (t, m) in kept {
+            self.deliver(&t, m);
+        }
+    }
+
+    fn caps(&self) -> throng_swarmnet::caps::Caps {
+        let mut c = throng_swarmnet::caps::probe("worker", self.slots, self.busy.load(Ordering::Relaxed), env!("CARGO_PKG_VERSION"));
+        let mut r: Vec<String> = self.running.lock().unwrap().iter().cloned().collect();
+        r.sort();
+        c.running = Some(r);
+        c
+    }
+}
+
+/// How long one task may run: the coordinator's `timeout_s` (at least a
+/// minute); 0 means no limit.
+pub fn task_timeout(timeout_s: u64) -> Duration {
+    if timeout_s == 0 {
+        Duration::from_secs(10 * 365 * 86_400)
+    } else {
+        Duration::from_secs(timeout_s.max(60))
     }
 }
 
@@ -197,6 +237,8 @@ pub fn run(a: WorkerArgs) -> anyhow::Result<i32> {
         children: Mutex::new(HashMap::new()),
         busy: AtomicU32::new(0),
         next: AtomicU32::new(1),
+        running: Mutex::new(HashSet::new()),
+        outbox: Mutex::new(vec![]),
         shim_port: shim.local_addr()?.port(),
         slots,
         data,
@@ -209,7 +251,7 @@ pub fn run(a: WorkerArgs) -> anyhow::Result<i32> {
     let mut seen: HashSet<String> = HashSet::new();
     let mut backoff = 2u64;
     loop {
-        let caps = throng_swarmnet::caps::probe("worker", slots, sh.busy.load(Ordering::Relaxed), env!("CARGO_PKG_VERSION"));
+        let caps = sh.caps();
         let (link, coord_sign) = match hello(&sh.id, &j, a.discover, &name, caps) {
             Ok(x) => x,
             Err(e) => {
@@ -229,6 +271,8 @@ pub fn run(a: WorkerArgs) -> anyhow::Result<i32> {
         }
         backoff = 2;
         *sh.writer.lock().unwrap() = Some(link.writer.clone());
+        // the coordinator resumed what we still run (from the hello); now the results kept meanwhile
+        sh.flush();
         let mut reader = link.reader;
         reader.set_timeout(Some(Duration::from_secs(45)))?;
         let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
@@ -237,7 +281,7 @@ pub fn run(a: WorkerArgs) -> anyhow::Result<i32> {
             std::thread::spawn(move || {
                 while alive.load(Ordering::Relaxed) {
                     std::thread::sleep(Duration::from_secs(15));
-                    let caps = throng_swarmnet::caps::probe("worker", sh.slots, sh.busy.load(Ordering::Relaxed), env!("CARGO_PKG_VERSION"));
+                    let caps = sh.caps();
                     if !sh.send(&Msg::Caps { caps }) {
                         break;
                     }
@@ -290,13 +334,14 @@ pub fn run(a: WorkerArgs) -> anyhow::Result<i32> {
                         continue;
                     }
                     sh.busy.fetch_add(1, Ordering::Relaxed);
+                    sh.running.lock().unwrap().insert(spec.task_id.clone());
                     let sh2 = sh.clone();
                     let hash = task.body_hash();
                     std::thread::spawn(move || {
                         let r = run_task(&sh2, &spec, &hash);
                         sh2.busy.fetch_sub(1, Ordering::Relaxed);
                         eprintln!("throng: task {} done: ok {} verified {:?} {}", r.task_id, r.ok, r.verified, r.summary.lines().last().unwrap_or(""));
-                        sh2.send(&Msg::Result { result: Signed::seal(&sh2.id, &r) });
+                        sh2.deliver(&r.task_id, Msg::Result { result: Signed::seal(&sh2.id, &r) });
                     });
                 }
                 Msg::Cancel { task_id } => {
@@ -321,6 +366,8 @@ pub fn run(a: WorkerArgs) -> anyhow::Result<i32> {
         };
         alive.store(false, Ordering::Relaxed);
         *sh.writer.lock().unwrap() = None;
+        // model calls in flight on the dead link are sent again after reconnecting
+        sh.pending.lock().unwrap().clear();
         eprintln!("throng: {end}; reconnecting");
         std::thread::sleep(Duration::from_secs(2));
     }
@@ -360,18 +407,31 @@ fn shim_loop(sh: Arc<Shared>, l: std::net::TcpListener) {
                 version: req.header("anthropic-version").map(String::from),
                 beta: req.header("anthropic-beta").map(String::from),
             };
-            if !sh.send(&m) {
-                sh.pending.lock().unwrap().remove(&id);
-                let _ = minihttp::write_response(&mut s, 503, "application/json", br#"{"type":"error","error":{"type":"api_error","message":"coordinator link down"}}"#);
-                return;
-            }
-            match rx.recv_timeout(Duration::from_secs(900)) {
-                Ok(Msg::ModelResp { status, content_type, body, .. }) => {
-                    let _ = minihttp::write_response(&mut s, status, &content_type, body.as_bytes());
-                }
-                _ => {
+            // No time limit: a slow shared model can take long. A call cut by a
+            // dropped link is sent again once the link is back, for as long as
+            // its task runs.
+            let mut rx = rx;
+            loop {
+                if !sh.tokens.lock().unwrap().contains_key(&tok) {
                     sh.pending.lock().unwrap().remove(&id);
-                    let _ = minihttp::write_response(&mut s, 504, "application/json", br#"{"type":"error","error":{"type":"api_error","message":"coordinator timeout"}}"#);
+                    let _ = minihttp::write_response(&mut s, 503, "application/json", br#"{"type":"error","error":{"type":"api_error","message":"task ended"}}"#);
+                    return;
+                }
+                if !sh.send(&m) {
+                    std::thread::sleep(Duration::from_secs(2));
+                    continue;
+                }
+                match rx.recv() {
+                    Ok(Msg::ModelResp { status, content_type, body, .. }) => {
+                        let _ = minihttp::write_response(&mut s, status, &content_type, body.as_bytes());
+                        return;
+                    }
+                    _ => {
+                        // the link dropped: wait for it with a fresh channel
+                        let (tx, rx2) = mpsc::channel();
+                        sh.pending.lock().unwrap().insert(id, tx);
+                        rx = rx2;
+                    }
                 }
             }
         });
@@ -465,7 +525,7 @@ fn run_task(sh: &Shared, spec: &TaskSpec, hash: &str) -> TaskResult {
         std::fs::create_dir_all(&dir)?;
         let (repo, base) = checkout(&dir, &spec.repo)?;
         r.base = base.clone();
-        let timeout = Duration::from_secs(spec.timeout_s.clamp(60, 6 * 3600));
+        let timeout = task_timeout(spec.timeout_s);
         match &spec.kind {
             TaskKind::Agent { prompt, model, budget_usd } => {
                 let token = format!("tt-{}", throng_swarmnet::random_id());
@@ -644,5 +704,17 @@ pub fn remote(a: RemoteArgs) -> anyhow::Result<i32> {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn task_time_limit_comes_from_the_coordinator_and_zero_means_none() {
+        assert!(task_timeout(0) > Duration::from_secs(365 * 86_400));
+        assert_eq!(task_timeout(10), Duration::from_secs(60));
+        assert_eq!(task_timeout(100_000_000), Duration::from_secs(100_000_000), "no 6-hour cap");
     }
 }

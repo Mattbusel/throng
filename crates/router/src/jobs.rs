@@ -136,6 +136,9 @@ pub struct InFlight {
     pub task_hash: String,
     pub deadline: Instant,
     pub up: Option<UpRef>,
+    /// Set while its worker's link is down: the task keeps running there and
+    /// resumes when the worker reconnects (see [`reattach`]).
+    pub detached: Option<Instant>,
 }
 
 pub struct Jobs {
@@ -444,7 +447,8 @@ pub fn tick(core: &Arc<Core>) {
             kind: w.kind.clone(),
             issued_at: now,
             expires_at: now + 300,
-            timeout_s: core.cfg.task_timeout_s,
+            // "no limit" goes out as ten years: older workers clamp it to their own maximum
+            timeout_s: crate::config::limit_s(core.cfg.task_timeout_s),
             coordinator: core.cfg.name.clone(),
             to: key.clone(),
         };
@@ -460,8 +464,9 @@ pub fn tick(core: &Arc<Core>) {
                     slot: Some(w.slot),
                     node_key: key.clone(),
                     task_hash: hash,
-                    deadline: Instant::now() + Duration::from_secs(core.cfg.task_timeout_s + 60),
+                    deadline: Instant::now() + Duration::from_secs(crate::config::limit_s(core.cfg.task_timeout_s) + 60),
                     up: None,
+                    detached: None,
                 },
             );
             let Some(j) = jobs.map.get_mut(&w.job_id) else { continue };
@@ -550,6 +555,12 @@ fn timeouts(core: &Arc<Core>) {
         }
         lose(core, &t, "timed out");
     }
+    // a worker that did not come back within the grace period
+    let grace = Duration::from_secs(crate::config::limit_s(core.cfg.reconnect_grace_s));
+    let gone: Vec<String> = core.jobs.lock().unwrap().inflight.iter().filter(|(_, f)| f.detached.is_some_and(|d| now.saturating_duration_since(d) > grace)).map(|(t, _)| t.clone()).collect();
+    for t in gone {
+        lose(core, &t, "node disconnected and did not come back");
+    }
 }
 
 /// A task ended without a usable result: put its subtask back in the queue.
@@ -594,10 +605,45 @@ fn lose(core: &Core, task_id: &str, why: &str) {
     core.poke();
 }
 
+/// A worker's link dropped: its tasks keep running there. They wait for it
+/// to reconnect (`reconnect_grace_s`) instead of starting over elsewhere.
 pub fn on_disconnect(core: &Core, key: &str) {
-    let tasks: Vec<String> = core.jobs.lock().unwrap().inflight.iter().filter(|(_, f)| f.node_key == key).map(|(t, _)| t.clone()).collect();
-    for t in tasks {
-        lose(core, &t, "node disconnected");
+    let mut jobs = core.jobs.lock().unwrap();
+    let mut n = 0;
+    for f in jobs.inflight.values_mut().filter(|f| f.node_key == key && f.detached.is_none()) {
+        f.detached = Some(Instant::now());
+        n += 1;
+    }
+    drop(jobs);
+    if n > 0 {
+        core.note(format!("{n} task(s) of {} wait for it to reconnect", &key[..key.len().min(12)]));
+    }
+}
+
+/// A worker (re)connected or reported what it runs. With the list of tasks
+/// it is running (`caps.running`, workers 0.5.11+), its detached tasks
+/// resume and the ones it no longer has (it restarted) go back to the
+/// queue at once. Without the list, detached tasks keep waiting for their
+/// results until the grace period ends.
+pub fn reattach(core: &Core, key: &str, running: Option<&[String]>) {
+    let Some(running) = running else { return };
+    let (mut resumed, mut gone) = (0, vec![]);
+    {
+        let mut jobs = core.jobs.lock().unwrap();
+        for (t, f) in jobs.inflight.iter_mut().filter(|(_, f)| f.node_key == key && f.detached.is_some()) {
+            if running.iter().any(|r| r == t) {
+                f.detached = None;
+                resumed += 1;
+            } else {
+                gone.push(t.clone());
+            }
+        }
+    }
+    if resumed > 0 {
+        core.note(format!("{resumed} task(s) of {} resumed after it reconnected", &key[..key.len().min(12)]));
+    }
+    for t in gone {
+        lose(core, &t, "node restarted without the task");
     }
 }
 
@@ -794,8 +840,9 @@ pub fn on_upstream_task(core: &Arc<Core>, peer: &str, signed: Signed) {
             slot: None,
             node_key: key.clone(),
             task_hash: s.body_hash(),
-            deadline: Instant::now() + Duration::from_secs(spec.timeout_s + 60),
+            deadline: Instant::now() + Duration::from_secs(crate::config::limit_s(spec.timeout_s) + 60),
             up: Some(up.clone()),
+            detached: None,
         },
     );
     core.note(format!("peer {peer}: task {} -> {name}", spec.task_id));
@@ -891,6 +938,78 @@ mod tests {
     fn res(verified: Option<bool>, diff: &str) -> TaskResult {
         TaskResult { ok: true, verified, diff: diff.into(), diff_hash: hash_hex(diff.as_bytes()), ..Default::default() }
     }
+    #[test]
+    fn tasks_of_a_worker_that_reconnects_resume_instead_of_starting_over() {
+        let dir = std::env::temp_dir().join(format!("throng-router-detach-{}", throng_swarmnet::random_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = crate::config::Config { state_dir: dir, mdns: false, ..Default::default() };
+        assert_eq!((cfg.task_timeout_s, cfg.model_timeout_s), (0, 0), "no time limits by default");
+        assert_eq!(crate::config::limit_s(0), crate::config::NO_LIMIT_S);
+        let core = Core::new(cfg, throng_swarmnet::Identity::generate());
+        let sub = |title: &str| Sub {
+            title: title.into(),
+            state: "running".into(),
+            attempts: vec![Attempt { task_id: format!("t-{title}"), outcome: "running".into(), ..Default::default() }],
+            ..Default::default()
+        };
+        {
+            let mut jobs = core.jobs.lock().unwrap();
+            jobs.map.insert(
+                "j1".into(),
+                Job {
+                    id: "j1".into(),
+                    spec: JobSpec { kind: "code".into(), goal: "g".into(), ..Default::default() },
+                    state: JobState::Running,
+                    submitted_by: "t".into(),
+                    created: 0,
+                    updated: 0,
+                    budget_usd: 1.0,
+                    spent_usd: 0.0,
+                    subs: vec![sub("a"), sub("b")],
+                    integration: vec![],
+                    patch: None,
+                    report: None,
+                    error: None,
+                    log: vec![],
+                    fetches: 0,
+                    retries: 0,
+                    retry_at: 0,
+                },
+            );
+            for (i, t) in ["t-a", "t-b"].iter().enumerate() {
+                jobs.inflight.insert(
+                    t.to_string(),
+                    InFlight {
+                        job_id: "j1".into(),
+                        slot: Some(Slot::Sub(i)),
+                        node_key: "workerkey000000".into(),
+                        task_hash: "h".into(),
+                        deadline: Instant::now() + Duration::from_secs(3600),
+                        up: None,
+                        detached: None,
+                    },
+                );
+            }
+        }
+        on_disconnect(&core, "workerkey000000");
+        {
+            let jobs = core.jobs.lock().unwrap();
+            assert_eq!(jobs.inflight.len(), 2, "a dropped link does not lose running tasks");
+            assert!(jobs.inflight.values().all(|f| f.detached.is_some()));
+        }
+        // an old worker (no running list): they keep waiting
+        reattach(&core, "workerkey000000", None);
+        assert_eq!(core.jobs.lock().unwrap().inflight.len(), 2);
+        // it came back still running t-a; t-b is gone (it restarted mid-task)
+        reattach(&core, "workerkey000000", Some(&["t-a".to_string()]));
+        let jobs = core.jobs.lock().unwrap();
+        assert!(jobs.inflight.get("t-a").is_some_and(|f| f.detached.is_none()), "resumed");
+        assert!(!jobs.inflight.contains_key("t-b"));
+        let j = &jobs.map["j1"];
+        assert_eq!((j.subs[0].state.as_str(), j.subs[1].state.as_str()), ("running", "pending"));
+        assert!(j.subs[1].attempts[0].outcome.starts_with("lost"));
+    }
+
     #[test]
     fn higher_priority_jobs_go_first_then_oldest() {
         let job = |id: &str, created: u64, priority: i64| Job {

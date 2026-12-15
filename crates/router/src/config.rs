@@ -50,7 +50,16 @@ pub struct Config {
     pub job_budget_usd: f64,
     pub daily_budget_usd: f64,
     pub max_parallel_jobs: u32,
+    /// Longest one subtask attempt may run on a worker, seconds. 0 (the
+    /// default): no limit (a slow shared local model can take hours).
     pub task_timeout_s: u64,
+    /// Longest one model call through the coordinator may take, seconds.
+    /// 0 (the default): no limit.
+    pub model_timeout_s: u64,
+    /// How long a worker's running tasks wait for it to reconnect after its
+    /// link drops, seconds; it resumes them when it comes back. A worker
+    /// that restarted (its tasks are gone) loses them at once. 0: forever.
+    pub reconnect_grace_s: u64,
     /// Every member's model spend per UTC day, in dollars.
     pub node_usd_per_day: f64,
     /// Jobs a node with the submit role may submit per hour.
@@ -198,7 +207,9 @@ impl Default for Config {
             job_budget_usd: 1.0,
             daily_budget_usd: 5.0,
             max_parallel_jobs: 2,
-            task_timeout_s: 1800,
+            task_timeout_s: 0,
+            model_timeout_s: 0,
+            reconnect_grace_s: 3600,
             node_usd_per_day: 3.0,
             node_submits_per_hour: 30,
             max_links: 64,
@@ -212,6 +223,18 @@ impl Default for Config {
             peers: vec![],
             schedules: vec![],
         }
+    }
+}
+
+/// What "no limit" becomes where a duration is needed: ten years.
+pub const NO_LIMIT_S: u64 = 10 * 365 * 86_400;
+
+/// A limit in seconds where 0 means none.
+pub fn limit_s(v: u64) -> u64 {
+    if v == 0 {
+        NO_LIMIT_S
+    } else {
+        v.min(NO_LIMIT_S)
     }
 }
 
