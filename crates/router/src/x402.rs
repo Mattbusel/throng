@@ -69,7 +69,8 @@ pub fn requirements(cfg: &X402Cfg, price_usd: f64) -> Option<Value> {
     requirements_to(cfg, price_usd, cfg.pay_to.trim())
 }
 
-static CHALLENGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+// AtomicUsize: 32-bit MIPS routers have no 64-bit atomics
+static CHALLENGES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Whether the `n`-th payment request names the ops wallet (`ops_share` of them, spread evenly).
 pub fn ops_turn(n: u64, share: f64) -> bool {
@@ -82,7 +83,7 @@ pub fn ops_turn(n: u64, share: f64) -> bool {
 /// The pay-to for the next payment request: the owner's wallet, or for the
 /// configured share of requests the node's operations wallet.
 pub fn next_pay_to(cfg: &X402Cfg) -> String {
-    if valid_address(cfg.ops_pay_to.trim()) && ops_turn(CHALLENGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed), cfg.ops_share) {
+    if valid_address(cfg.ops_pay_to.trim()) && ops_turn(CHALLENGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) as u64, cfg.ops_share) {
         cfg.ops_pay_to.trim().to_string()
     } else {
         cfg.pay_to.trim().to_string()
