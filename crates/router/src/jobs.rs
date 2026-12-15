@@ -65,6 +65,9 @@ pub struct Sub {
     pub attempts: Vec<Attempt>,
     pub rejections: u32,
     pub diff: Option<String>,
+    /// Not sent again before this time (a worker refused it for capacity).
+    #[serde(default)]
+    pub retry_after: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -375,7 +378,7 @@ pub fn tick(core: &Arc<Core>) {
             let goal = j.spec.goal.clone();
             let n = j.subs.len();
             for (i, s) in j.subs.iter().enumerate() {
-                if s.state != "pending" {
+                if s.state != "pending" || s.retry_after > now_s() {
                     continue;
                 }
                 let rung = (s.rejections as usize).min(ladder.len() - 1);
@@ -686,20 +689,14 @@ pub fn on_result(core: &Arc<Core>, key: &str, signed: Signed) {
                     j.say(msg);
                 }
                 Some(why) if worker_capacity(&why) => {
-                    // the worker refused for capacity (busy after a restart, a
-                    // stale slot count): not a judgement of the work, so it
-                    // does not count as a rejection
-                    if let Some(a) = s.attempts.iter_mut().find(|a| a.task_id == r.task_id) {
-                        a.outcome = format!("lost: {why}");
-                    }
-                    if s.attempts.len() as u32 >= max + 2 {
-                        s.state = "failed".into();
-                        j.state = JobState::Failed;
-                        j.error = Some(format!("subtask {} lost {} times; last: {why}", i + 1, s.attempts.len()));
-                    } else {
-                        s.state = "pending".into();
-                        j.say(format!("subtask {} not taken by {}: {why}; sent again", i + 1, r.node));
-                    }
+                    // The worker refused for capacity (still busy after a
+                    // restart, a stale slot count): not a judgement of the
+                    // work. The attempt is dropped, not counted, and the
+                    // subtask waits a minute before it is sent again.
+                    s.attempts.retain(|a| a.task_id != r.task_id);
+                    s.state = "pending".into();
+                    s.retry_after = now + 60;
+                    j.say(format!("subtask {} not taken by {}: {why}; sent again in 60 s", i + 1, r.node));
                 }
                 Some(why) => {
                     s.rejections += 1;

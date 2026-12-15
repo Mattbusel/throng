@@ -2,6 +2,10 @@
 
 Release notes come from this file: the release job publishes the section whose heading matches the tag (`## 0.2.0` for `v0.2.0`).
 
+## 0.5.8 (2026-12-15)
+
+- throng-router: a subtask that a worker refuses because it has no free slot (for example a worker still finishing its previous tasks when the coordinator restarts) is no longer recorded as an attempt. It waits 60 seconds and is sent again, so a coordinator restart cannot use up a job's attempts in a burst of refusals (0.5.7 failed such jobs with "lost 5 times").
+
 ## 0.5.7 (2026-12-15)
 
 The Economic Node gets a full execution environment, a credential broker, a way to build the capabilities it is missing, and a queue for the few steps only a person can take. What it does with them is still its own choice; what it may never touch (the policy, the ledger, the logs, money limits, the stop) stays outside its reach.

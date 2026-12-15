@@ -2,6 +2,10 @@
 
 Each version ships the throng binary of the same version inside the extension. The full release notes are in the [main changelog](https://github.com/Mattbusel/throng/blob/main/CHANGELOG.md).
 
+## 0.5.8 (2026-12-15)
+
+- Router coordinators no longer fail a job when a busy worker turns its tasks away right after the coordinator restarts; the tasks wait a minute and are sent again.
+
 ## 0.5.7 (2026-12-15)
 
 - The Economic Node on a router gets a full toolbox in containers (Python, Node.js, Rust, databases, a headless browser) for its workers, its services and its tools, and can install more inside them; its services can be written in any of these languages.
