@@ -153,8 +153,17 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          find pkgs -path '*from-source*' -prune -o -type f \( -name '*.apk' -o -name '*.ipk' \) -print -exec cp {} dist/ \;
           version="${GITHUB_REF_NAME#v}"
+          # One artifact per package architecture (throng-router-<pkgarch>/).
+          # The SDK names every .apk throng-router-<ver>-r1.apk, so the
+          # architecture goes into the name here; .ipk names carry it already.
+          for d in pkgs/throng-router-*/; do
+            arch=$(basename "$d"); arch=${arch#throng-router-}
+            case "$arch" in *from-source*) continue ;; esac
+            for f in "$d"*.apk; do if [ -e "$f" ]; then cp "$f" "dist/$(basename "${f%.apk}")_$arch.apk"; fi; done
+            for f in "$d"*.ipk; do if [ -e "$f" ]; then cp "$f" dist/; fi; done
+          done
+          ls -l dist
           ls dist | grep -q -- "-$version-r" || { echo "no packages for $version"; exit 1; }
           cd dist && sha256sum * | sort -k2 > SHA256SUMS-openwrt && cat SHA256SUMS-openwrt
       - name: wait for the release, then attach

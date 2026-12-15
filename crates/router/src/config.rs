@@ -19,6 +19,9 @@ pub struct Config {
     pub listen: String,
     /// Status/control HTTP API (bearer token on every route).
     pub api_listen: String,
+    /// Service gateway (`/<service>/...` to loopback services), the one port
+    /// a public tunnel points at. Empty: off.
+    pub service_listen: String,
     /// Addresses put into invites (LAN first, then public).
     pub advertise: Vec<String>,
     /// Announce the coordinator over mDNS on these interface addresses.
@@ -103,6 +106,11 @@ pub struct Schedule {
     pub name: String,
     pub cron: String,
     pub job: JobSpec,
+    /// Ask the job to end its report with proposed opportunities in
+    /// ```opportunity blocks (the Economic Node's inbox reads them). The
+    /// format request is appended to the job's goal; the goal is unchanged.
+    #[serde(default)]
+    pub propose: bool,
 }
 
 impl Default for Config {
@@ -112,6 +120,7 @@ impl Default for Config {
             state_dir: PathBuf::from("/etc/throng"),
             listen: format!("0.0.0.0:{}", throng_swarmnet::DEFAULT_PORT),
             api_listen: "127.0.0.1:7788".into(),
+            service_listen: String::new(),
             advertise: vec![],
             mdns: true,
             mdns_ifaces: vec![],
@@ -200,5 +209,9 @@ impl Config {
     }
     pub fn token_path(&self) -> PathBuf {
         self.state_dir.join("api_token")
+    }
+    /// Routes of the service gateway (written by the Economic Node).
+    pub fn services_file(&self) -> PathBuf {
+        self.state_dir.join("services.json")
     }
 }

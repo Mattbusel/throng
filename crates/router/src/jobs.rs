@@ -207,6 +207,10 @@ impl Jobs {
     }
 }
 
+/// Appended to the goal of a schedule with `propose`: the shape in which
+/// the job reports proposed opportunities for the Economic Node's inbox.
+pub const PROPOSE_FORMAT: &str = "\n\n---\nReport format (added by the router; the goal above is unchanged): for each concrete opportunity you found that already has paying buyers, add one fenced block tagged opportunity holding JSON:\n```opportunity\n{\"title\": \"...\", \"description\": \"...\", \"payment\": {\"rail\": \"x402 | stripe | other\", \"payee\": \"for x402: an existing seller's payout address 0x...\", \"resource\": \"for x402: that seller's paid https endpoint\", \"price_usd\": 0.0}, \"buyer_evidence\": [\"URLs that show real buyers or payments\"], \"expected_margin\": \"...\", \"capabilities_needed\": [\"...\"]}\n```\nThe Economic Node checks every proposal against real payments before it can become a strategy; proposals it cannot check are kept and never acted on.";
+
 /// Longest goal a job may carry (bytes): room for a task plus its standing
 /// constraints (an economy job carries the node's rules and limits).
 pub const MAX_GOAL: usize = 32_000;
@@ -838,6 +842,9 @@ fn cron(core: &Arc<Core>) {
         }
         let mut spec = s.job.clone();
         spec.origin = Some(s.name.clone());
+        if s.propose {
+            spec.goal.push_str(PROPOSE_FORMAT);
+        }
         match submit(core, spec, &format!("schedule:{}", s.name)) {
             Ok(id) => core.note(format!("schedule {} started job {id}", s.name)),
             Err(e) => core.note(format!("schedule {}: {e}", s.name)),

@@ -41,13 +41,13 @@ Binary size comes from the `router` cargo profile (opt-level `z`, fat LTO, one c
 
 ### From a package
 
-Download the package for your router's architecture (`opkg print-architecture` on 24.10, `apk --print-arch` on 25.12) from the workflow artifacts, copy it to the router, then:
+Download the package for your router's architecture (`opkg print-architecture` on 24.10, `apk --print-arch` on 25.12) from the GitHub Release (every `v*` tag gets all of them, with `SHA256SUMS-openwrt`) or the workflow artifacts, copy it to the router, then:
 
 ```sh
 # OpenWrt 25.12 (apk)
-apk add --allow-untrusted ./throng-router-0.5.2-r1.apk
+apk add --allow-untrusted ./throng-router-0.5.5-r1_aarch64_cortex-a53.apk
 # OpenWrt 24.10 (opkg)
-opkg install ./throng-router_0.5.2-r1_aarch64_cortex-a53.ipk
+opkg install ./throng-router_0.5.5-r1_aarch64_cortex-a53.ipk
 ```
 
 The package installs `/usr/bin/throng-router`, `/etc/init.d/throng`, `/etc/config/throng` (mode 0600, it holds your API key), a ubus ACL that lets the `throng` user read Wi-Fi station stats, and the unprivileged user and group `throng` (uid/gid 377). It depends on `ca-bundle`.
@@ -127,7 +127,8 @@ For MIPS add the flags from the workflow's "Cross environment" step.
 | `api_bind`, `api_port` | `loopback`, `7788` | Control API on `loopback`, `lan` or `all`; bearer token in `<state_dir>/api_token` |
 | `state_dir` | `/etc/throng` | Keys, enrollments, invites, jobs, spend. On small flash use USB storage |
 | `anthropic_key`, `gemini_key`, `openai_key` | | Model API keys (never sent to workers) |
-| `planner_model` | `anthropic/claude-haiku-5-5` | `anthropic/<model>` or `gemini/<model>` |
+| `planner_model` | `anthropic/claude-haiku-5-5` | `anthropic/<model>`, `gemini/<model>` or `openai/<model>` (any OpenAI-compatible chat completions server) |
+| `anthropic_base_url`, `openai_base_url`, `gemini_base_url` | the providers' APIs | API bases for a proxy or a compatible local server (llama.cpp, vLLM, LM Studio); `openai_base_url` includes `/v1`. Anthropic's server-side web search is offered only on `api.anthropic.com`; elsewhere research uses `fetch_url` |
 | `ladder` (list) | `anthropic/claude-haiku-5-5`, `anthropic/claude-sonnet-5-5` | The verified cost ladder; also the only models workers may call |
 | `price` (list) | | `model=in,out` in $ per million tokens for models the built-in table lacks; unknown models are metered at $10/$50 |
 | `job_budget_usd`, `daily_budget_usd`, `node_usd_per_day` | `1.0`, `5.0`, `3.0` | Hard spend caps enforced in the gateway |

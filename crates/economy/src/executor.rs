@@ -65,6 +65,13 @@ pub struct ExecutorCfg {
     /// Text files appended to every job's goal as standing constraints
     /// (commercial rules, limits).
     pub constraints_files: Vec<PathBuf>,
+    /// The node's objective (e.g. `/etc/throng-objective/goal.txt`), given
+    /// verbatim to every model that reasons for the node (router jobs).
+    pub objective_files: Vec<PathBuf>,
+    /// Router jobs whose reports may carry proposed opportunities: their
+    /// `origin` (a schedule name, e.g. `objective`). Their ```opportunity
+    /// blocks go into the node's inbox, to be validated like any other.
+    pub proposal_origins: Vec<String>,
     /// How `local_work` runs: `code` (workers change the workspace repo,
     /// verified), `research` (a report on the coordinator), or `auto`
     /// (`code` when a workspace is configured).
@@ -88,6 +95,15 @@ pub struct ExecutorCfg {
     pub effectors: BTreeMap<String, PathBuf>,
     /// What the node can do beyond its tools: `public_inbound_endpoint`.
     pub capabilities: Vec<String>,
+    /// The public HTTPS base of the router's service gateway behind an
+    /// outbound tunnel (e.g. `https://skynet.example.ts.net`). Set: the node
+    /// has a public inbound endpoint and `expose_service` is built in (a
+    /// route `/<name>/` on the gateway, written to `services_file`).
+    pub public_base_url: String,
+    /// The gateway's routes (throng-router `<state_dir>/services.json`).
+    pub services_file: PathBuf,
+    /// Owner of `services_file` (the router's user).
+    pub services_owner: String,
     pub max_dispatch_per_tick: usize,
     /// Jobs running on the router at once.
     pub max_running: usize,
@@ -103,6 +119,8 @@ impl Default for ExecutorCfg {
             router_url: String::new(),
             token_file: PathBuf::from("/etc/throng/api_token"),
             constraints_files: vec![],
+            objective_files: vec![],
+            proposal_origins: vec![],
             local_work: "auto".into(),
             workspace_dir: None,
             workspace_repo: String::new(),
@@ -111,6 +129,9 @@ impl Default for ExecutorCfg {
             prepare_outward: true,
             effectors: BTreeMap::new(),
             capabilities: vec![],
+            public_base_url: String::new(),
+            services_file: PathBuf::from("/etc/throng/services.json"),
+            services_owner: String::new(),
             max_dispatch_per_tick: 4,
             max_running: 4,
             job_timeout_hours: 24,
@@ -123,6 +144,12 @@ impl Default for ExecutorCfg {
 impl ExecutorCfg {
     pub fn enabled(&self) -> bool {
         !self.router_url.trim().is_empty()
+    }
+    pub fn has_public_endpoint(&self) -> bool {
+        !self.public_base_url.trim().is_empty() || self.capabilities.iter().any(|c| c == "public_inbound_endpoint")
+    }
+    fn builtin_expose(&self) -> bool {
+        self.public_base_url.trim().starts_with("https://")
     }
 }
 
@@ -150,6 +177,10 @@ pub trait RouterApi {
     /// The job, or None when the router does not know it.
     fn job(&mut self, id: &str) -> std::result::Result<Option<Value>, RouterErr>;
     fn cancel(&mut self, id: &str) -> std::result::Result<(), RouterErr>;
+    /// Summaries of the router's recent jobs (`GET /api/jobs`).
+    fn list(&mut self) -> std::result::Result<Vec<Value>, RouterErr> {
+        Ok(vec![])
+    }
 }
 
 /// Runs the tools that perform outward side effects.
@@ -234,6 +265,14 @@ impl RouterApi for HttpRouter {
 
     fn cancel(&mut self, id: &str) -> std::result::Result<(), RouterErr> {
         self.call("POST", &format!("/api/jobs/{id}/cancel"), Some("")).map(|_| ())
+    }
+
+    fn list(&mut self) -> std::result::Result<Vec<Value>, RouterErr> {
+        let (code, body) = self.call("GET", "/api/jobs", None)?;
+        if code != 200 {
+            return Err(RouterErr::Unreachable(format!("HTTP {code}")));
+        }
+        Ok(serde_json::from_str::<Value>(&body).ok().and_then(|v| v.as_array().cloned()).unwrap_or_default())
     }
 }
 
@@ -386,6 +425,7 @@ impl<'a> Executor<'a> {
         if self.router.is_some() {
             self.poll(ledger, log, contacts, coord)?;
             self.dispatch(ledger, log, contacts, coord)?;
+            self.harvest()?;
         }
         Ok(std::mem::take(&mut self.notes))
     }
@@ -473,7 +513,10 @@ impl<'a> Executor<'a> {
     /// `Some((code, reason))` when the node cannot perform this kind at all.
     pub fn missing_capability(&self, a: &Action) -> Option<(String, String)> {
         let k = a.kind();
-        if matches!(a, Action::ExposeService { .. }) && !self.cfg.capabilities.iter().any(|c| c == "public_inbound_endpoint") {
+        if matches!(a, Action::ExposeService { .. }) && self.cfg.builtin_expose() {
+            return None;
+        }
+        if matches!(a, Action::ExposeService { .. }) && !self.cfg.has_public_endpoint() {
             return Some((
                 "missing_capability:public_inbound_endpoint".into(),
                 "this node has no public inbound endpoint (it runs behind the owner's NAT); the executor does not open ports or build tunnels on the owner's network".into(),
@@ -485,6 +528,59 @@ impl<'a> Executor<'a> {
             return Some((format!("missing_capability:effector:{key}"), format!("no tool on this node performs {k}{target} (executor.effectors has no `{key}` or `{k}` entry); nothing was done")));
         }
         None
+    }
+
+    /// Proposed opportunities from finished router jobs of the configured
+    /// origins go into the inbox (once per router job).
+    fn harvest(&mut self) -> Result<()> {
+        if self.cfg.proposal_origins.is_empty() {
+            return Ok(());
+        }
+        let path = self.home.join("inbox-harvested.json");
+        let mut seen: Vec<String> = crate::util::read_json_or_default(&path)?;
+        let list = match self.router.as_mut().map(|r| r.list()) {
+            Some(Ok(l)) => l,
+            Some(Err(e)) => {
+                self.note(format!("proposals: {e}"));
+                return Ok(());
+            }
+            None => return Ok(()),
+        };
+        let mut changed = false;
+        for j in list {
+            let (Some(id), Some(origin)) = (j["id"].as_str(), j["origin"].as_str()) else { continue };
+            if j["state"] != "done" || !self.cfg.proposal_origins.iter().any(|o| o == origin) || seen.iter().any(|s| s == id) {
+                continue;
+            }
+            let full = match self.router.as_mut().map(|r| r.job(id)) {
+                Some(Ok(Some(v))) => v,
+                _ => continue,
+            };
+            let (ps, errs) = crate::discovery::parse_proposals(full["report"].as_str().unwrap_or(""), &format!("router:{id}"));
+            let n = crate::node::inbox_append(&self.home, &ps)?;
+            self.note(format!(
+                "proposals: {n} from router job {id} ({origin}) into the inbox{}",
+                if errs.is_empty() { String::new() } else { format!("; {} unreadable: {}", errs.len(), errs.join("; ")) }
+            ));
+            seen.push(id.to_string());
+            changed = true;
+        }
+        if changed {
+            let keep = seen.len().saturating_sub(1000);
+            crate::util::write_json_atomic(&path, &seen[keep..].to_vec())?;
+        }
+        Ok(())
+    }
+
+    fn objective(&self) -> String {
+        let mut o = String::new();
+        for f in &self.cfg.objective_files {
+            match std::fs::read_to_string(f) {
+                Ok(t) => o.push_str(&format!("The node's objective, verbatim ({}):\n{}\n\n", f.display(), t.trim())),
+                Err(e) => o.push_str(&format!("(objective file {} unreadable: {e})\n\n", f.display())),
+            }
+        }
+        o
     }
 
     fn constraints(&self, rec: &JobRec) -> String {
@@ -500,7 +596,7 @@ impl<'a> Executor<'a> {
     }
 
     fn goal(&self, head: String, rec: &JobRec) -> String {
-        let mut g = format!("{head}\n\n{}", self.constraints(rec));
+        let mut g = format!("{head}\n\n{}{}", self.objective(), self.constraints(rec));
         if g.chars().count() > self.cfg.max_goal_chars {
             g = g.chars().take(self.cfg.max_goal_chars.saturating_sub(40)).collect::<String>() + "\n[constraints truncated]";
         }
@@ -513,7 +609,10 @@ impl<'a> Executor<'a> {
         let path = dir.join(&name);
         if !path.join(".git").exists() {
             let ok = std::fs::create_dir_all(&path).is_ok()
+                && std::fs::write(path.join("throng.toml"), WORKSPACE_TOML).is_ok()
+                && std::fs::write(path.join("checks.sh"), WORKSPACE_CHECKS).is_ok()
                 && git(&path, &["init", "-q"]).is_ok()
+                && git(&path, &["add", "-A"]).is_ok()
                 && git(&path, &["-c", "user.name=throng economy", "-c", "user.email=economy@throng.local", "commit", "-q", "--allow-empty", "-m", "workspace"]).is_ok();
             if !ok {
                 self.note(format!("workspace {} could not be created", path.display()));
@@ -579,7 +678,7 @@ impl<'a> Executor<'a> {
                     self.fail(&rec, ledger, coord, &code, &why, vec![])?;
                     continue;
                 }
-                if !self.cfg.prepare_outward {
+                if !self.cfg.prepare_outward || (matches!(a, Action::ExposeService { .. }) && self.cfg.builtin_expose()) {
                     let g = self.gate(&rec, a.clone(), "the cleared action, executed as cleared", ledger, log, contacts)?;
                     self.finish(&rec, g, ledger, coord)?;
                     continue;
@@ -760,6 +859,18 @@ impl<'a> Executor<'a> {
             log.append_stage(strategy.as_deref(), effect, Verdict::Forbid(e.clone()), why, limits, Some(rec.job.id.clone()), Some("execute"))?;
             return Ok(Gate::Failed("forbidden_at_execution".into(), e, vec![]));
         }
+        if let (Action::ExposeService { name, port }, true) = (&effect, self.cfg.builtin_expose()) {
+            let r = self.expose(name, *port);
+            let why2 = match &r {
+                Ok(o) => format!("{why}; route registered: {o}"),
+                Err(e) => format!("{why}; route refused: {e}"),
+            };
+            log.append_stage(strategy.as_deref(), effect.clone(), Verdict::Allow, &why2, limits, Some(rec.job.id.clone()), Some("execute"))?;
+            return Ok(match r {
+                Ok(o) => Gate::Done(o, vec![]),
+                Err(e) => Gate::Failed("expose_refused".into(), e, vec![]),
+            });
+        }
         let Some(tool) = self.effector_for(&effect) else {
             let (code, e) = self.missing_capability(&effect).unwrap_or(("missing_capability:effector".into(), "no tool".into()));
             return Ok(Gate::Failed(code, e, vec![]));
@@ -793,6 +904,45 @@ impl<'a> Executor<'a> {
         }
     }
 
+    /// `expose_service`: a route `/<name>/` on the router's service gateway
+    /// to a loopback port, published at `public_base_url`. A port below 1024
+    /// (the public port the action names) gets a stable loopback port for
+    /// the service to listen on. Returns the public URL and where the
+    /// service must listen.
+    pub fn expose(&mut self, name: &str, port: u16) -> std::result::Result<String, String> {
+        let ok_name = !name.is_empty() && name.len() <= 63 && !name.starts_with('_') && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
+        if !ok_name {
+            return Err(format!("service name {name:?} must be 1-63 lowercase letters, digits, - or _ (it becomes the URL path)"));
+        }
+        let backend = if port < 1024 { 20_000 + (u16::from_str_radix(&crate::util::blake3_hex(name.as_bytes())[..4], 16).unwrap_or(0) % 10_000) } else { port };
+        if [7787u16, 7788, 8443, 1234, 11234].contains(&backend) {
+            return Err(format!("port {backend} is reserved (swarm, control API, gateway, model server)"));
+        }
+        let mut file: Value = std::fs::read(&self.cfg.services_file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(|| json!({"services": {}}));
+        if !file["services"].is_object() {
+            file["services"] = json!({});
+        }
+        file["services"][name] = json!({"port": backend});
+        write_atomic(&self.cfg.services_file, serde_json::to_string_pretty(&file).unwrap_or_default().as_bytes()).map_err(|e| format!("write {}: {e}", self.cfg.services_file.display()))?;
+        if !self.cfg.services_owner.is_empty() {
+            let _ = Command::new("chown").arg(format!("{0}:{0}", self.cfg.services_owner)).arg(&self.cfg.services_file).status();
+        }
+        let url = format!("{}/{name}/", self.cfg.public_base_url.trim_end_matches('/'));
+        let reach = Command::new("curl")
+            .args(["-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "15", &url])
+            .stdin(Stdio::null())
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default();
+        let state = match reach.as_str() {
+            "502" => "the route answers; no service is listening there yet".to_string(),
+            "" | "000" => "the public URL did not answer (tunnel down?)".to_string(),
+            c => format!("the public URL answered HTTP {c}"),
+        };
+        Ok(format!("public URL {url} -> 127.0.0.1:{backend} (the service must listen there); {state}"))
+    }
+
     /// Commit a verified patch to the strategy's workspace.
     fn commit_patch(&mut self, rec: &JobRec, patch: &str) -> std::result::Result<Option<String>, String> {
         let Some((path, _)) = self.workspace(rec) else { return Ok(None) };
@@ -809,6 +959,12 @@ impl<'a> Executor<'a> {
         Ok(Some(sha))
     }
 }
+
+/// A new workspace's check: throng's engine accepts a change only when
+/// `checks.sh` passes, and `checks.sh` runs every `tests/*.sh`, so a change
+/// is as verified as the tests that come with it.
+const WORKSPACE_TOML: &str = "# throng's engine runs this check on every change; it must pass.\n[check.test]\nrun = \"sh ./checks.sh\"\ninputs = [\"**/*\"]\n";
+const WORKSPACE_CHECKS: &str = "#!/bin/sh\n# Runs every tests/*.sh; a change is accepted only when all of them pass.\n# Add a test in tests/ for each behaviour you build.\nset -e\nfor t in tests/*.sh; do\n  [ -e \"$t\" ] || continue\n  echo \"== $t\"\n  sh \"$t\"\ndone\necho ok\n";
 
 fn git(dir: &Path, args: &[&str]) -> std::result::Result<String, String> {
     // The workspace belongs to the worker's user; the executor runs as root.
@@ -862,6 +1018,9 @@ mod tests {
         fn cancel(&mut self, id: &str) -> std::result::Result<(), RouterErr> {
             self.0.borrow_mut().cancelled.push(id.into());
             Ok(())
+        }
+        fn list(&mut self) -> std::result::Result<Vec<Value>, RouterErr> {
+            Ok(self.0.borrow().jobs.values().cloned().collect())
         }
     }
 
@@ -1169,6 +1328,47 @@ mod tests {
         e.tick();
         assert_eq!(e.rec(&j).code.as_deref(), Some("effector_failed"));
         assert!(e.log.records().last().unwrap().why.contains("provider said no"));
+    }
+
+    #[test]
+    fn objective_reaches_job_goals_and_proposals_reach_the_inbox() {
+        let mut e = env(0.0, &[]);
+        std::fs::write(e.home.join("goal.txt"), "Generate real net profit.").unwrap();
+        e.cfg.objective_files = vec![e.home.join("goal.txt")];
+        e.cfg.proposal_origins = vec!["objective".into()];
+        e.act(Action::LocalWork { description: "x".into() });
+        let report = "Findings.\n```opportunity\n{\"title\":\"OCR API\",\"description\":\"pdf ocr\",\"payment\":{\"rail\":\"x402\",\"payee\":\"0x2222222222222222222222222222222222222222\",\"resource\":\"https://ocr.example.com/v1\",\"price_usd\":0.02}}\n```";
+        {
+            let mut r = e.router.0.borrow_mut();
+            r.jobs.insert("jobj".into(), json!({"id": "jobj", "state": "done", "origin": "objective", "report": report}));
+            r.jobs.insert("jother".into(), json!({"id": "jother", "state": "done", "origin": "nightly", "report": report}));
+        }
+        e.tick();
+        assert!(e.router.0.borrow().submitted[0]["goal"].as_str().unwrap().contains("The node's objective, verbatim"));
+        assert!(e.router.0.borrow().submitted[0]["goal"].as_str().unwrap().contains("Generate real net profit."));
+        let inbox = std::fs::read_to_string(e.home.join("inbox.jsonl")).unwrap();
+        assert_eq!(inbox.lines().count(), 1, "only the configured origin, once");
+        assert!(inbox.contains("router:jobj") && inbox.contains("OCR API"));
+        e.tick();
+        assert_eq!(std::fs::read_to_string(e.home.join("inbox.jsonl")).unwrap().lines().count(), 1, "harvested once");
+    }
+
+    #[test]
+    fn expose_service_registers_a_gateway_route_when_there_is_a_public_endpoint() {
+        let mut e = env(0.0, &[]);
+        e.cfg.public_base_url = "https://skynet.example.ts.net".into();
+        e.cfg.services_file = e.home.join("services.json");
+        let j = e.act(Action::ExposeService { name: "geo-api".into(), port: 443 });
+        let bad = e.act(Action::ExposeService { name: "Geo API".into(), port: 9000 });
+        e.tick();
+        assert!(e.router.0.borrow().submitted.is_empty(), "built in: no router job");
+        let r = e.rec(&j);
+        assert!(matches!(r.state, JobState::Done(ref s) if s.contains("https://skynet.example.ts.net/geo-api/")), "{r:?}");
+        let f: Value = serde_json::from_slice(&std::fs::read(e.home.join("services.json")).unwrap()).unwrap();
+        let p = f["services"]["geo-api"]["port"].as_u64().unwrap();
+        assert!((20_000..30_000).contains(&p));
+        assert_eq!(e.rec(&bad).code.as_deref(), Some("expose_refused"));
+        assert!(e.log.records().iter().any(|x| x.stage.as_deref() == Some("execute") && x.job.as_deref() == Some(j.as_str())));
     }
 
     #[test]

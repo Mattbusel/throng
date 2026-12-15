@@ -90,6 +90,15 @@ pub enum EconomyCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Add a proposed opportunity (JSON: title, description, payment {rail,
+    /// payee, resource, price_usd}, buyer_evidence, expected_margin,
+    /// capabilities_needed) to the inbox. The next tick judges it by the
+    /// node's own rules; nothing else happens.
+    Propose {
+        proposal_json: String,
+        #[arg(long, default_value = "cli")]
+        source: String,
+    },
     /// Run one action (JSON) through the policy now: allowed actions become a
     /// job and are logged; forbidden ones are logged and refused (exit 3).
     Act {
@@ -308,6 +317,16 @@ pub fn run_with(common: &Common, cmd: EconomyCmd, prep: impl FnOnce(Node) -> Nod
                     println!("#{} {} [{}] {v}{} {}", r.seq, crate::util::rfc3339(r.ts), r.strategy.clone().unwrap_or_default(), serde_json::to_string(&r.action)?, r.job.clone().unwrap_or_default());
                 }
             }
+            Ok(0)
+        }
+        EconomyCmd::Propose { proposal_json, source } => {
+            let mut p: crate::discovery::Proposal = serde_json::from_str(&proposal_json).context("proposal JSON")?;
+            if p.title.trim().is_empty() {
+                bail!("a proposal needs a title");
+            }
+            p.source = source;
+            crate::node::inbox_append(&home, &[p])?;
+            println!("added to {}", home.join("inbox.jsonl").display());
             Ok(0)
         }
         EconomyCmd::Jobs { tail, json } => {

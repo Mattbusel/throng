@@ -19,6 +19,7 @@ use crate::actions::{authorize, is_stopped, ActionLog, Contacts};
 use crate::config::Config;
 use crate::connectors::{self, SyncReport};
 use crate::coordinator::{Coordinator, FileCoordinator};
+pub use crate::discovery::Proposal;
 use crate::discovery::{self, Opportunity};
 use crate::executor::Executor;
 use crate::http::{CurlTransport, Http, Secret};
@@ -56,6 +57,28 @@ pub struct State {
     /// knew about epochs (unix seconds).
     #[serde(default)]
     pub epoch: u64,
+    /// Lines of `inbox.jsonl` already taken in.
+    #[serde(default)]
+    pub inbox_read: u64,
+}
+
+/// Append proposals to the node's opportunity inbox (`inbox.jsonl`). The
+/// next tick takes them in and judges them by the node's own rules.
+pub fn inbox_append(home: &Path, proposals: &[discovery::Proposal]) -> Result<usize> {
+    if proposals.is_empty() {
+        return Ok(0);
+    }
+    std::fs::create_dir_all(home)?;
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(home.join("inbox.jsonl"))?;
+    for p in proposals {
+        let mut p = p.clone();
+        if p.received_at == 0 {
+            p.received_at = now();
+        }
+        writeln!(f, "{}", serde_json::to_string(&p)?)?;
+    }
+    f.sync_data()?;
+    Ok(proposals.len())
 }
 
 /// What counts as the node's own: entries at or after the epoch that its
@@ -223,6 +246,12 @@ impl Node {
                 }
             }
         }
+        // proposals stay until they are judged; the connectors do not re-find them
+        for p in prev.iter().filter(|p| p.source == "proposal") {
+            if !ops.iter().any(|o| o.id == p.id) {
+                ops.push(p.clone());
+            }
+        }
         discovery::rank(&mut ops);
         if let Some(x) = &self.cfg.x402 {
             let mut done = 0;
@@ -230,7 +259,8 @@ impl Node {
                 if done >= d.validate_top {
                     break;
                 }
-                if o.source != "x402-bazaar" || o.validation.is_some() || o.rejected.is_some() || o.category == "other" {
+                let proposal = o.source == "proposal" && o.incumbent.is_some();
+                if !(o.source == "x402-bazaar" || proposal) || o.validation.is_some() || o.rejected.is_some() || (o.category == "other" && !proposal) {
                     continue;
                 }
                 done += 1;
@@ -242,6 +272,53 @@ impl Node {
         }
         discovery::rank(&mut ops);
         ops
+    }
+
+    /// New proposals from `inbox.jsonl` become opportunities, judged by the
+    /// node's own rules: an x402 proposal naming an incumbent payee is
+    /// validated on-chain like a connector-found one; anything it cannot
+    /// validate stays listed and never becomes a strategy.
+    fn take_inbox(&self, policy: &Policy, state: &mut State, mut ops: Vec<Opportunity>, notes: &mut Vec<String>) -> Result<Vec<Opportunity>> {
+        let text = std::fs::read_to_string(self.path("inbox.jsonl")).unwrap_or_default();
+        let lines: Vec<&str> = text.lines().collect();
+        if (lines.len() as u64) <= state.inbox_read {
+            return Ok(ops);
+        }
+        let mut added = 0;
+        let mut checked = 0;
+        for l in &lines[state.inbox_read as usize..] {
+            let Ok(p) = serde_json::from_str::<discovery::Proposal>(l) else {
+                notes.push("inbox: skipped a line that is not a proposal".into());
+                continue;
+            };
+            let mut o = discovery::proposal_opportunity(&p, now());
+            if ops.iter().any(|x| x.id == o.id) {
+                continue;
+            }
+            if let (Some(x), true) = (&self.cfg.x402, o.rejected.is_none() && o.incumbent.is_some() && checked < self.cfg.discovery.validate_top) {
+                if policy.evaluate(&Action::FetchPublic { platform: "base".into(), url: x.rpc_url.clone() }, &Ctx::default()).is_allow() {
+                    checked += 1;
+                    if let Err(e) = discovery::validate_x402(&self.http, &x.rpc_url, self.cfg.discovery.validate_blocks, &mut o) {
+                        notes.push(format!("validate {}: {e:#}", o.id));
+                    }
+                }
+            }
+            notes.push(format!(
+                "inbox: {} \"{}\" from {}: {}",
+                o.id,
+                o.title,
+                p.source,
+                if o.validated() { "validated".to_string() } else { o.rejected.clone().unwrap_or_else(|| "not validated yet".into()) }
+            ));
+            ops.push(o);
+            added += 1;
+        }
+        state.inbox_read = lines.len() as u64;
+        if added > 0 {
+            discovery::rank(&mut ops);
+            write_json_atomic(&self.path("opportunities.json"), &ops)?;
+        }
+        Ok(ops)
     }
 
     pub fn tick(&mut self, opts: &TickOptions) -> Result<TickReport> {
@@ -297,6 +374,7 @@ impl Node {
         } else {
             prev
         };
+        let ops = self.take_inbox(&policy, &mut state, ops, &mut rep.discovery)?;
         rep.opportunities = ops.len();
         rep.validated = ops.iter().filter(|o| o.validated()).count();
 

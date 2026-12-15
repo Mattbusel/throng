@@ -15,6 +15,7 @@ throng economy status [--json]
 throng economy ledger [--since YYYY-MM-DD] [--json]
 throng economy opportunities [--top N] [--json]
 throng economy actions [--tail N] [--json]      # every action taken or refused
+throng economy jobs [--tail N] [--json]         # jobs and their outcomes
 throng economy act '<action JSON>' [--strategy S] [--why TEXT]   # exit 0 ran, 3 forbidden
 throng economy policy '<action JSON>'           # judge only: exit 0 allow, 3 forbid
 throng economy stop [--reason TEXT]             # emergency stop: reads only
@@ -44,7 +45,11 @@ nothing stays resident.
 5. **Acting.** Every planned step goes through the policy. Allowed steps run
    at once as jobs for authorized workers; forbidden steps are refused. Both
    go into the actions log. Nothing waits on a person.
-6. `status.json` and a `journal.log` line are written.
+6. **Executing** (when `[executor]` is configured): outcomes of jobs running
+   on throng's router come back, and queued jobs go out (see
+   [The executor](#the-executor)). Each strategy step carries its job's
+   outcome, so the next tick sees what really happened.
+7. `status.json` and a `journal.log` line are written.
 
 With the emergency stop set (`STOP` in the home), a tick still syncs the
 ledger and discovers, and takes no action.
@@ -60,7 +65,26 @@ put in; spendable, never earnings, never net).
 
     net = settled USD income + refunds + fees + costs
 
-Pending income is shown apart and is not net. Each entry carries its source,
+Pending income is shown apart and is not net.
+
+### What the node earned: the epoch
+
+The ledger reads whole accounts, so it also holds money the company had or
+earned before and apart from the node. None of that is the node's. Its score
+and its spendable balance count only:
+
+* entries at or after `epoch` (top-level in `economy.toml`, RFC 3339; unset:
+  the first 0.5.5 tick, kept in `state.json`)
+* that its own strategies earned or spent (the entry's strategy tag is one of
+  the node's strategies: Stripe metadata `strategy`, `throng_strategy` or
+  `channel` set by the node), or that are its own model calls (`model:*`) or
+  its own spending (`spend:node`);
+* plus owner seed capital (`contribution`, never net).
+
+Everything else (company income and costs, `x402` transfers to the wallet
+that no strategy is tagged on, Apify plan costs) is reported as company totals
+for context only and never becomes spendable. `status` shows both: "earned by
+throng since <epoch>" and "company totals, all time (context only)". Each entry carries its source,
 a unique external id (re-reads are deduplicated on source, id and settled
 state), the strategy tag it is attributed to, and the evidence to re-read it.
 
@@ -173,7 +197,7 @@ the same torn-tail repair and tail anchor.
 **Spendable balance (bootstrap).** If the node makes money it may spend it;
 if it does not, it has no cash.
 
-    spendable = max(0, realized net + seed capital)
+    spendable = max(0, realized net since the epoch, attributable to the node + seed capital)
 
 Realized net already includes every cost and every past spend (a spend is
 written to the ledger as a `spend:node` cost the moment its job is
@@ -207,6 +231,67 @@ The only way an action reaches a worker is a `Cleared` value, which only
 action through the same path (for workers and operators); `throng economy
 policy '<json>'` only judges it.
 
+## The executor
+
+Without it, allowed jobs are only written to `jobs.jsonl`. With it, every
+tick sends them to throng-router's control API on the same router and records
+what came back:
+
+```toml
+[executor]
+router_url = "http://127.0.0.1:7788"         # loopback or private addresses only
+token_file = "/etc/throng/api_token"          # the control API's bearer token
+constraints_files = ["/etc/throng-objective/commercial-rules.md"]
+local_work = "auto"                           # code | research | auto
+workspace_dir = "/srv/throng-economy/workspace"   # one git repo per strategy
+workspace_owner = "throngw"                   # the worker's user
+needs = []                                    # toolchains a worker must have
+prepare_outward = true
+capabilities = []                             # e.g. "public_inbound_endpoint"
+max_dispatch_per_tick = 4
+max_running = 4
+
+[executor.effectors]                          # tools that perform side effects
+# "send_message:email" = "/usr/libexec/throng/send-email"
+```
+
+`crates/economy/openwrt/install.sh` adds the first two lines when
+`THRONG_ECONOMY_ROUTER_URL` is set.
+
+A job's life in `jobs.jsonl`: `queued` (the policy cleared it) ->
+`dispatched` (a router job id) -> `done` (a result and artifacts under
+`artifacts/<job>/`: the router's report, the verified patch, its log) or
+`failed` (a machine-readable `code` and the reason). `throng economy jobs`
+lists them; `status.json` carries the counts, the latest outcomes and, per
+strategy step, its job's outcome.
+
+Before a queued job goes out, the policy judges it again as things stand then
+(the stop, limits, the balance, opt-outs); a job it now forbids fails with
+`forbidden_at_execution` and the refusal is logged.
+
+| action | what the executor does |
+|---|---|
+| `local_work` | a router job whose goal is the description plus the standing constraints (the limits it was cleared under, the constraints files, and "no outward action, no spending"). `code`: workers change the strategy's workspace repo and the change is accepted only when throng's engine verified it; the patch is committed to the workspace. `research`: a report written on the router. |
+| `expose_service`, `publish_listing`, `set_price`, `submit_work`, `send_message`, `create_account`, `accept_terms`, `deliver`, `spend`, `move_money` | a router research job prepares it (it checks the platform and details, may refine free text) and ends with an `effect` block. The router agent has no credentials and no tool with outward effects. The **policy gate** then checks the effect: it must be the cleared action (same kind, platform, recipients, identity, destination and price; amounts only lower), and the policy must allow it now, judged without counting the job's own reservation twice. Only then does the configured effector (a local executable that gets `{"job","strategy","action"}` on stdin) perform it. Every gate decision is appended to the actions log with `stage: execute`. |
+| reads, model calls | not jobs (`not_executable`): the node makes them itself |
+
+Failure codes: `missing_capability:effector:<kind>[:<platform>]` (no tool
+performs it here; nothing was done), `missing_capability:public_inbound_endpoint`
+(`expose_service` on a node behind the owner's NAT; the executor never opens
+ports or builds tunnels), `forbidden_at_execution`, `effect_mismatch`,
+`declined_by_agent`, `no_effect`, `effector_failed`, `router_rejected`,
+`router_failed`, `router_cancelled`, `router_lost_job`, `timeout`, `stopped`.
+An unreachable router leaves jobs queued for the next tick.
+
+A spend is booked as a cost when its job is queued, so queued spends cannot
+add up past the balance. If it never happens (refused, failed, no tool), the
+executor books `spend:node` `<job>:released` and the money is spendable again.
+A message marks its recipient when queued and stays marked even if sending
+fails (no second message to someone who may have got the first).
+
+With the emergency stop set, the executor sends nothing, cancels the jobs
+running on the router (`stopped`) and leaves queued jobs queued.
+
 ## The coordinator interface
 
 ```rust
@@ -217,11 +302,10 @@ pub trait Coordinator {
 }
 ```
 
-The built-in `FileCoordinator` appends jobs to `jobs.jsonl`; authorized
-workers append `{"ev":"done"|"failed","id":..}` to the same file. The router
-coordinator implements the same trait by sending each job as a task to an
-enrolled worker. A job always carries the action and the limits it was
-cleared under.
+The built-in `FileCoordinator` appends jobs to `jobs.jsonl`; the executor
+(or any authorized worker) appends `{"ev":"dispatched"|"done"|"failed","id":..}`
+to the same file. A job always carries the action, the limits it was cleared
+under and what the node reserved for it.
 
 ## Threat model
 
@@ -270,7 +354,8 @@ the ledger.
 | `actions.jsonl` | every action taken or refused (hash chain) |
 | `contacts.json` | recipient history; opt-outs are permanent |
 | `STOP` | the emergency stop |
-| `jobs.jsonl` | jobs for workers (event log) |
+| `jobs.jsonl` | jobs and their outcomes (event log) |
+| `artifacts/<job>/` | what a job produced: router report, verified patch, router log, effector output |
 | `state.json` | connector cursors, strategies, tick counters, ledger and actions anchors |
 | `opportunities.json` | the last ranked discovery pass with evidence |
 | `status.json` | what `status` and the CGI endpoint serve |
@@ -281,8 +366,14 @@ the ledger.
 
 * Apify Store, RapidAPI and Zyla publish no earnings API the node can read, so
   income there is not in the ledger and strategies there are not started.
-* The node decides, limits and logs outward work; building and running an
-  endpoint, sending a message or making a payment is done by the worker that
-  takes the job.
+* The node decides, limits and logs outward work. Building runs on the
+  router's workers; an outward side effect happens only through an effector
+  configured for it, after the gate. A node with no effectors (the default)
+  performs no outward action at all: those jobs fail with
+  `missing_capability:...`.
+* Income counts for the node only when it is tagged with one of its
+  strategies. x402 payments to a wallet the company already uses carry no
+  strategy, so they count only once a strategy gets its own attribution
+  (Stripe metadata, or its own payTo).
 * Validation looks at one day of the top payee's payments; a category with
   several busy sellers is undercounted.
