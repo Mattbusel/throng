@@ -175,6 +175,8 @@ fn handle(core: &Arc<Core>, s: &mut std::net::TcpStream) {
         ("POST", ["api", "jobs", id, "cancel"]) => (200, query(core, "cancel", Some(id), true, "admin")),
         ("POST", ["api", "invite"]) => (200, query(core, "invite", Some(&String::from_utf8_lossy(&req.body)), true, "admin")),
         ("POST", ["api", "revoke", who]) => (200, query(core, "revoke", Some(who), true, "admin")),
+        ("POST", ["api", "x402", "settle"]) => crate::services::settle_own(core, &req.body),
+        ("POST", ["api", "x402", "verify"]) => crate::services::verify_own(core, &req.body),
         _ => (404, json!({"error": "not found"})),
     };
     let _ = write_response(s, code, "application/json", serde_json::to_string_pretty(&body).unwrap_or_default().as_bytes());

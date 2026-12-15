@@ -394,14 +394,26 @@ impl Builtins<'_> {
     }
 
     /// `builtin:usdc-base`: a `spend` on `base` from the node's operations
-    /// wallet (see [`crate::spend`]); the destination is the plan's `to`.
+    /// wallet (see [`crate::spend`]), gasless. The plan names either an
+    /// x402-priced API to pay (`x402_url`, optional `method` and `body`), or
+    /// a destination address (`to`) for a plain USDC payment.
     fn usdc(&self, job: &str, a: &Action, plan: Option<&Value>) -> Result<String> {
         let Action::Spend { platform, usd, .. } = a else { bail!("builtin:usdc-base performs spend actions only") };
-        if !platform.eq_ignore_ascii_case("base") {
-            bail!("builtin:usdc-base spends on base only");
+        if !platform.eq_ignore_ascii_case("base") && !platform.eq_ignore_ascii_case("x402") {
+            bail!("builtin:usdc-base spends USDC on Base (platform base or x402)");
         }
-        let to = plan.and_then(|p| p["to"].as_str()).ok_or_else(|| anyhow!("no destination: the plan must name `to` (an address on Base)"))?;
+        let plan = plan.ok_or_else(|| anyhow!("no plan: name x402_url (an x402 API to pay) or to (an address on Base)"))?;
         let i = crate::spend::Instrument { cfg: &self.cfg.spend, net: self.net };
+        if let Some(url) = plan["x402_url"].as_str() {
+            if !url.starts_with("https://") {
+                bail!("x402_url must be https");
+            }
+            let (code, body, receipt) = i.x402_pay(plan["method"].as_str().unwrap_or("GET"), url, plan["body"].as_str(), *usd, job)?;
+            let p = self.home.join("artifacts").join(job).join("x402-response.txt");
+            let _ = crate::util::write_atomic(&p, body.as_bytes());
+            return Ok(json!({"ok": (200..300).contains(&code), "status": code, "paid": !receipt.is_empty(), "response": format!("artifacts/{job}/x402-response.txt")}).to_string());
+        }
+        let to = plan["to"].as_str().ok_or_else(|| anyhow!("the plan must name x402_url or to"))?;
         let tx = i.transfer(to, *usd, job)?;
         Ok(json!({"ok": true, "tx": tx, "to": to, "usd": usd}).to_string())
     }

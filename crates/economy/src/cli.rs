@@ -161,6 +161,16 @@ pub enum EconomyCmd {
         #[arg(long)]
         to: Option<u32>,
     },
+    /// The node's operations wallet: address, USDC balance, and its journal
+    /// (transfers, sweeps to the owner, x402 payments). `--verify-signing`
+    /// asks the facilitator to verify a $0.01 authorization to the sweep
+    /// address without settling it (proves the signing, spends nothing).
+    OpsWallet {
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        verify_signing: bool,
+    },
     /// The credential broker (root service).
     Broker {
         #[command(subcommand)]
@@ -590,6 +600,45 @@ pub fn run_with(common: &Common, cmd: EconomyCmd, prep: impl FnOnce(Node) -> Nod
             let lib = crate::capabilities::Library { cfg: &cfg.executor.library, home: &home };
             let v = lib.rollback(&name, to, "by hand")?;
             println!("{name}: active version is now v{v}");
+            Ok(0)
+        }
+        EconomyCmd::OpsWallet { json, verify_signing } => {
+            let cfg = Config::load(&home)?;
+            let sp = &cfg.executor.spend;
+            let net = crate::effectors::CurlNet;
+            let i = crate::spend::Instrument { cfg: sp, net: &net };
+            let key = crate::spend::load_key(&sp.key_file)?;
+            let addr = crate::spend::address_of(&key);
+            let bal = i.balance().map(|b| format!("${b:.2}")).unwrap_or_else(|e| format!("unknown ({e})"));
+            let ev = i.events();
+            let sum = |k: &str| ev.iter().filter(|e| e["event"] == k).map(|e| e["usd"].as_f64().unwrap_or(0.0)).sum::<f64>();
+            if verify_signing {
+                println!("{}", i.verify_signing()?);
+                return Ok(0);
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&json!({"address": addr, "enabled": sp.enabled, "balance": bal, "events": ev}))?);
+                return Ok(0);
+            }
+            println!(
+                "ops wallet {addr} on Base: USDC {bal}; spending {} (caps ${}/tx, ${}/day; buffer ${}, sweeps to {})",
+                if sp.enabled { "on" } else { "off" },
+                sp.max_tx_usd,
+                sp.max_day_usd,
+                sp.buffer_usd,
+                sp.sweep_to
+            );
+            println!("totals: swept ${:.2}, transfers ${:.2}, x402 payments ${:.2}", sum("sweep"), sum("transfer"), sum("x402_pay"));
+            for e in ev.iter().rev().take(15) {
+                println!(
+                    "  {} {:9} ${:.4} {} {}",
+                    crate::util::rfc3339(e["ts"].as_u64().unwrap_or(0)),
+                    e["event"].as_str().unwrap_or(""),
+                    e["usd"].as_f64().unwrap_or(0.0),
+                    e["to"].as_str().or(e["url_host"].as_str()).unwrap_or(""),
+                    e["tx"].as_str().unwrap_or("")
+                );
+            }
             Ok(0)
         }
         EconomyCmd::Broker { cmd } => match cmd {

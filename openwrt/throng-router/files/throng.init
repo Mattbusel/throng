@@ -102,7 +102,7 @@ start_service() {
 	config_load throng
 	local enabled name port wan_open public api_bind api_port state akey okey gkey planner
 	local attempts jb db nd mpj ms tt mdns fetch ws fap browser jail mem nice lan_ip api_ip abase obase gbase svc_port
-	local tries jretries rbase rmax paytonet payto facil cdpid cdpsecret puburl svcname
+	local tries jretries rbase rmax paytonet payto facil cdpid cdpsecret puburl svcname opsto opsshare
 	config_get_bool enabled main enabled 0
 	[ "$enabled" = 1 ] || return 0
 	config_get name main name router
@@ -146,6 +146,8 @@ start_service() {
 	config_get cdpsecret main cdp_key_secret
 	config_get puburl main public_url
 	config_get svcname main service_name
+	config_get opsto main x402_ops_pay_to
+	config_get opsshare main x402_ops_share 0
 
 	. /lib/functions/network.sh
 	network_get_ipaddr lan_ip lan
@@ -215,6 +217,8 @@ start_service() {
 	json_add_string cdp_key_secret_file "$RUN/cdp_key_secret"
 	json_add_string public_url "$puburl"
 	json_add_string service_name "$svcname"
+	json_add_string ops_pay_to "$opsto"
+	json_add_double ops_share "$opsshare"
 	json_close_object
 	json_add_object fetch
 	json_add_boolean enabled "$fetch"

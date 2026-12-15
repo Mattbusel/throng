@@ -2,6 +2,15 @@
 
 Release notes come from this file: the release job publishes the section whose heading matches the tag (`## 0.2.0` for `v0.2.0`).
 
+## 0.5.9 (2026-12-15)
+
+The Economic Node can now pay for things with money it earned, without anyone funding it and without access to the owner's wallet.
+
+- **Its own operations wallet, funded by its own income.** throng-router's gateway names the node's operations wallet as the payee on a configured share of its x402 payment requests (UCI `x402_ops_pay_to`, `x402_ops_share`; 0.2 is every fifth request) and accepts payments to either wallet. The node reads that wallet's income like the owner's and attributes it to the strategy whose route was paid; transfers between the two wallets are never income. Each tick, everything above `buffer_usd` (default $25) is swept to the owner's payout wallet, which must be one of the policy's payout destinations.
+- **No gas needed.** Transfers, sweeps and payments are EIP-3009 authorizations signed on the node and settled by an x402 facilitator, which pays the gas: the wallet holds only USDC. The router's control API settles the node's own authorizations (`POST /api/x402/settle`, and `/api/x402/verify` to check one without settling).
+- **Paying x402 APIs.** `builtin:usdc-base` pays an x402-priced API (the plan's `x402_url`, x402 versions 1 and 2) or sends USDC to an address (`to`), only after the policy gate cleared the `spend` against the spendable balance, and within the wallet's own caps (default $5 per transaction, $20 per day).
+- `throng economy ops-wallet` shows the address, balance and every movement (transfers, sweeps, x402 payments); `--verify-signing` has the facilitator verify a signed authorization without settling it.
+
 ## 0.5.8 (2026-12-15, hotfix)
 
 Fixes for jobs that failed because of the node's own infrastructure rather than their work.

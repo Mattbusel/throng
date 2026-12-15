@@ -490,7 +490,7 @@ Rules the broker applies whatever the client asks are listed in the 0.5.7 change
 |---|---|---|
 | `send_message:email` (or `:gmail`) | `builtin:gmail` | through the broker; `executor.email.gmail_from` must contain the identity |
 | `create_account` | `builtin:browser-signup` | `[executor.signup] mailbox` (plus addresses `user+<platform>@domain`), `contact_name`; the agent's `plan`: `signup_url`, `steps` with `{email}`, `{password}`, `{company}`, `{name}`, `{address}` |
-| `spend:base` | `builtin:usdc-base` | `[executor.spend]`: `enabled` (default false), `key_file`, `rpc_url`, `max_tx_usd`, `max_day_usd`, `buffer_usd`, `sweep_to`, `denylist` |
+| `spend:base` (or `spend:x402`) | `builtin:usdc-base` | gasless USDC from the operations wallet: the plan's `x402_url` (pay an x402 API) or `to`. `[executor.spend]`: `enabled` (default false), `key_file`, `rpc_url`, `max_tx_usd`, `max_day_usd`, `buffer_usd`, `sweep_to` (must be a payout destination), `denylist`, `router_url`, `router_token_file`. Funding: router UCI `x402_ops_pay_to` (the wallet's address, `throng economy ops-wallet`) and `x402_ops_share` |
 
 ## The coordinator interface
 

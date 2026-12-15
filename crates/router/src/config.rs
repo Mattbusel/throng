@@ -119,6 +119,12 @@ pub struct X402Cfg {
     pub public_url: String,
     /// Name shown in discovery documents.
     pub service_name: String,
+    /// The node's own operations wallet: this share of the gateway's payment
+    /// requests (every 1/share-th challenge) names it as `payTo`, so the
+    /// node funds its own spending from its income without any access to
+    /// the owner's wallet. Empty or 0: everything goes to `pay_to`.
+    pub ops_pay_to: String,
+    pub ops_share: f64,
 }
 
 impl Default for X402Cfg {
@@ -131,6 +137,8 @@ impl Default for X402Cfg {
             cdp_key_secret_file: String::new(),
             public_url: String::new(),
             service_name: String::new(),
+            ops_pay_to: String::new(),
+            ops_share: 0.0,
         }
     }
 }

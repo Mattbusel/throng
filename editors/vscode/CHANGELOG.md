@@ -2,6 +2,10 @@
 
 Each version ships the throng binary of the same version inside the extension. The full release notes are in the [main changelog](https://github.com/Mattbusel/throng/blob/main/CHANGELOG.md).
 
+## 0.5.9 (2026-12-15)
+
+- The Economic Node gets its own USDC wallet, funded by a share of the payments its services receive, with anything above a small buffer swept to the owner automatically. It can pay for x402-priced APIs and send USDC within strict per-payment and per-day limits, only from money it earned, and needs no ETH for gas.
+
 ## 0.5.8 (2026-12-15, hotfix)
 
 - Router coordinators no longer fail a job when a busy worker turns its tasks away (for example right after the coordinator restarts); the tasks wait a minute and go to a worker with a free slot.

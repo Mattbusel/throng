@@ -20,9 +20,14 @@
 //!   bypass, the instrument itself, or a destination on the denylist;
 //! * the key file is root 0600 and is never the payout wallet's key.
 //!
-//! Every transfer is an EIP-1559 USDC `transfer(to, amount)` signed here and
-//! sent through the configured RPC; the journal records the tx hash, and the
-//! ledger books it as a cost tagged with the strategy (by the executor).
+//! Transfers are gasless: the wallet signs an EIP-3009
+//! `transferWithAuthorization` and the router's x402 facilitator settles it
+//! and pays the gas, so the wallet never needs ETH. x402-priced APIs are paid
+//! the same way (the seller's facilitator settles). Funding: the gateway
+//! names this wallet as `payTo` on a share of its payment requests
+//! (`x402_ops_share`), and every tick sweeps the balance above `buffer_usd`
+//! to the owner's payout wallet. The journal records every movement; the
+//! ledger books spends as costs tagged with the strategy (by the executor).
 
 use crate::effectors::{keccak, Net};
 use crate::http::Secret;
@@ -48,6 +53,14 @@ pub struct SpendCfg {
     pub sweep_to: String,
     pub denylist: Vec<String>,
     pub journal: PathBuf,
+    /// Gasless transfers: the node signs an EIP-3009 authorization and the
+    /// router's x402 facilitator settles it (and pays the gas), so the wallet
+    /// needs no ETH. The router control API and its token file.
+    pub router_url: String,
+    pub router_token_file: PathBuf,
+    /// EIP-712 domain of USDC on this chain.
+    pub usdc_name: String,
+    pub usdc_version: String,
 }
 
 impl Default for SpendCfg {
@@ -64,6 +77,10 @@ impl Default for SpendCfg {
             sweep_to: String::new(),
             denylist: vec![],
             journal: PathBuf::from("/etc/throng-economy/ops-wallet.jsonl"),
+            router_url: "http://127.0.0.1:7788".into(),
+            router_token_file: PathBuf::from("/etc/throng/api_token"),
+            usdc_name: "USD Coin".into(),
+            usdc_version: "2".into(),
         }
     }
 }
@@ -238,28 +255,211 @@ impl Instrument<'_> {
         Ok(())
     }
 
-    /// Sends `usd` of USDC to `to`. Returns the tx hash.
+    /// Sends `usd` of USDC to `to` without gas: an EIP-3009 authorization
+    /// signed here, settled by the router's x402 facilitator. Returns the tx hash.
     pub fn transfer(&self, to: &str, usd: f64, job: &str) -> Result<String> {
         let key = load_key(&self.cfg.key_file)?;
         let me = address_of(&key);
         self.check(to, usd, &me)?;
-        let amount = (usd * 1e6).round() as u128;
-        let usdc = hex_to_bytes(&self.cfg.usdc)?;
-        let data = transfer_data(to, amount)?;
-        let nonce = u64::from_str_radix(self.rpc("eth_getTransactionCount", json!([me, "pending"]))?.as_str().unwrap_or("0x0").trim_start_matches("0x"), 16)?;
-        let base = u128::from_str_radix(self.rpc("eth_gasPrice", json!([]))?.as_str().unwrap_or("0x0").trim_start_matches("0x"), 16)?;
-        let prio = u128::from_str_radix(self.rpc("eth_maxPriorityFeePerGas", json!([]))?.as_str().unwrap_or("0x0").trim_start_matches("0x"), 16).unwrap_or(1_000_000);
-        let est = self.rpc("eth_estimateGas", json!([{"from": me, "to": self.cfg.usdc, "data": hx(&data)}]))?;
-        let gas = u64::from_str_radix(est.as_str().unwrap_or("0x0").trim_start_matches("0x"), 16)? * 12 / 10;
-        let tx = Tx { chain_id: self.cfg.chain_id, nonce, max_priority: prio, max_fee: base * 2 + prio, gas, to: usdc, data };
-        let raw = tx.sign(&key)?;
-        let hash = self.rpc("eth_sendRawTransaction", json!([hx(&raw)]))?.as_str().unwrap_or("").to_string();
-        let rec = json!({"event": "transfer", "day": crate::util::day(crate::util::now()), "ts": crate::util::now(), "to": to, "usd": usd, "tx": hash, "job": job});
+        let tx = self.gasless(&key, to, (usd * 1e6).round() as u128)?;
+        self.journal(json!({"event": "transfer", "to": to, "usd": usd, "tx": tx, "job": job}))?;
+        Ok(tx)
+    }
+
+    fn journal(&self, mut rec: Value) -> Result<()> {
         use std::io::Write;
+        rec["day"] = json!(crate::util::day(crate::util::now()));
+        rec["ts"] = json!(crate::util::now());
         let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&self.cfg.journal)?;
         writeln!(f, "{rec}")?;
-        Ok(hash)
+        Ok(())
     }
+
+    fn requirements(&self, to: &str, amount: u128) -> Value {
+        json!({"scheme": "exact", "network": format!("eip155:{}", self.cfg.chain_id), "asset": self.cfg.usdc, "amount": amount.to_string(), "payTo": to,
+            "maxTimeoutSeconds": 300, "extra": {"name": self.cfg.usdc_name, "version": self.cfg.usdc_version}})
+    }
+
+    fn gasless(&self, key: &k256::ecdsa::SigningKey, to: &str, amount: u128) -> Result<String> {
+        let req = self.requirements(to, amount);
+        let payload = payment_payload(key, &req, self.cfg.chain_id, crate::util::now())?;
+        let token = std::fs::read_to_string(&self.cfg.router_token_file).with_context(|| format!("router token {}", self.cfg.router_token_file.display()))?;
+        let v = local_post(&self.cfg.router_url, "/api/x402/settle", token.trim(), &json!({"paymentPayload": payload, "paymentRequirements": req}))?;
+        v["transaction"].as_str().filter(|t| !t.is_empty()).map(String::from).ok_or_else(|| anyhow!("settlement failed: {}", v["error"].as_str().unwrap_or("no transaction")))
+    }
+
+    /// The wallet's USDC balance (USD).
+    pub fn balance(&self) -> Result<f64> {
+        let key = load_key(&self.cfg.key_file)?;
+        let me = address_of(&key);
+        let data = format!("0x70a08231000000000000000000000000{}", me.trim_start_matches("0x").to_ascii_lowercase());
+        let r = self.rpc("eth_call", json!([{"to": self.cfg.usdc, "data": data}, "latest"]))?;
+        let v = u128::from_str_radix(r.as_str().unwrap_or("0x0").trim_start_matches("0x").trim_start_matches('0').max("0"), 16).unwrap_or(0);
+        Ok(v as f64 / 1e6)
+    }
+
+    /// Everything above the buffer goes to the owner's wallet (gasless).
+    pub fn sweep(&self) -> Result<Option<(f64, String)>> {
+        if !self.cfg.enabled || hex_to_bytes(&self.cfg.sweep_to).map(|b| b.len()).unwrap_or(0) != 20 {
+            return Ok(None);
+        }
+        let bal = self.balance()?;
+        let excess = ((bal - self.cfg.buffer_usd) * 1e6).floor() / 1e6;
+        if excess < 1.0 {
+            return Ok(None);
+        }
+        let key = load_key(&self.cfg.key_file)?;
+        let tx = self.gasless(&key, &self.cfg.sweep_to, (excess * 1e6).round() as u128)?;
+        self.journal(json!({"event": "sweep", "to": self.cfg.sweep_to, "usd": excess, "tx": tx, "balance_before": bal}))?;
+        Ok(Some((excess, tx)))
+    }
+
+    /// Pays an x402-priced HTTP API from the wallet (the seller's facilitator
+    /// settles, so no gas): one request, at most `max_usd`, within the caps.
+    /// Returns (status, body, settlement header).
+    pub fn x402_pay(&self, method: &str, url: &str, body: Option<&str>, max_usd: f64, job: &str) -> Result<(u16, String, String)> {
+        let key = load_key(&self.cfg.key_file)?;
+        let me = address_of(&key);
+        let b = body.map(|b| b.as_bytes());
+        let ct = vec![("Content-Type".to_string(), "application/json".to_string())];
+        let (code, hs, out) = crate::broker::fetch(method, url, &ct, b)?;
+        if code != 402 {
+            return Ok((code, String::from_utf8_lossy(&out).into_owned(), String::new()));
+        }
+        let hdr = hs.iter().find(|(k, _)| k == "payment-required").map(|(_, v)| v.clone());
+        let pr: Value = hdr
+            .and_then(|h| {
+                use base64::Engine;
+                base64::engine::general_purpose::STANDARD.decode(h.trim()).ok()
+            })
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .or_else(|| serde_json::from_slice(&out).ok())
+            .ok_or_else(|| anyhow!("402 without readable payment terms"))?;
+        let version = pr["x402Version"].as_u64().unwrap_or(1);
+        let chain = format!("eip155:{}", self.cfg.chain_id);
+        let req = pr["accepts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|a| {
+                a["scheme"] == "exact" && (a["network"].as_str() == Some(chain.as_str()) || a["network"] == "base") && a["asset"].as_str().is_some_and(|x| x.eq_ignore_ascii_case(&self.cfg.usdc))
+            })
+            .cloned()
+            .ok_or_else(|| anyhow!("no USDC-on-Base exact terms in the 402"))?;
+        let amount: u128 = req["amount"].as_str().or(req["maxAmountRequired"].as_str()).and_then(|a| a.parse().ok()).ok_or_else(|| anyhow!("terms without an amount"))?;
+        let usd = amount as f64 / 1e6;
+        if usd > max_usd + 1e-9 {
+            bail!("the API asks ${usd:.4}, more than the cleared ${max_usd:.4}");
+        }
+        let to = req["payTo"].as_str().unwrap_or("").to_string();
+        self.check(&to, usd, &me)?;
+        let mut req2 = req.clone();
+        req2["amount"] = json!(amount.to_string());
+        let payload = payment_payload(&key, &req2, self.cfg.chain_id, crate::util::now())?;
+        use base64::Engine;
+        let (hname, hval) = if version >= 2 {
+            ("PAYMENT-SIGNATURE", base64::engine::general_purpose::STANDARD.encode(json!({"x402Version": 2, "resource": pr["resource"], "accepted": req, "payload": payload["payload"]}).to_string()))
+        } else {
+            ("X-PAYMENT", base64::engine::general_purpose::STANDARD.encode(json!({"x402Version": 1, "scheme": "exact", "network": req["network"], "payload": payload["payload"]}).to_string()))
+        };
+        let mut h = ct.clone();
+        h.push((hname.to_string(), hval));
+        let (code2, hs2, out2) = crate::broker::fetch(method, url, &h, b)?;
+        let receipt = hs2.iter().find(|(k, _)| k == "payment-response" || k == "x-payment-response").map(|(_, v)| v.clone()).unwrap_or_default();
+        self.journal(json!({"event": "x402_pay", "url_host": url.split('/').nth(2), "usd": usd, "pay_to": to, "status": code2, "receipt": receipt.chars().take(400).collect::<String>(), "job": job}))?;
+        Ok((code2, String::from_utf8_lossy(&out2).into_owned(), receipt))
+    }
+
+    /// Asks the facilitator (through the router) to verify a $0.01
+    /// authorization to the sweep address, without settling: proves the
+    /// EIP-712 signing end to end and spends nothing.
+    pub fn verify_signing(&self) -> Result<String> {
+        let key = load_key(&self.cfg.key_file)?;
+        let req = self.requirements(&self.cfg.sweep_to, 10_000);
+        let payload = payment_payload(&key, &req, self.cfg.chain_id, crate::util::now())?;
+        let token = std::fs::read_to_string(&self.cfg.router_token_file)?;
+        let v = local_post(&self.cfg.router_url, "/api/x402/verify", token.trim(), &json!({"paymentPayload": payload, "paymentRequirements": req}))?;
+        Ok(v.to_string())
+    }
+
+    /// The journal (transfers, sweeps, x402 payments, routed income notes).
+    pub fn events(&self) -> Vec<Value> {
+        std::fs::read_to_string(&self.cfg.journal).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+    }
+}
+
+fn u256(v: u128) -> [u8; 32] {
+    let mut b = [0u8; 32];
+    b[16..].copy_from_slice(&v.to_be_bytes());
+    b
+}
+
+fn addr32(a: &str) -> Result<[u8; 32]> {
+    let x = hex_to_bytes(a)?;
+    if x.len() != 20 {
+        bail!("{a} is not an address");
+    }
+    let mut b = [0u8; 32];
+    b[12..].copy_from_slice(&x);
+    Ok(b)
+}
+
+/// EIP-712 digest of a USDC `TransferWithAuthorization` (EIP-3009).
+#[allow(clippy::too_many_arguments)]
+pub fn eip3009_digest(name: &str, version: &str, chain_id: u64, usdc: &str, from: &str, to: &str, value: u128, valid_after: u64, valid_before: u64, nonce: &[u8; 32]) -> Result<[u8; 32]> {
+    let dt = keccak(b"EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");
+    let mut d = dt.to_vec();
+    d.extend(keccak(name.as_bytes()));
+    d.extend(keccak(version.as_bytes()));
+    d.extend(u256(chain_id.into()));
+    d.extend(addr32(usdc)?);
+    let domain = keccak(&d);
+    let tt = keccak(b"TransferWithAuthorization(address from,address to,uint256 value,uint256 validAfter,uint256 validBefore,bytes32 nonce)");
+    let mut m = tt.to_vec();
+    m.extend(addr32(from)?);
+    m.extend(addr32(to)?);
+    m.extend(u256(value));
+    m.extend(u256(valid_after.into()));
+    m.extend(u256(valid_before.into()));
+    m.extend(nonce);
+    let st = keccak(&m);
+    let mut pre = vec![0x19, 0x01];
+    pre.extend(domain);
+    pre.extend(st);
+    Ok(keccak(&pre))
+}
+
+/// An x402 v2 payment payload for these terms, signed by `key`.
+pub fn payment_payload(key: &k256::ecdsa::SigningKey, req: &Value, chain_id: u64, now: u64) -> Result<Value> {
+    let from = address_of(key);
+    let to = req["payTo"].as_str().ok_or_else(|| anyhow!("terms without payTo"))?;
+    let asset = req["asset"].as_str().ok_or_else(|| anyhow!("terms without asset"))?;
+    let value: u128 = req["amount"].as_str().and_then(|a| a.parse().ok()).ok_or_else(|| anyhow!("terms without amount"))?;
+    let mut nonce = [0u8; 32];
+    getrandom::getrandom(&mut nonce).map_err(|e| anyhow!("random: {e}"))?;
+    let valid_before = now + req["maxTimeoutSeconds"].as_u64().unwrap_or(300).clamp(60, 3600);
+    let (name, version) = (req["extra"]["name"].as_str().unwrap_or("USD Coin"), req["extra"]["version"].as_str().unwrap_or("2"));
+    let digest = eip3009_digest(name, version, chain_id, asset, &from, to, value, 0, valid_before, &nonce)?;
+    let (sig, rec) = key.sign_prehash_recoverable(&digest).map_err(|e| anyhow!("sign: {e}"))?;
+    let mut sb = sig.to_bytes().to_vec();
+    sb.push(27 + rec.to_byte());
+    Ok(
+        json!({"x402Version": 2, "accepted": req, "payload": {"signature": hx(&sb), "authorization": {"from": from, "to": to, "value": value.to_string(), "validAfter": "0", "validBefore": valid_before.to_string(), "nonce": hx(&nonce)}}}),
+    )
+}
+
+/// POST JSON to the router's control API (loopback, bearer token).
+fn local_post(base: &str, path: &str, token: &str, body: &Value) -> Result<Value> {
+    use std::io::{Read, Write};
+    let addr = base.trim_start_matches("http://").trim_end_matches('/');
+    let b = body.to_string();
+    let mut s = std::net::TcpStream::connect(addr).with_context(|| format!("connect {addr}"))?;
+    s.set_read_timeout(Some(std::time::Duration::from_secs(120)))?;
+    write!(s, "POST {path} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len())?;
+    let mut out = String::new();
+    s.read_to_string(&mut out)?;
+    let body = out.split_once("\r\n\r\n").map(|x| x.1).unwrap_or("");
+    serde_json::from_str(body).with_context(|| format!("router reply: {}", body.chars().take(200).collect::<String>()))
 }
 
 #[cfg(test)]
@@ -303,6 +503,23 @@ mod tests {
         let (_, _, out) = crate::effectors::CurlNet.post("https://sepolia.base.org", &[], &body).unwrap();
         println!("sender {} -> {out}", address_of(&key));
         assert!(out.to_ascii_lowercase().contains("insufficient funds"), "{out}");
+    }
+
+    #[test]
+    fn eip3009_payloads_recover_to_the_wallet() {
+        let key = k256::ecdsa::SigningKey::from_bytes((&[9u8; 32]).into()).unwrap();
+        let req = json!({"scheme": "exact", "network": "eip155:8453", "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", "amount": "10000", "payTo": "0x5f2dAbA9EA8B95d86195412A24F3Ab0168791696", "maxTimeoutSeconds": 300, "extra": {"name": "USD Coin", "version": "2"}});
+        let p = payment_payload(&key, &req, 8453, 1_800_000_000).unwrap();
+        let a = &p["payload"]["authorization"];
+        assert_eq!(a["value"], "10000");
+        assert_eq!(a["validBefore"], "1800000300");
+        let nonce: [u8; 32] = hex_to_bytes(a["nonce"].as_str().unwrap()).unwrap().try_into().unwrap();
+        let d = eip3009_digest("USD Coin", "2", 8453, "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", &address_of(&key), "0x5f2dAbA9EA8B95d86195412A24F3Ab0168791696", 10000, 0, 1_800_000_300, &nonce)
+            .unwrap();
+        let sig = hex_to_bytes(p["payload"]["signature"].as_str().unwrap()).unwrap();
+        let s = k256::ecdsa::Signature::from_slice(&sig[..64]).unwrap();
+        let rec = k256::ecdsa::RecoveryId::from_byte(sig[64] - 27).unwrap();
+        assert_eq!(&k256::ecdsa::VerifyingKey::recover_from_prehash(&d, &s, rec).unwrap(), key.verifying_key());
     }
 
     #[test]

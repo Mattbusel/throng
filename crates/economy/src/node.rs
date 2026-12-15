@@ -198,8 +198,27 @@ impl Node {
             }
         }
         if let (Some(x), true) = (&self.cfg.x402, allowed("base")) {
+            // the node's operations wallet (when its spending instrument is on) is
+            // one of our wallets: transfers between it and the owner's are not income,
+            // and the share of x402 income routed to it is read from it
+            let ops = self.cfg.executor.spend.enabled.then(|| crate::spend::load_key(&self.cfg.executor.spend.key_file).ok().map(|k| crate::spend::address_of(&k))).flatten();
+            let mut x = x.clone();
+            if let Some(o) = &ops {
+                x.own_wallets.push(o.clone());
+            }
             let cur = state.cursors.entry("x402:base".into()).or_insert_with(|| serde_json::json!({}));
-            out.push(connectors::sync_x402(&self.http, x, ledger, cur));
+            out.push(connectors::sync_x402(&self.http, &x, ledger, cur));
+            if let Some(o) = ops {
+                let mut y = x.clone();
+                y.own_wallets.retain(|w| !w.eq_ignore_ascii_case(&o));
+                y.own_wallets.push(x.wallet.clone());
+                y.wallet = o;
+                y.lookback_days = 1;
+                let cur = state.cursors.entry("x402:ops".into()).or_insert_with(|| serde_json::json!({}));
+                let mut r = connectors::sync_x402(&self.http, &y, ledger, cur);
+                r.source = "x402:base (ops wallet)".into();
+                out.push(r);
+            }
         }
         if let (Some(a), true) = (&self.cfg.apify, allowed("apify")) {
             let cur = state.cursors.entry("apify:usage".into()).or_insert_with(|| serde_json::json!({}));
@@ -435,6 +454,21 @@ impl Node {
             match crate::runner::reconcile(&self.home, &self.cfg.executor, &policy, &ledger, &mut log, &contacts, &mut sys) {
                 Ok(n) => rep.executor.extend(n),
                 Err(e) => rep.executor.push(format!("service runner: {e:#}")),
+            }
+            // the operations wallet: everything above its buffer goes to the owner's payout wallet
+            let sp = &self.cfg.executor.spend;
+            if sp.enabled && !is_stopped(&self.home) {
+                let dest = format!("wallet:base:{}", sp.sweep_to.to_ascii_lowercase());
+                if policy.cfg.payout_destinations.iter().any(|d| d.eq_ignore_ascii_case(&dest)) {
+                    let net = crate::effectors::CurlNet;
+                    match (crate::spend::Instrument { cfg: sp, net: &net }).sweep() {
+                        Ok(Some((usd, tx))) => rep.executor.push(format!("ops wallet: swept ${usd:.2} to {} (tx {tx})", sp.sweep_to)),
+                        Ok(None) => {}
+                        Err(e) => rep.executor.push(format!("ops wallet: sweep failed: {e:#}")),
+                    }
+                } else {
+                    rep.executor.push("ops wallet: sweep_to is not one of policy.payout_destinations; not swept".into());
+                }
             }
             // the capability library: automatic rollback of versions that fail clearly more often
             if self.cfg.executor.library.enabled {

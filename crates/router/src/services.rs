@@ -228,7 +228,11 @@ const CORS_EXPOSE: &str = "PAYMENT-REQUIRED, PAYMENT-RESPONSE";
 
 fn paid_call(core: &Core, fac: &dyn Facilitator, s: &mut TcpStream, req: &Request, name: &str, rest: &str, route: &Route) {
     let cors = ("Access-Control-Expose-Headers", CORS_EXPOSE.to_string());
-    let Some(terms) = route.price_usd.and_then(|p| x402::requirements(&core.cfg.x402, p)) else {
+    // a payment names one of our two wallets; an unpaid request gets the next pay-to in rotation
+    let signed = req.header("payment-signature").and_then(|h| x402::decode_payment(h).ok());
+    let pay_to =
+        signed.as_ref().and_then(|p| p["accepted"]["payTo"].as_str()).filter(|p| x402::accepted_pay_to(&core.cfg.x402, p)).map(String::from).unwrap_or_else(|| x402::next_pay_to(&core.cfg.x402));
+    let Some(terms) = route.price_usd.and_then(|p| x402::requirements_to(&core.cfg.x402, p, &pay_to)) else {
         return json_resp(s, 503, &[cors], &json!({"error": "this service has no price yet; it is not served until it has one"}));
     };
     let price = route.price_usd.unwrap_or(0.0);
@@ -392,5 +396,44 @@ mod tests {
         assert_eq!(super::query_param("/_optout?r=a%40b.com&t=abc", "t").as_deref(), Some("abc"));
         assert_eq!(super::query_param("/_optout?r=x%4", "r").as_deref(), Some("x%4"));
         assert!(super::query_param("/_optout", "r").is_none());
+    }
+}
+
+/// The node's own gasless USDC transfers (EIP-3009 authorizations it signed
+/// with its operations wallet): the facilitator verifies and settles them and
+/// pays the gas. Called on the control API (bearer token) by the economy node.
+pub fn settle_own(core: &Core, body: &[u8]) -> (u16, Value) {
+    own(core, body, true)
+}
+
+/// [`settle_own`] without settling: the facilitator only verifies.
+pub fn verify_own(core: &Core, body: &[u8]) -> (u16, Value) {
+    own(core, body, false)
+}
+
+fn own(core: &Core, body: &[u8], settle: bool) -> (u16, Value) {
+    let v: Value = match serde_json::from_slice(body) {
+        Ok(v) => v,
+        Err(e) => return (400, json!({"error": format!("body: {e}")})),
+    };
+    let (payload, req) = (&v["paymentPayload"], &v["paymentRequirements"]);
+    if let Err(e) = x402::payload_matches(payload, req) {
+        return (400, json!({"error": e}));
+    }
+    let x = &core.cfg.x402;
+    let key = x402::CdpKey::load(&x.cdp_key_id_file, &x.cdp_key_secret_file).ok().flatten();
+    let fac = HttpFacilitator { url: x.facilitator_url.clone(), key };
+    match fac.verify(payload, req) {
+        Answer::Ok(v) if !settle => return (200, v),
+        Answer::Ok(_) => {}
+        Answer::Refused(w) | Answer::Unavailable(w) => return (502, json!({"error": format!("verify: {w}")})),
+    }
+    match fac.settle(payload, req) {
+        Answer::Ok(r) => {
+            core.note(format!("x402: own transfer of {} to {} settled (tx {})", req["amount"], req["payTo"], r["transaction"].as_str().unwrap_or("")));
+            (200, r)
+        }
+        Answer::Refused(w) => (502, json!({"error": format!("settle refused: {w}")})),
+        Answer::Unavailable(w) => (503, json!({"error": format!("settle unavailable: {w}")})),
     }
 }

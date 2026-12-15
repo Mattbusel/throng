@@ -66,14 +66,45 @@ pub fn enabled(cfg: &X402Cfg) -> bool {
 
 /// The payment requirements for one call at `price_usd`.
 pub fn requirements(cfg: &X402Cfg, price_usd: f64) -> Option<Value> {
+    requirements_to(cfg, price_usd, cfg.pay_to.trim())
+}
+
+static CHALLENGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Whether the `n`-th payment request names the ops wallet (`ops_share` of them, spread evenly).
+pub fn ops_turn(n: u64, share: f64) -> bool {
+    if !(share > 0.0 && share <= 1.0) {
+        return false;
+    }
+    ((n + 1) as f64 * share).floor() > (n as f64 * share).floor()
+}
+
+/// The pay-to for the next payment request: the owner's wallet, or for the
+/// configured share of requests the node's operations wallet.
+pub fn next_pay_to(cfg: &X402Cfg) -> String {
+    if valid_address(cfg.ops_pay_to.trim()) && ops_turn(CHALLENGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed), cfg.ops_share) {
+        cfg.ops_pay_to.trim().to_string()
+    } else {
+        cfg.pay_to.trim().to_string()
+    }
+}
+
+/// A payment may go to either of our two wallets.
+pub fn accepted_pay_to(cfg: &X402Cfg, pay_to: &str) -> bool {
+    let p = pay_to.trim();
+    (valid_address(cfg.pay_to.trim()) && p.eq_ignore_ascii_case(cfg.pay_to.trim())) || (valid_address(cfg.ops_pay_to.trim()) && p.eq_ignore_ascii_case(cfg.ops_pay_to.trim()))
+}
+
+/// [`requirements`] with a given pay-to.
+pub fn requirements_to(cfg: &X402Cfg, price_usd: f64, pay_to: &str) -> Option<Value> {
     let net = network(&cfg.network)?;
     let amount = atomic(price_usd)?;
-    if !valid_address(cfg.pay_to.trim()) {
+    if !valid_address(cfg.pay_to.trim()) || !valid_address(pay_to) {
         return None;
     }
     Some(json!({
         "scheme": "exact", "network": net.caip2, "asset": net.usdc, "amount": amount.to_string(),
-        "payTo": cfg.pay_to.trim(), "maxTimeoutSeconds": MAX_TIMEOUT_SECONDS,
+        "payTo": pay_to, "maxTimeoutSeconds": MAX_TIMEOUT_SECONDS,
         "extra": {"name": net.eip712.0, "version": net.eip712.1},
     }))
 }
@@ -316,6 +347,14 @@ mod tests {
         assert!(requirements(&cfg(), f64::NAN).is_none());
         assert!(requirements(&cfg(), 0.0000001).is_none(), "rounds to zero atomic units");
         assert!(requirements(&X402Cfg { pay_to: "0xnope".into(), ..cfg() }, 1.0).is_none());
+        let n = (0..100).filter(|i| ops_turn(*i, 0.2)).count();
+        assert_eq!(n, 20);
+        assert!(!(0..10).any(|i| ops_turn(i, 0.0)));
+        let c = X402Cfg { ops_pay_to: "0x1111111111111111111111111111111111111111".into(), ops_share: 0.2, ..cfg() };
+        assert!(accepted_pay_to(&c, "0x1111111111111111111111111111111111111111") && accepted_pay_to(&c, "0x5f2dAbA9EA8B95d86195412A24F3Ab0168791696"));
+        assert!(!accepted_pay_to(&c, "0x2222222222222222222222222222222222222222"));
+        let tos: Vec<String> = (0..5).map(|_| next_pay_to(&c)).collect();
+        assert!(tos.iter().any(|t| t.starts_with("0x1111")));
         let s = requirements(&X402Cfg { network: "base-sepolia".into(), ..cfg() }, 0.01).unwrap();
         assert_eq!(s["asset"], "0x036CbD53842c5426634e7929541eC2318f3dCF7e");
         assert_eq!(s["extra"]["name"], "USDC");
