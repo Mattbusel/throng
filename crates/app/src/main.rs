@@ -47,6 +47,7 @@ mod selftest;
 mod session_api;
 mod setup;
 mod tui;
+mod worker;
 
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
@@ -321,6 +322,43 @@ enum Cmd {
         #[command(subcommand)]
         cmd: scout_cli::ScoutCmd,
     },
+    /// Join a throng coordinator (throng-router on an OpenWrt router, or any
+    /// throng-router) and run the tasks it assigns. The link dials out, is
+    /// encrypted and mutually authenticated (Noise XX), and the worker holds
+    /// no API key: model calls go through the coordinator.
+    Worker {
+        /// Invite code from `throng-router invite NAME` (first run only).
+        #[arg(long)]
+        join: Option<String>,
+        /// Node name (default: host name).
+        #[arg(long)]
+        name: Option<String>,
+        /// Tasks to run at once (default: cores / 4, 1-4).
+        #[arg(long)]
+        slots: Option<u32>,
+        /// Folder for this node's key pair and enrollment.
+        #[arg(long)]
+        state: Option<PathBuf>,
+        /// Also look for the coordinator on the LAN with mDNS (_throng._tcp).
+        #[arg(long)]
+        discover: bool,
+        /// Reach the coordinator through this relay (host:port of another coordinator).
+        #[arg(long)]
+        relay: Option<String>,
+        #[arg(long)]
+        relay_key: Option<String>,
+    },
+    /// Submit jobs to a coordinator and read results over the swarm link
+    /// (needs an invite with the submit role): submit, status, jobs, job ID,
+    /// patch ID, report ID, cancel ID.
+    Remote {
+        #[arg(long)]
+        join: Option<String>,
+        #[arg(long)]
+        state: Option<PathBuf>,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Serve the UI and API on 127.0.0.1 (for headless testing or a browser).
     Serve {
         /// Port on 127.0.0.1; 0 picks a free one. The first stdout line is JSON
@@ -520,6 +558,14 @@ fn main() {
                     Cmd::Forged => {
                         println!("{}", serde_json::to_string_pretty(&forge::listing())?);
                         Ok(0)
+                    }
+                    Cmd::Worker { join, name, slots, state, discover, relay, relay_key } => {
+                        let a = worker::WorkerArgs { join, name, slots, state, discover, relay, relay_key };
+                        tokio::task::spawn_blocking(move || worker::run(a)).await?
+                    }
+                    Cmd::Remote { join, state, args } => {
+                        let a = worker::RemoteArgs { join, state, cmd: args };
+                        tokio::task::spawn_blocking(move || worker::remote(a)).await?
                     }
                     Cmd::Serve { port, token, exit_with_stdin } => {
                         let core = core::Core::new(cli.data_dir.clone());

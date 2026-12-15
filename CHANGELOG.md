@@ -2,6 +2,15 @@
 
 Release notes come from this file: the release job publishes the section whose heading matches the tag (`## 0.2.0` for `v0.2.0`).
 
+## Unreleased
+
+- Run a throng swarm from a Wi-Fi router. `throng-router` is a coordinator for OpenWrt (25.12 `.apk`, 24.10 `.ipk`; aarch64, armv7, mipsel, x86_64): it plans jobs with a model, keeps a persistent job queue and a cron scheduler, ranks workers by free slots, toolchains, load, round-trip time, loss and Wi-Fi signal, sends them signed tasks, and accepts a change only when the engine's check passed on it and again, with every patch applied, on a second worker. A static binary of 1.7-2.4 MB; in QEMU it used 1.6-2.4 MB RSS and 0.75% of one emulated core across a job run. See docs/openwrt.md.
+- `throng worker` joins a coordinator with a single-use invite and runs its tasks as verified `throng -p` sessions and engine checks. Workers hold no API key: their model calls go over the encrypted link to the coordinator, which checks the task, the model (ladder rungs only), the job, daily and per-node budgets, retries provider rate limits, and pays. Anthropic, Gemini (native API) and OpenAI-compatible providers.
+- `throng remote` submits jobs and reads results from anywhere with an invite that grants the submit role.
+- Swarm links are Noise XX (X25519, ChaCha20-Poly1305, BLAKE2s) with a key pair per node; enrollment, tasks and results are Ed25519-signed; roles (run, submit, federate, relay, admin), revocation, rate limits and per-node spend quotas. Members dial out, so workers and peer coordinators behind NAT need no open port; a reachable coordinator can relay for one that is not. Coordinators federate: one lends its workers to another, results come back signed by both.
+- Research jobs run on the router itself: a model tool loop with web search (Anthropic) and `fetch_url`, which goes through an SSRF guard that refuses loopback, private, link-local and CGNAT addresses and the router's own addresses unless allowed.
+- Fix: the Gemini provider replays the model's own parts, so Gemini 3 function calls keep their thought signatures (before, the second turn of a tool-using session failed with HTTP 400). Thinking tokens are counted as output. Prices for claude-haiku-5-5, claude-sonnet-5-5, claude-fable-5-2 and gemini-3.5-flash-lite.
+
 ## 0.5.2 (2026-12-14)
 
 - The VS Code extension's changelog now covers every release since 0.2.0. No other changes from 0.5.1.

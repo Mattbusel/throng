@@ -1,0 +1,8 @@
+{
+	"user": "throng",
+	"access": {
+		"hostapd.*": {
+			"methods": [ "get_clients" ]
+		}
+	}
+}

@@ -24,7 +24,8 @@ impl Gemini {
 /// List prices, $ per million tokens (input, output).
 pub fn gemini_price(model: &str) -> Option<(f64, f64)> {
     let m = model.trim().trim_start_matches("models/");
-    let table: &[(&str, f64, f64)] = &[("gemini-2.5-pro", 1.25, 10.0), ("gemini-2.5-flash-lite", 0.10, 0.40), ("gemini-2.5-flash", 0.30, 2.50), ("gemini-3-pro-preview", 2.0, 12.0)];
+    let table: &[(&str, f64, f64)] =
+        &[("gemini-2.5-pro", 1.25, 10.0), ("gemini-2.5-flash-lite", 0.10, 0.40), ("gemini-2.5-flash", 0.30, 2.50), ("gemini-3-pro-preview", 2.0, 12.0), ("gemini-3.5-flash-lite", 0.30, 2.50)];
     table.iter().find(|(id, _, _)| *id == m).map(|(_, i, o)| (*i, *o))
 }
 
@@ -44,6 +45,15 @@ fn to_wire(msgs: &[Message]) -> (String, Vec<Value>) {
             }
             Role::User => out.push(json!({"role": "user", "parts": [{"text": m.content}]})),
             Role::Assistant => {
+                for c in &m.tool_calls {
+                    names.insert(c.id.clone(), c.name.clone());
+                }
+                // Replay the model's own parts when we have them: Gemini 3
+                // rejects function calls whose thought signatures are missing.
+                if let Some(raw) = m.raw.as_ref().and_then(|r| r.get("gemini_parts")).and_then(|p| p.as_array()).filter(|a| !a.is_empty()) {
+                    out.push(json!({"role": "model", "parts": raw}));
+                    continue;
+                }
                 let mut parts = Vec::new();
                 if !m.content.is_empty() {
                     parts.push(json!({"text": m.content}));
@@ -111,11 +121,36 @@ fn build_body(req: &ChatRequest) -> Value {
 struct Accum {
     out: ChatResponse,
     first: bool,
+    /// The model's parts as sent (text merged), thought signatures kept.
+    parts: Vec<Value>,
 }
 
 impl Accum {
+    /// Keep a streamed part for replay: consecutive plain text parts merge;
+    /// thought text is dropped unless it carries a signature.
+    fn keep(&mut self, p: &Value) {
+        let thought = p["thought"].as_bool().unwrap_or(false);
+        let sig = p.get("thoughtSignature").is_some();
+        if let Some(t) = p["text"].as_str() {
+            if thought && !sig {
+                return;
+            }
+            if !sig {
+                if let Some(last) = self.parts.last_mut() {
+                    if last.get("functionCall").is_none() && last.get("thoughtSignature").is_none() && !last["thought"].as_bool().unwrap_or(false) {
+                        if let Some(lt) = last["text"].as_str() {
+                            last["text"] = json!(format!("{lt}{t}"));
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        self.parts.push(p.clone());
+    }
+
     fn new() -> Accum {
-        Accum { out: ChatResponse::default(), first: true }
+        Accum { out: ChatResponse::default(), first: true, parts: Vec::new() }
     }
 
     fn push(&mut self, v: &Value, t0: &Instant, on_delta: Delta<'_>) -> std::result::Result<(), ProviderError> {
@@ -135,12 +170,14 @@ impl Accum {
                 self.out.usage.cache_read_tokens = cached;
             }
             if let Some(c) = u["candidatesTokenCount"].as_u64() {
-                self.out.usage.output_tokens = c;
+                // Thinking tokens are billed as output.
+                self.out.usage.output_tokens = c + u["thoughtsTokenCount"].as_u64().unwrap_or(0);
             }
         }
         let Some(cand) = v["candidates"].get(0) else { return Ok(()) };
         if let Some(parts) = cand["content"]["parts"].as_array() {
             for p in parts {
+                self.keep(p);
                 if let Some(t) = p["text"].as_str() {
                     if p["thought"].as_bool().unwrap_or(false) || t.is_empty() {
                         continue;
@@ -212,6 +249,9 @@ impl Provider for Gemini {
             }
         }
         let mut out = acc.out;
+        if !acc.parts.is_empty() {
+            out.raw = Some(json!({"gemini_parts": acc.parts}));
+        }
         out.total_ms = t0.elapsed().as_millis() as u64;
         Ok(out)
     }
@@ -221,6 +261,20 @@ impl Provider for Gemini {
 mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    #[test]
+    fn thought_signatures_are_replayed() {
+        let mut acc = Accum::new();
+        let t0 = Instant::now();
+        let chunk = json!({"candidates": [{"content": {"parts": [{"text": "a"}, {"text": "b"}, {"functionCall": {"name": "read", "args": {"p": 1}}, "thoughtSignature": "SIG"}]}}]});
+        acc.push(&chunk, &t0, &|_| {}).unwrap();
+        assert_eq!(acc.parts.len(), 2);
+        assert_eq!(acc.parts[0]["text"], "ab");
+        let raw = json!({"gemini_parts": acc.parts});
+        let msgs = vec![Message::assistant(String::new(), acc.out.tool_calls.clone(), Some(raw))];
+        let (_, wire) = to_wire(&msgs);
+        assert_eq!(wire[0]["parts"][1]["thoughtSignature"], "SIG");
+    }
 
     fn req(messages: Vec<Message>, tools: Vec<ToolSpec>) -> ChatRequest {
         ChatRequest { model: "gemini-2.5-pro".into(), messages, tools, native_tools: true, temperature: Some(0.2), seed: None, max_tokens: 100, num_ctx: None }

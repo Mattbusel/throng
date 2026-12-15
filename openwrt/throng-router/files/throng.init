@@ -1,0 +1,223 @@
+#!/bin/sh /etc/rc.common
+# throng-router: swarm coordinator. Renders /etc/config/throng into
+# /var/etc/throng/config.json and runs the coordinator under procd as the
+# unprivileged user 'throng'.
+
+START=95
+STOP=10
+USE_PROCD=1
+
+PROG=/usr/bin/throng-router
+RUN=/var/etc/throng
+CONF=$RUN/config.json
+
+. /usr/share/libubox/jshn.sh
+
+add_list_item() { json_add_string "" "$1"; }
+
+add_price() {
+	local model="${1%%=*}" rates="${1#*=}"
+	[ "$model" = "$1" ] && return 0
+	json_add_array "$model"
+	json_add_double "" "${rates%%,*}"
+	json_add_double "" "${rates#*,}"
+	json_close_array
+}
+
+add_peer() {
+	local s="$1" enabled addr key invite lend relay
+	config_get_bool enabled "$s" enabled 1
+	[ "$enabled" = 1 ] || return 0
+	config_get addr "$s" addr
+	config_get key "$s" key
+	config_get invite "$s" invite
+	config_get_bool lend "$s" lend 1
+	config_get_bool relay "$s" relay 0
+	json_add_object ""
+	json_add_string name "$s"
+	json_add_string addr "$addr"
+	json_add_string key "$key"
+	json_add_string invite "$invite"
+	json_add_boolean lend "$lend"
+	json_add_boolean relay "$relay"
+	json_close_object
+}
+
+add_schedule() {
+	local s="$1" enabled cron kind repo rev goal budget research
+	config_get_bool enabled "$s" enabled 1
+	[ "$enabled" = 1 ] || return 0
+	config_get cron "$s" cron
+	config_get kind "$s" kind code
+	config_get repo "$s" repo
+	config_get rev "$s" rev
+	config_get goal "$s" goal
+	config_get budget "$s" budget_usd
+	config_get_bool research "$s" research 0
+	json_add_object ""
+	json_add_string name "$s"
+	json_add_string cron "$cron"
+	json_add_object job
+	json_add_string kind "$kind"
+	json_add_string goal "$goal"
+	json_add_boolean research "$research"
+	[ -n "$budget" ] && json_add_double budget_usd "$budget"
+	if [ -n "$repo" ]; then
+		json_add_object repo
+		json_add_string url "$repo"
+		json_add_string rev "$rev"
+		json_close_object
+	fi
+	json_add_array needs
+	config_list_foreach "$s" needs add_list_item
+	json_close_array
+	json_close_object
+	json_close_object
+}
+
+firewall_rule() {
+	local open="$1" port="$2"
+	if [ "$open" = 1 ]; then
+		if [ "$(uci -q get firewall.throng_wan.dest_port)" != "$port" ]; then
+			uci -q delete firewall.throng_wan
+			uci set firewall.throng_wan=rule
+			uci set firewall.throng_wan.name='Allow-throng-swarm'
+			uci set firewall.throng_wan.src='wan'
+			uci set firewall.throng_wan.proto='tcp'
+			uci set firewall.throng_wan.dest_port="$port"
+			uci set firewall.throng_wan.target='ACCEPT'
+			uci commit firewall
+			/etc/init.d/firewall reload >/dev/null 2>&1
+		fi
+	elif uci -q get firewall.throng_wan >/dev/null; then
+		uci delete firewall.throng_wan
+		uci commit firewall
+		/etc/init.d/firewall reload >/dev/null 2>&1
+	fi
+}
+
+start_service() {
+	config_load throng
+	local enabled name port wan_open public api_bind api_port state akey okey gkey planner
+	local attempts jb db nd mpj ms tt mdns fetch ws fap jail mem nice lan_ip api_ip
+	config_get_bool enabled main enabled 0
+	[ "$enabled" = 1 ] || return 0
+	config_get name main name router
+	config_get port main listen_port 7787
+	config_get_bool wan_open main wan_open 0
+	config_get public main public_addr
+	config_get api_bind main api_bind loopback
+	config_get api_port main api_port 7788
+	config_get state main state_dir /etc/throng
+	config_get akey main anthropic_key
+	config_get okey main openai_key
+	config_get gkey main gemini_key
+	config_get planner main planner_model anthropic/claude-haiku-5-5
+	config_get attempts main max_attempts 3
+	config_get jb main job_budget_usd 1.0
+	config_get db main daily_budget_usd 5.0
+	config_get nd main node_usd_per_day 3.0
+	config_get mpj main max_parallel_jobs 2
+	config_get ms main max_subtasks 4
+	config_get tt main task_timeout_s 1800
+	config_get_bool mdns main mdns 1
+	config_get_bool fetch main fetch 1
+	config_get_bool ws main web_search 1
+	config_get_bool fap main fetch_allow_private 0
+	config_get_bool jail main jail 1
+	config_get mem main memory_limit_mb 128
+	config_get nice main nice 10
+
+	. /lib/functions/network.sh
+	network_get_ipaddr lan_ip lan
+	case "$api_bind" in
+		lan) api_ip="${lan_ip:-127.0.0.1}" ;;
+		all) api_ip="0.0.0.0" ;;
+		*) api_ip="127.0.0.1" ;;
+	esac
+
+	umask 077
+	mkdir -p "$RUN" "$state"
+	: > "$RUN/anthropic.key"
+	: > "$RUN/openai.key"
+	: > "$RUN/gemini.key"
+	[ -n "$gkey" ] && printf '%s\n' "$gkey" > "$RUN/gemini.key"
+	[ -n "$akey" ] && printf '%s\n' "$akey" > "$RUN/anthropic.key"
+	[ -n "$okey" ] && printf '%s\n' "$okey" > "$RUN/openai.key"
+
+	json_init
+	json_add_string name "$name"
+	json_add_string state_dir "$state"
+	json_add_string listen "0.0.0.0:$port"
+	json_add_string api_listen "$api_ip:$api_port"
+	json_add_array advertise
+	[ -n "$lan_ip" ] && json_add_string "" "$lan_ip:$port"
+	[ -n "$public" ] && json_add_string "" "$public"
+	json_close_array
+	json_add_boolean mdns "$mdns"
+	json_add_array mdns_ifaces
+	[ -n "$lan_ip" ] && json_add_string "" "$lan_ip"
+	json_close_array
+	json_add_string anthropic_key_file "$RUN/anthropic.key"
+	json_add_string openai_key_file "$RUN/openai.key"
+	json_add_string gemini_key_file "$RUN/gemini.key"
+	json_add_object prices
+	config_list_foreach main price add_price
+	json_close_object
+	json_add_string planner_model "$planner"
+	json_add_array ladder
+	config_list_foreach main ladder add_list_item
+	json_close_array
+	json_add_int max_attempts "$attempts"
+	json_add_double job_budget_usd "$jb"
+	json_add_double daily_budget_usd "$db"
+	json_add_double node_usd_per_day "$nd"
+	json_add_int max_parallel_jobs "$mpj"
+	json_add_int max_subtasks "$ms"
+	json_add_int task_timeout_s "$tt"
+	json_add_object fetch
+	json_add_boolean enabled "$fetch"
+	json_add_boolean web_search "$ws"
+	json_add_boolean allow_private "$fap"
+	json_add_array allow_hosts
+	config_list_foreach main fetch_allow_host add_list_item
+	json_close_array
+	json_close_object
+	json_add_array peers
+	config_foreach add_peer peer
+	json_close_array
+	json_add_array schedules
+	config_foreach add_schedule schedule
+	json_close_array
+	json_dump > "$CONF"
+
+	[ -f "$state/identity.json" ] || "$PROG" --config "$CONF" init >/dev/null
+	chown -R throng:throng "$RUN" "$state"
+	chmod 700 "$state" "$RUN"
+
+	firewall_rule "$wan_open" "$port"
+
+	procd_open_instance
+	procd_set_param command "$PROG" --config "$CONF" run
+	procd_set_param user throng
+	procd_set_param group throng
+	procd_set_param respawn 3600 5 5
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_set_param nice "$nice"
+	procd_set_param limits as="$((mem * 1048576)) $((mem * 1048576))" core="0 0" nofile="1024 1024"
+	if [ "$jail" = 1 ] && [ -x /sbin/ujail ]; then
+		procd_add_jail throng log ubus procfs
+		procd_add_jail_mount "$RUN" /etc/ssl/certs /etc/passwd /etc/group /etc/hosts /etc/resolv.conf /tmp/resolv.conf /tmp/resolv.conf.d /tmp/dhcp.leases /bin/ubus
+		procd_add_jail_mount_rw "$state"
+	fi
+	procd_close_instance
+}
+
+stop_service() {
+	return 0
+}
+
+service_triggers() {
+	procd_add_reload_trigger throng
+}

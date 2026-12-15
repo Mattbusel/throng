@@ -1,0 +1,26 @@
+[package]
+name = "throng-swarmnet"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "throng swarm network: Noise XX links with per-node keys, signed enrollment, tasks and results, mDNS discovery, SSRF guard."
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords = ["noise", "swarm", "openwrt", "mdns", "agents"]
+categories = ["network-programming", "cryptography"]
+include = ["src/**", "Cargo.toml"]
+
+# Pure Rust, no C, no 64-bit atomics: it builds for mipsel (OpenWrt ramips)
+# as well as aarch64 and armv7 routers.
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+snow = { version = "0.9", default-features = false, features = ["default-resolver"] }
+ed25519-dalek = { version = "2", default-features = false, features = ["std", "zeroize"] }
+getrandom = "0.2"
+base64 = "0.22"
+blake3.workspace = true
+socket2 = { version = "0.5", features = ["all"] }
+
+[dev-dependencies]

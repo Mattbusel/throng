@@ -1,0 +1,163 @@
+name: OpenWrt
+
+# Cross-builds throng-router for router CPUs with each target's own OpenWrt
+# toolchain, runs its tests on that CPU under qemu-user, and packages it with
+# the official OpenWrt SDKs: .apk for 25.12 (current) and .ipk for 24.10.
+# The packages are uploaded as workflow artifacts; nothing is released.
+
+on:
+  push:
+    branches: ["**"]
+    paths: ["crates/router/**", "crates/swarmnet/**", "openwrt/**", "Cargo.lock", ".github/workflows/openwrt.yml"]
+  pull_request:
+    paths: ["crates/router/**", "crates/swarmnet/**", "openwrt/**", "Cargo.lock", ".github/workflows/openwrt.yml"]
+  workflow_dispatch:
+    inputs:
+      from_source:
+        description: "Also build the package from source inside the SDK (Rust from the packages feed; slow)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: openwrt-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  OPENWRT_CURRENT: "25.12.6"
+  OPENWRT_PREVIOUS: "24.10.8"
+
+jobs:
+  build:
+    name: ${{ matrix.pkgarch }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { pkgarch: aarch64_generic, triple: aarch64-unknown-linux-musl, target: armsr/armv8, qemu: aarch64, rust: stable }
+          - { pkgarch: aarch64_cortex-a53, triple: aarch64-unknown-linux-musl, target: mediatek/filogic, qemu: aarch64, rust: stable }
+          - { pkgarch: arm_cortex-a7_neon-vfpv4, triple: armv7-unknown-linux-musleabihf, target: ipq40xx/generic, qemu: arm, rust: stable }
+          - { pkgarch: arm_cortex-a9_vfpv3-d16, triple: armv7-unknown-linux-musleabihf, target: mvebu/cortexa9, qemu: arm, rust: stable }
+          - { pkgarch: mipsel_24kc, triple: mipsel-unknown-linux-musl, target: ramips/mt7621, qemu: mipsel, rust: nightly, buildstd: true }
+          - { pkgarch: x86_64, triple: x86_64-unknown-linux-musl, target: x86/64, qemu: x86_64, rust: stable }
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: OpenWrt toolchain (${{ env.OPENWRT_CURRENT }} ${{ matrix.target }})
+        run: |
+          base="https://downloads.openwrt.org/releases/$OPENWRT_CURRENT/targets/${{ matrix.target }}"
+          tc=$(curl -fsSL "$base/" | grep -oE 'openwrt-toolchain-[^"]+\.tar\.zst' | head -1)
+          echo "toolchain: $tc"
+          mkdir -p "$RUNNER_TEMP/tc"
+          curl -fsSL "$base/$tc" | tar --zstd -x -C "$RUNNER_TEMP/tc"
+          gcc=$(find "$RUNNER_TEMP/tc" -path '*/toolchain-*/bin/*-openwrt-linux-*gcc' -type f | grep -v -- '-gcc-' | head -1)
+          [ -x "$gcc" ] || gcc=$(find "$RUNNER_TEMP/tc" -path '*/toolchain-*/bin/*-openwrt-linux-*gcc' | head -1)
+          echo "gcc: $gcc"; "$gcc" --version | head -1
+          echo "TC_GCC=$gcc" >> "$GITHUB_ENV"
+          echo "STAGING_DIR=$(dirname "$(dirname "$(dirname "$gcc")")")" >> "$GITHUB_ENV"
+
+      - name: Rust (${{ matrix.rust }})
+        run: |
+          rustup toolchain install ${{ matrix.rust }} --profile minimal
+          rustup default ${{ matrix.rust }}
+          if [ "${{ matrix.buildstd }}" = "true" ]; then rustup component add rust-src; else rustup target add ${{ matrix.triple }}; fi
+          rustc --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: openwrt-${{ matrix.triple }}-${{ matrix.rust }}
+
+      - name: Cross environment
+        run: |
+          t=$(echo "${{ matrix.triple }}" | tr 'a-z-' 'A-Z_')
+          t_lower=$(echo "${{ matrix.triple }}" | tr '-' '_')
+          flags="-C target-feature=+crt-static"
+          if [ "${{ matrix.buildstd }}" = "true" ]; then
+            # Tier-3 target: rustup ships no self-contained crt objects or
+            # libunwind for it. Link with the OpenWrt toolchain's crt files,
+            # libgcc_eh as the unwinder, and non-PIC code (static, no rcrt1.o).
+            tcd=$(dirname "$(dirname "$TC_GCC")")
+            gl=$(dirname "$(find "$tcd" -name crtbegin.o | head -1)")
+            mkdir -p "$RUNNER_TEMP/unw" && ln -sf "$gl/libgcc_eh.a" "$RUNNER_TEMP/unw/libunwind.a"
+            flags="$flags -L $RUNNER_TEMP/unw -C link-arg=-B$tcd/lib/ -C link-arg=-B$gl/ -C link-self-contained=no -C relocation-model=static"
+          fi
+          {
+            echo "CC_${t_lower}=$TC_GCC"
+            echo "CARGO_TARGET_${t}_LINKER=$TC_GCC"
+            echo "CARGO_TARGET_${t}_RUSTFLAGS=$flags"
+            echo "CARGO_TARGET_${t}_RUNNER=qemu-${{ matrix.qemu }}-static"
+          } >> "$GITHUB_ENV"
+          if [ "${{ matrix.buildstd }}" = "true" ]; then echo "BUILD_STD=-Zbuild-std=std,panic_abort" >> "$GITHUB_ENV"; fi
+          sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user-static file zstd >/dev/null
+
+      - name: Build (size profile)
+        run: cargo build -p throng-router --profile router --target ${{ matrix.triple }} --locked $BUILD_STD
+
+      - name: Test on the target CPU (qemu-user)
+        run: cargo test -p throng-swarmnet -p throng-router --target ${{ matrix.triple }} --locked $BUILD_STD -- --test-threads=2
+
+      - name: Size and smoke run
+        run: |
+          b=target/${{ matrix.triple }}/router/throng-router
+          file "$b"
+          ls -l "$b"
+          qemu-${{ matrix.qemu }}-static "$b" version
+          mkdir -p out
+          cp "$b" out/throng-router
+          echo "${{ matrix.pkgarch }} $(stat -c %s "$b") bytes, $(gzip -9c "$b" | wc -c) gzipped" | tee out/size.txt
+
+      - name: Package with the OpenWrt SDKs (${{ env.OPENWRT_CURRENT }} apk, ${{ env.OPENWRT_PREVIOUS }} ipk)
+        run: |
+          set -e
+          for ver in "$OPENWRT_CURRENT" "$OPENWRT_PREVIOUS"; do
+            base="https://downloads.openwrt.org/releases/$ver/targets/${{ matrix.target }}"
+            sdk=$(curl -fsSL "$base/" | grep -oE 'openwrt-sdk-[^"]+\.tar\.(zst|xz)' | head -1)
+            echo "SDK $ver: $sdk"
+            d="$RUNNER_TEMP/sdk-$ver"; mkdir -p "$d"
+            case "$sdk" in *.zst) curl -fsSL "$base/$sdk" | tar --zstd -x -C "$d" --strip-components=1 ;; *) curl -fsSL "$base/$sdk" | tar -xJ -C "$d" --strip-components=1 ;; esac
+            cp -r openwrt/throng-router "$d/package/throng-router"
+            cp LICENSE "$d/package/throng-router/"
+            (cd "$d" && unset STAGING_DIR && make defconfig >/dev/null && make package/throng-router/compile THRONG_PREBUILT="$GITHUB_WORKSPACE/out/throng-router" V=s -j2 2>&1 | tail -25)
+            find "$d/bin" -name 'throng-router*' \( -name '*.ipk' -o -name '*.apk' \) -exec cp {} out/ \;
+          done
+          ls -l out
+          test -n "$(ls out/*.apk 2>/dev/null)" && test -n "$(ls out/*.ipk 2>/dev/null)"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: throng-router-${{ matrix.pkgarch }}
+          path: out/
+
+  from-source:
+    name: from source in the SDK (aarch64_generic)
+    if: github.event_name == 'workflow_dispatch' && inputs.from_source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v5
+      - name: SDK, packages feed, Rust, throng-router
+        run: |
+          set -e
+          base="https://downloads.openwrt.org/releases/$OPENWRT_CURRENT/targets/armsr/armv8"
+          sdk=$(curl -fsSL "$base/" | grep -oE 'openwrt-sdk-[^"]+\.tar\.zst' | head -1)
+          d="$RUNNER_TEMP/sdk"; mkdir -p "$d"
+          curl -fsSL "$base/$sdk" | tar --zstd -x -C "$d" --strip-components=1
+          cp -r openwrt/throng-router "$d/package/throng-router"
+          cd "$d"
+          ./scripts/feeds update packages >/dev/null
+          ./scripts/feeds install rust >/dev/null
+          make defconfig >/dev/null
+          make package/throng-router/compile THRONG_GIT_REF=${{ github.sha }} -j"$(nproc)" V=s 2>&1 | tail -40
+          mkdir -p "$GITHUB_WORKSPACE/out-src"
+          find bin -name 'throng-router*' \( -name '*.ipk' -o -name '*.apk' \) -exec cp {} "$GITHUB_WORKSPACE/out-src/" \;
+          ls -l "$GITHUB_WORKSPACE/out-src"
+          test -n "$(ls "$GITHUB_WORKSPACE"/out-src/*.apk)"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: throng-router-aarch64_generic-from-source
+          path: out-src/

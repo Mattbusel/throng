@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/engine", "crates/harness", "crates/app", "crates/arena"]
+members = ["crates/engine", "crates/harness", "crates/app", "crates/arena", "crates/swarmnet", "crates/router"]
 
 [workspace.package]
 version = "0.5.2"
@@ -32,4 +32,14 @@ tempfile = "3"
 opt-level = 3
 lto = "thin"
 codegen-units = 4
+strip = true
+
+# The OpenWrt coordinator: smallest binary, no unwinding.
+# cargo build -p throng-router --profile router --target <triple>
+[profile.router]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
 strip = true
