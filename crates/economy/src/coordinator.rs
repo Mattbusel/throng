@@ -73,8 +73,13 @@ pub struct JobRec {
     pub code: Option<String>,
     pub artifacts: Vec<String>,
     pub updated: u64,
-    /// Times the executor queued it again after a transient failure.
+    /// Times the executor queued it again after a transient failure of the
+    /// work itself (counted against `executor.retry.max_attempts`).
     pub attempts: u32,
+    /// Times it was queued again after a failure of the node's own
+    /// infrastructure (a worker could not clone, had no free slot, a restart):
+    /// not counted against the work's retry budget.
+    pub infra_retries: u32,
     /// Not sent before this time (a retry's backoff).
     pub not_before: u64,
 }
@@ -91,6 +96,7 @@ impl JobRec {
             "job": self.job.id, "state": self.state.name(), "code": self.code, "detail": detail,
             "router_job": self.router_job, "artifacts": self.artifacts, "updated": crate::util::rfc3339(self.updated),
             "retries": self.attempts,
+            "infra_retries": self.infra_retries,
         })
     }
 }
@@ -174,7 +180,17 @@ impl FileCoordinator {
         match ev {
             Ev::Queued { job } => {
                 let updated = job.created_at;
-                self.jobs.entry(job.id.clone()).or_insert(JobRec { job, state: JobState::Queued, router_job: None, code: None, artifacts: vec![], updated, attempts: 0, not_before: 0 });
+                self.jobs.entry(job.id.clone()).or_insert(JobRec {
+                    job,
+                    state: JobState::Queued,
+                    router_job: None,
+                    code: None,
+                    artifacts: vec![],
+                    updated,
+                    attempts: 0,
+                    infra_retries: 0,
+                    not_before: 0,
+                });
             }
             Ev::Dispatched { id, router_job, at } => {
                 if let Some(j) = self.jobs.get_mut(&id).filter(|j| !j.state.finished()) {
@@ -199,12 +215,18 @@ impl FileCoordinator {
                     j.updated = at;
                 }
             }
-            Ev::Retry { id, attempt, not_before, at, .. } => {
+            Ev::Retry { id, attempt, not_before, at, reason } => {
                 if let Some(j) = self.jobs.get_mut(&id).filter(|j| matches!(j.state, JobState::Failed(_))) {
                     j.state = JobState::Queued;
                     j.router_job = None;
                     j.code = None;
-                    j.attempts = attempt;
+                    // infrastructure failures do not use up the work's attempts
+                    // (judged from the recorded reason, so older logs count right too)
+                    if crate::executor::infra_failure(&reason) {
+                        j.infra_retries += 1;
+                    } else {
+                        j.attempts = attempt.min(j.attempts + 1);
+                    }
                     j.not_before = not_before;
                     j.updated = at;
                 }

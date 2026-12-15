@@ -217,6 +217,16 @@ const INFRA: &[&str] = &[
     "coordinator restarted",
 ];
 
+/// Infrastructure retries per job (they back off like the others; this only
+/// stops a permanently broken setup from retrying forever).
+pub const MAX_INFRA_RETRIES: u32 = 12;
+
+/// A failure of the node's own infrastructure (see [`INFRA`]).
+pub fn infra_failure(reason: &str) -> bool {
+    let r = reason.to_ascii_lowercase();
+    INFRA.iter().any(|p| r.contains(p)) && !r.contains("budget") && !r.contains("forbidden")
+}
+
 fn transient_text(reason: &str) -> bool {
     let r = reason.to_ascii_lowercase();
     if INFRA.iter().any(|p| r.contains(p)) && !r.contains("budget") && !r.contains("forbidden") {
@@ -656,7 +666,8 @@ impl<'a> Executor<'a> {
             if !transient_failure(&code, reason, rec.job.action.kind()) {
                 continue;
             }
-            if rec.attempts >= rc.max_attempts {
+            let infra = infra_failure(reason);
+            if (!infra && rec.attempts >= rc.max_attempts) || (infra && rec.infra_retries >= MAX_INFRA_RETRIES) {
                 continue;
             }
             if t.saturating_sub(rec.updated) > rc.window_hours * 3600 {
@@ -665,14 +676,16 @@ impl<'a> Executor<'a> {
             if rec.job.strategy.as_ref().is_some_and(|s| killed.contains(s)) {
                 continue;
             }
-            let n = rec.attempts + 1;
-            let wait = rc.base_minutes.saturating_mul(1u64 << (n - 1).min(16)).min(rc.max_minutes) * 60;
+            let n = if infra { rec.attempts } else { rec.attempts + 1 };
+            let k = if infra { rec.infra_retries + 1 } else { n };
+            let wait = rc.base_minutes.saturating_mul(1u64 << (k.max(1) - 1).min(16)).min(rc.max_minutes) * 60;
             let not_before = rec.updated + wait;
             coord.retry(&rec.job.id, n, not_before, reason)?;
             self.note(format!(
-                "{} ({}) failed transiently [{code}]; retry {n}/{} {}",
+                "{} ({}) failed transiently [{code}]{}; retry {n}/{} {}",
                 rec.job.id,
                 rec.job.action.kind(),
+                if infra { format!(" on the node's infrastructure (not counted; infrastructure retry {k}/{MAX_INFRA_RETRIES})") } else { String::new() },
                 rc.max_attempts,
                 if not_before <= t { "now".to_string() } else { format!("after {}", crate::util::rfc3339(not_before)) }
             ));
@@ -1646,6 +1659,8 @@ mod tests {
         assert!(transient_failure("router_failed", "router job j: subtask 1 rejected 3 times; last: open /srv/w/s/x: Permission denied (os error 13)", "local_work"));
         assert!(!transient_failure("router_failed", "router job j: subtask 2 rejected 3 times; last: verification failed: tests/a.sh exit 1", "local_work"));
         assert!(transient_failure("router_failed", "router job j: subtask 1 rejected 3 times; last: did not finish: no free slot", "local_work"));
+        assert!(infra_failure("router job j: subtask 1 lost 5 times; last: did not finish: no free slot"));
+        assert!(!infra_failure("router job j: subtask 2 rejected 3 times; last: verification failed"));
         assert!(transient_failure("effector_failed", "x402scan HTTP 503: down", "publish_listing"));
         assert!(!transient_failure("effector_failed", "email provider HTTP 503", "send_message"), "a message may have gone out");
         assert!(!transient_failure("router_failed", "planning: Network unreachable", "spend"));
