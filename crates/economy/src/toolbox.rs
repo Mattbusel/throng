@@ -34,8 +34,13 @@ pub struct ToolboxCfg {
     /// Persistent data for capabilities and browser state: `<data_dir>/<name>`.
     pub data_dir: PathBuf,
     pub memory_mb: u64,
+    /// Swap a container may use beyond `memory_mb` (the node's swap), so a
+    /// big build slows down instead of being OOM-killed.
+    pub swap_mb: u64,
     pub cpus: f64,
     pub pids_max: u32,
+    /// `CARGO_BUILD_JOBS` (and `MAKEFLAGS -j`) inside containers.
+    pub build_jobs: u32,
 }
 
 impl Default for ToolboxCfg {
@@ -50,9 +55,11 @@ impl Default for ToolboxCfg {
             broker_url: String::new(),
             broker_token_file: None,
             data_dir: PathBuf::from("/srv/throng-toolbox/data"),
-            memory_mb: 1536,
+            memory_mb: 1024,
+            swap_mb: 1024,
             cpus: 2.0,
             pids_max: 512,
+            build_jobs: 2,
         }
     }
 }
@@ -97,7 +104,11 @@ impl ToolboxCfg {
         a.push("--memory".into());
         a.push(format!("{}m", r.memory_mb.unwrap_or(self.memory_mb)));
         a.push("--memory-swap".into());
-        a.push(format!("{}m", r.memory_mb.unwrap_or(self.memory_mb)));
+        a.push(format!("{}m", r.memory_mb.unwrap_or(self.memory_mb) + self.swap_mb));
+        a.push("-e".into());
+        a.push(format!("CARGO_BUILD_JOBS={}", self.build_jobs.max(1)));
+        a.push("-e".into());
+        a.push(format!("MAKEFLAGS=-j{}", self.build_jobs.max(1)));
         a.push("--cpus".into());
         a.push(format!("{:.2}", r.cpus.unwrap_or(self.cpus)));
         a.push("--pids-limit".into());
@@ -174,7 +185,7 @@ mod tests {
         assert!(a.contains("--uidmap 0:200000:65536"));
         assert!(a.contains("-p 127.0.0.1:24000:24000"));
         assert!(a.contains("-v /srv/a:/srv/app:ro"));
-        assert!(a.contains("--memory 1536m") && a.contains("--pids-limit 512"));
+        assert!(a.contains("--memory 1024m") && a.contains("--memory-swap 2048m") && a.contains("--pids-limit 512") && a.contains("CARGO_BUILD_JOBS=2"));
         assert!(a.contains("THRONG_BROKER_URL=http://10.89.0.1:7790"));
         assert!(!a.contains("/etc/throng-economy"));
         assert!(a.ends_with("localhost/throng-toolbox:0.5.7 sh -c ./serve.sh"));

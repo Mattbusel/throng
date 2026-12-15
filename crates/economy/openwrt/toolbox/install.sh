@@ -3,7 +3,7 @@
 # Idempotent. Run as root from this directory (Containerfile, browse.py, browse-server.py, capcheck.py,
 # toolbox-info.sh, firewall.sh next to it):
 #
-#   sh install.sh [--invite <thr1...>] [--image-tag 0.5.7] [--worker-mem 3072] [--worker-cpus 4]
+#   sh install.sh [--invite <thr1...>] [--image-tag 0.5.7] [--worker-mem 2048] [--worker-cpus 4]
 #
 # What it sets up (nothing else):
 #   - podman + crun + netavark (nftables), storage under /srv/containers, a fixed user namespace
@@ -22,7 +22,7 @@ set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 TAG=0.5.7
 INVITE=""
-WMEM=3072
+WMEM=2048
 WCPUS=4
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -50,6 +50,15 @@ for f in capcheck.py browse-server.py firewall.sh; do cp "$HERE/$f" /usr/libexec
 printf '[safe]\n\tdirectory = *\n' > /usr/libexec/throng-toolbox/gitconfig # workspaces are owned by host users
 chmod 644 /usr/libexec/throng-toolbox/gitconfig
 chown -R root:root /usr/libexec/throng-toolbox
+
+echo "== swap (containers and builds slow down instead of being OOM-killed)"
+SWAP_MB=${SWAP_MB:-6144}
+if ! grep -q /srv/swapfile /proc/swaps; then
+	[ -f /srv/swapfile ] || { dd if=/dev/zero of=/srv/swapfile bs=1M count=$SWAP_MB 2>/dev/null; chmod 600 /srv/swapfile; mkswap /srv/swapfile >/dev/null; }
+	swapon -p 1 /srv/swapfile
+fi
+grep -q swapfile /etc/rc.local || sed -i 's#^exit 0#[ -f /srv/swapfile ] \&\& swapon -p 1 /srv/swapfile\nexit 0#' /etc/rc.local
+apk add -q zram-swap >/dev/null 2>&1 && /etc/init.d/zram enable >/dev/null 2>&1 && /etc/init.d/zram start >/dev/null 2>&1 || true
 
 echo "== network and firewall"
 sh /usr/libexec/throng-toolbox/firewall.sh 7787
@@ -125,7 +134,7 @@ STOP=6
 USE_PROCD=1
 start_service() {
 	procd_open_instance
-	procd_set_param command /usr/bin/podman run --rm --replace --name throng-browser $ARGS --memory 1024m --memory-swap 1024m --cpus 2 --pids-limit 512 -p 127.0.0.1:7791:7791 -v /usr/libexec/throng-toolbox/browse-server.py:/opt/browse-server.py:ro localhost/throng-toolbox:latest python3 /opt/browse-server.py
+	procd_set_param command /usr/bin/podman run --rm --replace --name throng-browser $ARGS --memory 1024m --memory-swap 2048m --cpus 2 --pids-limit 512 -p 127.0.0.1:7791:7791 -v /usr/libexec/throng-toolbox/browse-server.py:/opt/browse-server.py:ro localhost/throng-toolbox:latest python3 /opt/browse-server.py
 	procd_set_param respawn 3600 10 0
 	procd_set_param stdout 1
 	procd_set_param stderr 1
@@ -148,7 +157,7 @@ STOP=7
 USE_PROCD=1
 start_service() {
 	procd_open_instance
-	procd_set_param command /usr/bin/podman run --rm --replace --name throng-toolbox-worker $ARGS --memory ${WMEM}m --memory-swap ${WMEM}m --cpus $WCPUS --pids-limit 2048 \\
+	procd_set_param command /usr/bin/podman run --rm --replace --name throng-toolbox-worker $ARGS --memory ${WMEM}m --memory-swap $((WMEM * 2))m --cpus $WCPUS --pids-limit 2048 -e CARGO_BUILD_JOBS=2 -e MAKEFLAGS=-j2 \\
 		-v /srv/throng-toolbox/worker:/home/w/.throng-worker -v /usr/bin/throng:/usr/local/bin/throng:ro \\
 		-v /srv/throng-economy/workspace:/srv/throng-economy/workspace:ro -v /srv/throng-capabilities/library:/capabilities:ro \\
 		-v /etc/throng-broker/agent.token:/run/throng/broker-token:ro -e THRONG_BROKER_URL=http://10.89.0.1:7790 -e THRONG_BROKER_TOKEN_FILE=/run/throng/broker-token \\
