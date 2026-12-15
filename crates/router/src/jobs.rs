@@ -685,6 +685,22 @@ pub fn on_result(core: &Arc<Core>, key: &str, signed: Signed) {
                     let msg = format!("subtask {} accepted from {} ({}; {lines} changed lines)", i + 1, r.node, r.summary.lines().last().unwrap_or(""));
                     j.say(msg);
                 }
+                Some(why) if worker_capacity(&why) => {
+                    // the worker refused for capacity (busy after a restart, a
+                    // stale slot count): not a judgement of the work, so it
+                    // does not count as a rejection
+                    if let Some(a) = s.attempts.iter_mut().find(|a| a.task_id == r.task_id) {
+                        a.outcome = format!("lost: {why}");
+                    }
+                    if s.attempts.len() as u32 >= max + 2 {
+                        s.state = "failed".into();
+                        j.state = JobState::Failed;
+                        j.error = Some(format!("subtask {} lost {} times; last: {why}", i + 1, s.attempts.len()));
+                    } else {
+                        s.state = "pending".into();
+                        j.say(format!("subtask {} not taken by {}: {why}; sent again", i + 1, r.node));
+                    }
+                }
                 Some(why) => {
                     s.rejections += 1;
                     let n = s.attempts.len() as u32;
@@ -888,4 +904,10 @@ mod tests {
         r.inner = Some(Signed::seal(&w, &res(Some(true), "+x\n")));
         assert!(judge(&r, true).is_none());
     }
+}
+
+/// A worker's refusal for capacity, not for the work.
+pub fn worker_capacity(why: &str) -> bool {
+    let w = why.to_ascii_lowercase();
+    w.contains("no free slot") || w.contains("task replayed")
 }

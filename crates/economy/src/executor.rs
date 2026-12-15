@@ -213,6 +213,8 @@ const INFRA: &[&str] = &[
     "command not found",
     "no worker",
     "no eligible worker",
+    "no free slot",
+    "coordinator restarted",
 ];
 
 fn transient_text(reason: &str) -> bool {
@@ -1643,6 +1645,7 @@ mod tests {
         ));
         assert!(transient_failure("router_failed", "router job j: subtask 1 rejected 3 times; last: open /srv/w/s/x: Permission denied (os error 13)", "local_work"));
         assert!(!transient_failure("router_failed", "router job j: subtask 2 rejected 3 times; last: verification failed: tests/a.sh exit 1", "local_work"));
+        assert!(transient_failure("router_failed", "router job j: subtask 1 rejected 3 times; last: did not finish: no free slot", "local_work"));
         assert!(transient_failure("effector_failed", "x402scan HTTP 503: down", "publish_listing"));
         assert!(!transient_failure("effector_failed", "email provider HTTP 503", "send_message"), "a message may have gone out");
         assert!(!transient_failure("router_failed", "planning: Network unreachable", "spend"));
