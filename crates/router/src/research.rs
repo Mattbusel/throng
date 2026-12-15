@@ -88,7 +88,11 @@ fn tool_loop(core: &Arc<Core>, job_id: &str, system: &str, user: &str, search: b
         if !tl.is_empty() {
             body["tools"] = Value::Array(tl.clone());
         }
-        let r = llm::model_call(&base, "anthropic", &key, "/v1/messages", body.to_string().as_bytes(), None, None)?;
+        let r = crate::retry::call_with_retry(
+            core.cfg.model_call_tries,
+            || llm::model_call(&base, "anthropic", &key, "/v1/messages", body.to_string().as_bytes(), None, None),
+            |s| note(core, job_id, &s),
+        )?;
         let text = String::from_utf8_lossy(&r.body).into_owned();
         charge(core, job_id, llm::usage_of(&text).cost_at(price));
         if r.status == 400 && tl.iter().any(|t| t["name"] == "web_search") {
@@ -141,7 +145,7 @@ fn gemini_loop(core: &Arc<Core>, job_id: &str, system: &str, user: &str, base: &
             body["tools"] = json!([{"functionDeclarations": [{"name": "fetch_url", "description": "Fetch a public http(s) URL and return its text. Private, loopback, link-local and router addresses are refused.", "parameters": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]}}]}]);
         }
         let path = format!("/v1beta/models/{model}:generateContent");
-        let r = llm::model_call(base, "gemini", key, &path, body.to_string().as_bytes(), None, None)?;
+        let r = crate::retry::call_with_retry(core.cfg.model_call_tries, || llm::model_call(base, "gemini", key, &path, body.to_string().as_bytes(), None, None), |s| note(core, job_id, &s))?;
         let text = String::from_utf8_lossy(&r.body).into_owned();
         charge(core, job_id, llm::usage_of(&text).cost_at(price));
         if r.status != 200 {
@@ -186,7 +190,11 @@ fn openai_loop(core: &Arc<Core>, job_id: &str, system: &str, user: &str, base: &
         if fetch_tool {
             body["tools"] = json!([{"type": "function", "function": {"name": "fetch_url", "description": "Fetch a public http(s) URL and return its text (HTML is reduced to text). Private, loopback, link-local and router addresses are refused.", "parameters": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]}}}]);
         }
-        let r = llm::model_call(base, "openai", key, "/v1/chat/completions", body.to_string().as_bytes(), None, None)?;
+        let r = crate::retry::call_with_retry(
+            core.cfg.model_call_tries,
+            || llm::model_call(base, "openai", key, "/v1/chat/completions", body.to_string().as_bytes(), None, None),
+            |s| note(core, job_id, &s),
+        )?;
         let text = String::from_utf8_lossy(&r.body).into_owned();
         charge(core, job_id, llm::usage_of(&text).cost_at(price));
         if r.status != 200 {
@@ -286,13 +294,12 @@ pub fn plan_job(core: &Arc<Core>, job_id: &str) {
         Ok(text) => {
             j.subs = parse_plan(&text, &spec.goal, max);
             j.state = JobState::Running;
+            j.error = None;
             let titles: Vec<String> = j.subs.iter().map(|s| s.title.clone()).collect();
             j.say(format!("planned {} subtask(s): {}", titles.len(), titles.join(" | ")));
         }
         Err(e) => {
-            j.state = JobState::Failed;
-            j.error = Some(format!("planning: {e}"));
-            j.say(format!("failed: planning: {e}"));
+            crate::retry::requeue_or_fail(core, j, &format!("planning: {e}"));
         }
     }
     jobs.save(job_id);
@@ -316,12 +323,11 @@ pub fn run_research(core: &Arc<Core>, job_id: &str) {
         Ok(text) => {
             j.report = Some(text);
             j.state = JobState::Done;
+            j.error = None;
             j.say("done: report written on the coordinator");
         }
         Err(e) => {
-            j.state = JobState::Failed;
-            j.error = Some(e.clone());
-            j.say(format!("failed: {e}"));
+            crate::retry::requeue_or_fail(core, j, &e);
         }
     }
     jobs.save(job_id);

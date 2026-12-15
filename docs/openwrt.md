@@ -134,6 +134,8 @@ For MIPS add the flags from the workflow's "Cross environment" step.
 | `price` (list) | | `model=in,out` in $ per million tokens for models the built-in table lacks; unknown models are metered at $10/$50 |
 | `job_budget_usd`, `daily_budget_usd`, `node_usd_per_day` | `1.0`, `5.0`, `3.0` | Hard spend caps enforced in the gateway |
 | `max_attempts`, `max_subtasks`, `max_parallel_jobs`, `task_timeout_s` | `3`, `4`, `2`, `1800` | |
+| `model_call_tries`, `job_retries`, `retry_base_s`, `retry_max_s` | `4`, `4`, `60`, `1800` | Transient failures (network unreachable, DNS, connection refused, timeouts, 429, 5xx, a model server still loading): attempts per model call with backoff 2, 4, 8 s (at most 60 s); a job whose planning or research still failed that way is queued again after `retry_base_s` doubling up to `retry_max_s`, at most `job_retries` times (its log says which attempt). Budgets, cancellations, refusals and 4xx are never retried |
+| `x402_pay_to`, `x402_network`, `x402_facilitator`, `cdp_key_id`, `cdp_key_secret`, `public_url`, `service_name` | (off), `base`, Coinbase CDP | x402 payments on the service gateway (see below) |
 | `mdns` | `1` | Announce `_throng._tcp` on the LAN address |
 | `fetch`, `web_search`, `fetch_allow_private`, `fetch_allow_host` (list) | `1`, `1`, `0` | Research tools and the SSRF guard |
 | `jail`, `memory_limit_mb`, `nice` | `1`, `128`, `10` | Isolation (see below) |
@@ -198,7 +200,42 @@ tailscale funnel --bg --https=443 http://127.0.0.1:8443
 ingress rule to `http://127.0.0.1:8443` and a catch-all 404.) Then set
 `public_base_url` in the Economic Node's `[executor]`.
 
-What the internet can reach: only the gateway's routes. The control API, SSH,
+### x402 payments on the gateway
+
+With `option x402_pay_to '0x...'` every call to a route must be paid, in USDC
+on `x402_network` (`base` or `base-sepolia`), at the route's `price_usd`
+(written by the Economic Node after its policy cleared a listing or a
+price), using x402 version 2:
+
+* no `PAYMENT-SIGNATURE`: `402` with the terms (`exact` scheme, `payTo` the
+  configured wallet, the route's price in atomic units) in the body and the
+  `PAYMENT-REQUIRED` header; nothing reaches the service;
+* a payment for other terms (another amount, wallet, asset or network) is
+  refused before the facilitator sees it;
+* the facilitator (`x402_facilitator`; Coinbase's CDP facilitator needs
+  `cdp_key_id`/`cdp_key_secret`, an Ed25519 CDP key, and signs each call
+  with a two-minute JWT; `https://x402.org/facilitator` takes Base Sepolia
+  without a key) verifies it; only then is the request forwarded (without
+  the payment header);
+* an answer with status 400 or above is passed back unsettled (a failed call
+  costs nothing); otherwise the payment is settled and only then is the
+  answer released, with the receipt in `PAYMENT-RESPONSE`. A settlement the
+  facilitator refuses or cannot complete withholds the answer;
+* each settlement is appended to `<state_dir>/settlements.jsonl` (time, tx
+  hash, network, payer, pay-to, amount, route, strategy, resource).
+
+A route without a price, or with a zero price, answers `503` and is never
+served free. `GET /.well-known/x402` and `GET /openapi.json` (with
+`x-payment-info` per route) describe the priced routes at `public_url` (or
+the request's host), for x402 discovery directories.
+
+`/_optout?r=<recipient>&t=<token>` records a one-click email opt-out in
+`<state_dir>/optouts.jsonl`; the token is a keyed hash with
+`<state_dir>/optout.key`, which the gateway creates and the Economic Node
+reads to sign the links in its emails.
+
+What the internet can reach: only the gateway's routes, its discovery
+documents and the opt-out link. The control API, SSH,
 LuCI and ubus stay on loopback/LAN and are not behind the tunnel; the tunnel
 is outbound, so no firewall rule or port forward is added (`wan_open` stays
 0). When the router itself is a VM behind QEMU user-mode NAT (as in the

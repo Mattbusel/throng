@@ -63,6 +63,10 @@ pub struct X402Cfg {
     pub own_wallets: Vec<String>,
     /// Max eth_getLogs calls per tick (the rest resumes next tick).
     pub max_calls_per_tick: u64,
+    /// The router gateway's x402 settlements (`/etc/throng/settlements.jsonl`):
+    /// an income transfer whose tx hash and amount match a settlement is
+    /// attributed to the strategy whose route was paid.
+    pub settlements_file: Option<std::path::PathBuf>,
 }
 
 impl Default for X402Cfg {
@@ -77,6 +81,7 @@ impl Default for X402Cfg {
             confirmations: 64,
             own_wallets: vec![],
             max_calls_per_tick: 400,
+            settlements_file: None,
         }
     }
 }

@@ -18,7 +18,9 @@ pub mod llm;
 pub mod netmon;
 pub mod nodes;
 pub mod research;
+pub mod retry;
 pub mod services;
+pub mod x402;
 
 use crate::config::Config;
 use crate::core::Core;

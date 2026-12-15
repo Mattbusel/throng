@@ -2,6 +2,13 @@
 
 Each version ships the throng binary of the same version inside the extension. The full release notes are in the [main changelog](https://github.com/Mattbusel/throng/blob/main/CHANGELOG.md).
 
+## 0.5.6 (2026-12-15)
+
+- The Economic Node can send its cleared emails (Resend, plain text, with a one-click opt-out link), list its x402 services (price on its gateway routes, x402scan registration signed by a key that holds no funds) and set prices, each only after the policy gate cleared that exact action.
+- throng-router's service gateway can require x402 payment (USDC) at each route's price before it forwards a request, settles only calls that succeeded, and records each settlement so the node counts that income for the strategy that earned it.
+- The Economic Node can run a strategy's verified service behind its gateway route as its own unprivileged user with memory and CPU limits, restarted on a crash.
+- Jobs that fail for transient reasons (network down, DNS, a model server waking up, rate limits) are retried with backoff, on the router and in the Economic Node; refusals and verification failures are not.
+
 ## 0.5.5 (2026-12-15)
 
 - The Economic Node (`throng economy`) now runs the jobs its policy allows on a throng router and records each job's outcome; outward actions happen only through tools you configure, after a second policy check at the moment of execution.

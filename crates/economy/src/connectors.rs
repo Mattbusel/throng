@@ -211,6 +211,22 @@ pub fn classify_x402(receipt: &Value, usdc: &str, sender: &str, own: &[String]) 
     }
 }
 
+/// (tx hash, micro-USD) -> strategy, from the gateway's settlements.
+pub fn settlements(cfg: &X402Cfg) -> std::collections::HashMap<(String, i64), String> {
+    let mut m = std::collections::HashMap::new();
+    let Some(p) = &cfg.settlements_file else { return m };
+    for l in std::fs::read_to_string(p).unwrap_or_default().lines() {
+        let Ok(v) = serde_json::from_str::<Value>(l) else { continue };
+        let (Some(tx), Some(s)) = (v["tx"].as_str(), v["strategy"].as_str()) else { continue };
+        let pay_to_ok = v["pay_to"].as_str().is_some_and(|p| p.eq_ignore_ascii_case(&cfg.wallet));
+        let amt = v["amount_atomic"].as_str().and_then(|a| a.parse::<i64>().ok());
+        if let (true, Some(a)) = (pay_to_ok, amt) {
+            m.insert((tx.to_ascii_lowercase(), a), s.to_string());
+        }
+    }
+    m
+}
+
 pub fn sync_x402(http: &Http, cfg: &X402Cfg, ledger: &mut Ledger, cursor: &mut Value) -> SyncReport {
     let r = (|| -> Result<(u64, u64, Option<String>)> {
         if cfg.wallet.trim().is_empty() {
@@ -221,6 +237,7 @@ pub fn sync_x402(http: &Http, cfg: &X402Cfg, ledger: &mut Ledger, cursor: &mut V
         let mut from = cursor.get("next").and_then(|v| v.as_u64()).or(cfg.start_block).unwrap_or_else(|| safe.saturating_sub(cfg.lookback_days * BASE_BLOCKS_PER_DAY));
         let (mut new, mut seen, mut calls, mut archive_skipped) = (0u64, 0u64, 0u64, 0u64);
         let to_topic = address_topic(&cfg.wallet);
+        let settled = settlements(cfg);
         let mut block_ts = std::collections::HashMap::<u64, u64>::new();
         while from <= safe && calls < cfg.max_calls_per_tick {
             let to = (from + cfg.chunk - 1).min(safe);
@@ -264,7 +281,8 @@ pub fn sync_x402(http: &Http, cfg: &X402Cfg, ledger: &mut Ledger, cursor: &mut V
                         t
                     }
                 };
-                let tag = (kind == Kind::Income).then(|| "x402".to_string());
+                // income paid through our gateway goes to the strategy whose route was paid
+                let tag = (kind == Kind::Income).then(|| settled.get(&(tx.to_ascii_lowercase(), amount)).cloned().unwrap_or_else(|| "x402".to_string()));
                 add(ledger, NewEntry::usd(ts, "x402:base", &ext, kind, amount, true, &format!("base tx {tx} from {sender}")).tagged(tag), &mut new)?;
             }
             from = to + 1;
@@ -397,6 +415,43 @@ mod tests {
         // a second pass over the same window adds nothing
         let mut cur2 = json!({});
         assert_eq!(sync_x402(&h, &cfg, &mut l, &mut cur2).new_entries, 0);
+    }
+
+    #[test]
+    fn gateway_settlements_attribute_x402_income_to_the_strategy() {
+        let usdc = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
+        let log_a = json!({"transactionHash":"0xAA","logIndex":"0x3","blockNumber":"0x10","data":"0x2710","topics":[TRANSFER_TOPIC, address_topic("0xb0b"), address_topic("0x5f2d")]});
+        let log_b = json!({"transactionHash":"0xbb","logIndex":"0x1","blockNumber":"0x10","data":"0x2710","topics":[TRANSFER_TOPIC, address_topic("0xb0b"), address_topic("0x5f2d")]});
+        let log_c = json!({"transactionHash":"0xcc","logIndex":"0x1","blockNumber":"0x10","data":"0x2710","topics":[TRANSFER_TOPIC, address_topic("0xb0b"), address_topic("0x5f2d")]});
+        let m = Mock::default()
+            .route("https://rpc.test/#eth_blockNumber", 200, r#"{"result":"0x100"}"#)
+            .route("https://rpc.test/#eth_getLogs", 200, &json!({"result":[log_a, log_b, log_c]}).to_string())
+            .route("https://rpc.test/#eth_getTransactionReceipt", 200, &json!({"result":{"logs":[{"address":usdc,"topics":[AUTH_USED_TOPIC]}]}}).to_string())
+            .route("https://rpc.test/#eth_getBlockByNumber", 200, r#"{"result":{"timestamp":"0x6939f800"}}"#);
+        let mut h = Http::new(Box::new(m), &["rpc.test"]);
+        h.min_interval = std::time::Duration::ZERO;
+        let d = tempfile::tempdir().unwrap();
+        let sf = d.path().join("settlements.jsonl");
+        // 0xaa: paid through the gateway for st-geo; 0xbb: a settlement whose amount differs;
+        // 0xcc: a settlement to another wallet
+        std::fs::write(
+            &sf,
+            [
+                json!({"tx": "0xaa", "pay_to": "0x5F2D", "amount_atomic": "10000", "strategy": "st-geo", "route": "geo-api"}),
+                json!({"tx": "0xbb", "pay_to": "0x5f2d", "amount_atomic": "99", "strategy": "st-geo"}),
+                json!({"tx": "0xcc", "pay_to": "0xdead", "amount_atomic": "10000", "strategy": "st-geo"}),
+            ]
+            .iter()
+            .map(|v| v.to_string() + "\n")
+            .collect::<String>(),
+        )
+        .unwrap();
+        let mut l = Ledger::open(&d.path().join("l.jsonl")).unwrap();
+        let cfg = X402Cfg { wallet: "0x5f2d".into(), rpc_url: "https://rpc.test/".into(), start_block: Some(0), chunk: 0x100, confirmations: 0, settlements_file: Some(sf), ..X402Cfg::default() };
+        let r = sync_x402(&h, &cfg, &mut l, &mut json!({}));
+        assert!(r.ok, "{:?}", r.note);
+        let tags: Vec<Option<String>> = l.entries().iter().map(|e| e.strategy.clone()).collect();
+        assert_eq!(tags, vec![Some("st-geo".into()), Some("x402".into()), Some("x402".into())]);
     }
 
     #[test]

@@ -111,6 +111,119 @@ pub struct ExecutorCfg {
     pub effector_timeout_s: u64,
     /// The router refuses longer goals.
     pub max_goal_chars: usize,
+    /// Jobs that failed transiently go back to the queue.
+    pub retry: RetryCfg,
+    /// `builtin:email` (send_message by email).
+    pub email: crate::effectors::EmailCfg,
+    /// `builtin:x402-listing` (publish_listing on x402).
+    pub listing: crate::effectors::ListingCfg,
+    /// Opt-outs recorded by the gateway's one-click link (router
+    /// `<state_dir>/optouts.jsonl`); each tick applies new ones.
+    pub optouts_file: PathBuf,
+    /// The service runner: verified services in a strategy's workspace run
+    /// behind their gateway route.
+    pub runner: crate::runner::RunnerCfg,
+}
+
+/// Retrying jobs whose failure was transient (network unreachable, DNS, a
+/// model server waking up, 429/5xx). Policy refusals, missing capabilities,
+/// rejected effects and verification failures are never retried; neither
+/// are spends, transfers, or a message whose sending tool failed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RetryCfg {
+    /// Retries per job (0: off).
+    pub max_attempts: u32,
+    /// Wait before retry n: `base_minutes * 2^(n-1)`, at most `max_minutes`.
+    pub base_minutes: u64,
+    pub max_minutes: u64,
+    /// Only failures newer than this are retried.
+    pub window_hours: u64,
+}
+
+impl Default for RetryCfg {
+    fn default() -> Self {
+        RetryCfg { max_attempts: 4, base_minutes: 15, max_minutes: 240, window_hours: 72 }
+    }
+}
+
+/// Is this failure transient (worth the same job again later)?
+pub fn transient_failure(code: &str, reason: &str, kind: &str) -> bool {
+    // never: money moves, and a message whose tool ran (it may have gone out)
+    if matches!(kind, "spend" | "move_money") {
+        return false;
+    }
+    match code {
+        "router_lost_job" => true,
+        "router_failed" => transient_text(reason),
+        "effector_failed" => matches!(kind, "publish_listing" | "set_price") && transient_text(reason),
+        _ => false,
+    }
+}
+
+const TRANSIENT: &[&str] = &[
+    "network unreachable",
+    "network is unreachable",
+    "connection refused",
+    "actively refused",
+    "os error 10061",
+    "os error 10051",
+    "os error 10060",
+    "os error 10065",
+    "no such host is known",
+    "connection reset",
+    "no route to host",
+    "host is unreachable",
+    "timed out",
+    "timeout",
+    "temporary failure in name resolution",
+    "failed to lookup address",
+    "could not resolve host",
+    "name or service not known",
+    "loading model",
+    "service unavailable",
+    "bad gateway",
+    "gateway timeout",
+    "router busy",
+];
+
+fn transient_text(reason: &str) -> bool {
+    let r = reason.to_ascii_lowercase();
+    if ["budget", "cancelled", "declined", "forbidden", "verif", "rejected"].iter().any(|p| r.contains(p)) && !r.contains("model api 5") {
+        return false;
+    }
+    if let Some(i) = r.find("model api ") {
+        if let Ok(c) = r[i + 10..].chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse::<u16>() {
+            return c == 429 || c == 408 || c == 529 || (500..600).contains(&c);
+        }
+    }
+    if let Some(i) = r.find("http ") {
+        if let Ok(c) = r[i + 5..].chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse::<u16>() {
+            if c == 429 || (500..600).contains(&c) {
+                return true;
+            }
+        }
+    }
+    TRANSIENT.iter().any(|t| r.contains(t))
+}
+
+/// A gateway route name (it becomes the URL path).
+pub fn valid_route(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 63 && !name.starts_with('_') && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+}
+
+/// Which strategy exposed each gateway route (from the node's finished
+/// `expose_service` jobs).
+pub fn route_owners(home: &Path) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    if let Ok(c) = FileCoordinator::open(&home.join("jobs.jsonl")) {
+        for j in c.jobs() {
+            if let (Action::ExposeService { name, .. }, JobState::Done(_), Some(s)) = (&j.job.action, &j.state, &j.job.strategy) {
+                out.insert(name.clone(), s.clone());
+            }
+        }
+    }
+    out
 }
 
 impl Default for ExecutorCfg {
@@ -137,6 +250,11 @@ impl Default for ExecutorCfg {
             job_timeout_hours: 24,
             effector_timeout_s: 120,
             max_goal_chars: 32_000,
+            retry: RetryCfg::default(),
+            email: Default::default(),
+            listing: Default::default(),
+            optouts_file: PathBuf::from("/etc/throng/optouts.jsonl"),
+            runner: Default::default(),
         }
     }
 }
@@ -276,8 +394,26 @@ impl RouterApi for HttpRouter {
     }
 }
 
-/// Effectors are local executables; the node's environment (its env file)
-/// is their only source of credentials.
+/// The node's tools: `builtin:<name>` runs a built-in effector in process
+/// ([`crate::effectors`]); anything else is a local executable. The node's
+/// environment (its env file) is their only source of credentials.
+pub struct Tools {
+    pub home: PathBuf,
+    pub cfg: ExecutorCfg,
+    pub net: Box<dyn crate::effectors::Net>,
+}
+
+impl Effectors for Tools {
+    fn run(&mut self, tool: &Path, input: &Value, timeout: Duration) -> std::result::Result<String, String> {
+        let t = tool.to_string_lossy();
+        if let Some(name) = t.strip_prefix("builtin:") {
+            return crate::effectors::Builtins { home: &self.home, cfg: &self.cfg, net: &*self.net }.run(name, input);
+        }
+        CommandEffectors.run(tool, input, timeout)
+    }
+}
+
+/// Local executables.
 pub struct CommandEffectors;
 
 impl Effectors for CommandEffectors {
@@ -412,7 +548,8 @@ impl<'a> Executor<'a> {
                 None
             }
         };
-        Executor { home: home.to_path_buf(), cfg, policy, router, effectors: Box::new(CommandEffectors), notes }
+        let tools = Tools { home: home.to_path_buf(), cfg: cfg.clone(), net: Box::new(crate::effectors::CurlNet) };
+        Executor { home: home.to_path_buf(), cfg, policy, router, effectors: Box::new(tools), notes }
     }
 
     /// With a given router and effectors (tests, other transports).
@@ -424,14 +561,85 @@ impl<'a> Executor<'a> {
     pub fn run(&mut self, ledger: &mut Ledger, log: &mut ActionLog, contacts: &mut Contacts, coord: &mut FileCoordinator) -> Result<Vec<String>> {
         if self.router.is_some() {
             self.poll(ledger, log, contacts, coord)?;
+            self.retry_transient(coord)?;
             self.dispatch(ledger, log, contacts, coord)?;
             self.harvest()?;
         }
+        self.backfill_routes();
         Ok(std::mem::take(&mut self.notes))
     }
 
     fn note(&mut self, s: String) {
         self.notes.push(s);
+    }
+
+    /// Failed jobs whose failure was transient go back to the queue, with a
+    /// backoff, at most `retry.max_attempts` times; a job of a killed
+    /// strategy is not retried.
+    pub fn retry_transient(&mut self, coord: &mut FileCoordinator) -> Result<()> {
+        let rc = self.cfg.retry.clone();
+        if rc.max_attempts == 0 || is_stopped(&self.home) {
+            return Ok(());
+        }
+        let t = now();
+        let killed: Vec<String> = crate::util::read_json_or_default::<crate::node::State>(&self.home.join("state.json"))
+            .map(|s| s.strategies.into_iter().filter(|s| s.phase == crate::strategy::Phase::Killed).map(|s| s.id).collect())
+            .unwrap_or_default();
+        let failed: Vec<JobRec> = coord.jobs().filter(|j| matches!(j.state, JobState::Failed(_))).cloned().collect();
+        for rec in failed {
+            let JobState::Failed(reason) = &rec.state else { continue };
+            let code = rec.code.clone().unwrap_or_default();
+            if !transient_failure(&code, reason, rec.job.action.kind()) {
+                continue;
+            }
+            if rec.attempts >= rc.max_attempts {
+                continue;
+            }
+            if t.saturating_sub(rec.updated) > rc.window_hours * 3600 {
+                continue;
+            }
+            if rec.job.strategy.as_ref().is_some_and(|s| killed.contains(s)) {
+                continue;
+            }
+            let n = rec.attempts + 1;
+            let wait = rc.base_minutes.saturating_mul(1u64 << (n - 1).min(16)).min(rc.max_minutes) * 60;
+            let not_before = rec.updated + wait;
+            coord.retry(&rec.job.id, n, not_before, reason)?;
+            self.note(format!(
+                "{} ({}) failed transiently [{code}]; retry {n}/{} {}",
+                rec.job.id,
+                rec.job.action.kind(),
+                rc.max_attempts,
+                if not_before <= t { "now".to_string() } else { format!("after {}", crate::util::rfc3339(not_before)) }
+            ));
+        }
+        Ok(())
+    }
+
+    /// Routes registered before 0.5.6 carry no strategy: fill it in from
+    /// the `expose_service` job that made them (settlements and prices are
+    /// attributed by it).
+    fn backfill_routes(&mut self) {
+        let path = &self.cfg.services_file;
+        let Some(mut file) = std::fs::read(path).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else { return };
+        let owners = route_owners(&self.home);
+        let mut changed = false;
+        if let Some(m) = file["services"].as_object_mut() {
+            for (name, r) in m.iter_mut() {
+                if r.get("strategy").and_then(|s| s.as_str()).is_none() {
+                    if let Some(s) = owners.get(name) {
+                        r["strategy"] = json!(s);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if changed && write_atomic(path, serde_json::to_string_pretty(&file).unwrap_or_default().as_bytes()).is_ok() {
+            if !self.cfg.services_owner.is_empty() {
+                let _ = Command::new("chown").arg(format!("{0}:{0}", self.cfg.services_owner)).arg(path).stdin(Stdio::null()).status();
+            }
+            self.note("gateway routes: strategy filled in from their expose_service jobs".into());
+        }
     }
 
     fn attr(&self) -> Attribution {
@@ -637,7 +845,8 @@ impl<'a> Executor<'a> {
     fn dispatch(&mut self, ledger: &mut Ledger, log: &mut ActionLog, contacts: &mut Contacts, coord: &mut FileCoordinator) -> Result<()> {
         let stopped = is_stopped(&self.home);
         let mut running = coord.jobs().filter(|j| matches!(j.state, JobState::Running(_))).count();
-        let mut queued: Vec<JobRec> = coord.jobs().filter(|j| j.state == JobState::Queued).cloned().collect();
+        let t_now = now();
+        let mut queued: Vec<JobRec> = coord.jobs().filter(|j| j.state == JobState::Queued && j.not_before <= t_now).cloned().collect();
         queued.sort_by_key(|j| j.job.created_at);
         let mut sent = 0;
         for rec in queued {
@@ -860,7 +1069,7 @@ impl<'a> Executor<'a> {
             return Ok(Gate::Failed("forbidden_at_execution".into(), e, vec![]));
         }
         if let (Action::ExposeService { name, port }, true) = (&effect, self.cfg.builtin_expose()) {
-            let r = self.expose(name, *port);
+            let r = self.expose_for(name, *port, strategy.as_deref());
             let why2 = match &r {
                 Ok(o) => format!("{why}; route registered: {o}"),
                 Err(e) => format!("{why}; route refused: {e}"),
@@ -910,8 +1119,13 @@ impl<'a> Executor<'a> {
     /// the service to listen on. Returns the public URL and where the
     /// service must listen.
     pub fn expose(&mut self, name: &str, port: u16) -> std::result::Result<String, String> {
-        let ok_name = !name.is_empty() && name.len() <= 63 && !name.starts_with('_') && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
-        if !ok_name {
+        self.expose_for(name, port, None)
+    }
+
+    /// [`Executor::expose`] for a strategy (the route remembers it; an
+    /// existing route keeps its price and text).
+    pub fn expose_for(&mut self, name: &str, port: u16, strategy: Option<&str>) -> std::result::Result<String, String> {
+        if !valid_route(name) {
             return Err(format!("service name {name:?} must be 1-63 lowercase letters, digits, - or _ (it becomes the URL path)"));
         }
         let backend = if port < 1024 { 20_000 + (u16::from_str_radix(&crate::util::blake3_hex(name.as_bytes())[..4], 16).unwrap_or(0) % 10_000) } else { port };
@@ -922,7 +1136,13 @@ impl<'a> Executor<'a> {
         if !file["services"].is_object() {
             file["services"] = json!({});
         }
-        file["services"][name] = json!({"port": backend});
+        if !file["services"][name].is_object() {
+            file["services"][name] = json!({});
+        }
+        file["services"][name]["port"] = json!(backend);
+        if let Some(st) = strategy {
+            file["services"][name]["strategy"] = json!(st);
+        }
         write_atomic(&self.cfg.services_file, serde_json::to_string_pretty(&file).unwrap_or_default().as_bytes()).map_err(|e| format!("write {}: {e}", self.cfg.services_file.display()))?;
         if !self.cfg.services_owner.is_empty() {
             let _ = Command::new("chown").arg(format!("{0}:{0}", self.cfg.services_owner)).arg(&self.cfg.services_file).status();
@@ -1136,6 +1356,7 @@ mod tests {
     #[test]
     fn router_failures_and_lost_jobs_come_back_as_failed_with_a_code() {
         let mut e = env(0.0, &[]);
+        e.cfg.retry.max_attempts = 0;
         let a = e.act(Action::LocalWork { description: "a".into() });
         let b = e.act(Action::LocalWork { description: "b".into() });
         e.tick();
@@ -1145,6 +1366,278 @@ mod tests {
         assert_eq!(e.rec(&a).code.as_deref(), Some("router_failed"));
         assert!(matches!(e.rec(&a).state, JobState::Failed(ref s) if s.contains("model API 500")));
         assert_eq!(e.rec(&b).code.as_deref(), Some("router_lost_job"));
+    }
+
+    #[test]
+    fn transient_failures_are_retried_with_backoff_and_a_cap() {
+        let mut e = env(0.0, &[]);
+        e.cfg.retry = RetryCfg { max_attempts: 2, base_minutes: 0, max_minutes: 0, window_hours: 72 };
+        let a = e.act(Action::LocalWork { description: "a".into() });
+        let b = e.act(Action::LocalWork { description: "b".into() });
+        e.tick();
+        // a: the network was not up; b: a permanent refusal
+        e.router.0.borrow_mut().jobs.insert("j0".into(), json!({"id": "j0", "state": "failed", "error": "planning: connect 10.0.2.2: Network unreachable (os error 101)"}));
+        e.router.0.borrow_mut().jobs.insert("j1".into(), json!({"id": "j1", "state": "failed", "error": "job budget $1.00 spent"}));
+        let notes = e.tick();
+        assert!(notes.iter().any(|n| n.contains(&a) && n.contains("retry 1/2")), "{notes:?}");
+        // a went out again as a new router job; b stays failed
+        assert_eq!(e.rec(&a).state, JobState::Running("j2".into()));
+        assert_eq!(e.rec(&a).attempts, 1);
+        assert_eq!(e.rec(&b).code.as_deref(), Some("router_failed"));
+        e.router.0.borrow_mut().jobs.insert("j2".into(), json!({"id": "j2", "state": "failed", "error": "planning: model API 503: Loading model"}));
+        e.tick();
+        assert_eq!(e.rec(&a).attempts, 2);
+        e.router.0.borrow_mut().jobs.insert("j3".into(), json!({"id": "j3", "state": "failed", "error": "planning: connect: Network unreachable"}));
+        e.tick();
+        assert!(matches!(e.rec(&a).state, JobState::Failed(_)), "the cap holds: {:?}", e.rec(&a));
+        assert_eq!(e.router.0.borrow().submitted.len(), 4);
+        // the retry is in the event log and survives a reopen
+        let r = FileCoordinator::open(&e.home.join("jobs.jsonl")).unwrap().get(&a).unwrap().clone();
+        assert_eq!(r.attempts, 2);
+        assert_eq!(r.outcome()["retries"], 2);
+    }
+
+    #[test]
+    fn retries_wait_for_their_backoff_and_skip_what_must_not_repeat() {
+        let mut e = env(10.0, &["spend:apify", "send_message:email"]);
+        e.cfg.retry = RetryCfg { max_attempts: 3, base_minutes: 30, max_minutes: 60, window_hours: 72 };
+        let a = e.act(Action::LocalWork { description: "a".into() });
+        e.tick();
+        e.router.0.borrow_mut().jobs.insert("j0".into(), json!({"id": "j0", "state": "failed", "error": "planning: Network unreachable"}));
+        e.tick();
+        let r = e.rec(&a);
+        assert_eq!(r.state, JobState::Queued, "queued again, waiting");
+        assert!(r.not_before >= now() + 29 * 60);
+        e.tick();
+        assert_eq!(e.router.0.borrow().submitted.len(), 1, "not sent before its backoff");
+        // classification
+        assert!(transient_failure("router_failed", "router job j: planning: connect 10.0.2.2: Network unreachable (os error 101)", "local_work"));
+        assert!(transient_failure("router_lost_job", "the router has no job j", "local_work"));
+        assert!(transient_failure("effector_failed", "x402scan HTTP 503: down", "publish_listing"));
+        assert!(!transient_failure("effector_failed", "email provider HTTP 503", "send_message"), "a message may have gone out");
+        assert!(!transient_failure("router_failed", "planning: Network unreachable", "spend"));
+        assert!(!transient_failure("router_failed", "planning: Network unreachable", "move_money"));
+        for code in [
+            "forbidden_at_execution",
+            "missing_capability:effector:publish_listing:x402",
+            "effect_mismatch",
+            "declined_by_agent",
+            "no_effect",
+            "router_rejected",
+            "stopped",
+            "router_cancelled",
+            "expose_refused",
+            "timeout",
+        ] {
+            assert!(!transient_failure(code, "Network unreachable", "local_work"), "{code}");
+        }
+        assert!(!transient_failure("router_failed", "router job j: model API 400: bad request", "local_work"));
+        assert!(!transient_failure("router_failed", "router job j: job budget $1.00 spent", "local_work"));
+        assert!(!transient_failure("router_failed", "router job j: subtask 1 rejected: verification failed", "local_work"));
+    }
+
+    #[test]
+    fn stop_and_killed_strategies_are_not_retried() {
+        let mut e = env(0.0, &[]);
+        e.cfg.retry = RetryCfg { max_attempts: 2, base_minutes: 0, max_minutes: 0, window_hours: 72 };
+        let a = e.act(Action::LocalWork { description: "a".into() });
+        e.tick();
+        e.router.0.borrow_mut().jobs.insert("j0".into(), json!({"id": "j0", "state": "failed", "error": "planning: Network unreachable"}));
+        let mut st = crate::node::State::default();
+        let mut s = crate::strategy::Strategy {
+            id: "s1".into(),
+            opportunity: "o".into(),
+            title: "t".into(),
+            tag: "s1".into(),
+            phase: crate::strategy::Phase::Killed,
+            budget_usd: 1.0,
+            budget_days: 30,
+            created_at: 0,
+            started_at: None,
+            deadline: None,
+            realized_net: 0,
+            spent: 0,
+            plan: vec![],
+            history: vec![],
+        };
+        st.strategies.push(s.clone());
+        crate::util::write_json_atomic(&e.home.join("state.json"), &st).unwrap();
+        e.tick();
+        assert_eq!(e.rec(&a).code.as_deref(), Some("router_failed"), "a killed strategy's job is not retried");
+        s.phase = crate::strategy::Phase::Trial;
+        st.strategies = vec![s];
+        crate::util::write_json_atomic(&e.home.join("state.json"), &st).unwrap();
+        stop(&e.home, "t").unwrap();
+        e.tick();
+        assert_eq!(e.rec(&a).code.as_deref(), Some("router_failed"), "nothing is retried under the stop");
+    }
+
+    // ------------------------------------------------------------ built-in effectors
+
+    /// Scripted HTTPS for the built-in effectors.
+    #[derive(Clone, Default)]
+    #[allow(clippy::type_complexity)]
+    struct MockNet(Rc<RefCell<Vec<(String, Vec<(String, String)>, String)>>>, Rc<RefCell<Vec<(u16, String)>>>);
+    impl crate::effectors::Net for MockNet {
+        fn post(&self, url: &str, headers: &[(String, crate::http::Secret)], body: &str) -> Result<crate::effectors::Reply> {
+            self.0.borrow_mut().push((url.into(), headers.iter().map(|(k, v)| (k.clone(), v.expose().to_string())).collect(), body.into()));
+            let mut q = self.1.borrow_mut();
+            let (c, b) = if q.is_empty() { (200, "{}".to_string()) } else { q.remove(0) };
+            Ok((c, vec![], b))
+        }
+    }
+
+    impl Env {
+        fn builtin(&mut self, net: &MockNet) -> Vec<String> {
+            let tools = Tools { home: self.home.clone(), cfg: self.cfg.clone(), net: Box::new(net.clone()) };
+            let mut ex = Executor::with(&self.home, &self.cfg, &self.policy, Box::new(self.router.clone()), Box::new(tools));
+            ex.run(&mut self.ledger, &mut self.log, &mut self.contacts, &mut self.coord).unwrap()
+        }
+    }
+
+    fn builtin_env() -> (Env, MockNet) {
+        let mut e = env(0.0, &[]);
+        e.cfg.prepare_outward = false;
+        e.cfg.public_base_url = "https://skynet.example.ts.net".into();
+        e.cfg.services_file = e.home.join("services.json");
+        e.cfg.effectors.insert("send_message:email".into(), PathBuf::from("builtin:email"));
+        e.cfg.effectors.insert("publish_listing:x402".into(), PathBuf::from("builtin:x402-listing"));
+        e.cfg.effectors.insert("set_price:x402".into(), PathBuf::from("builtin:x402-price"));
+        e.cfg.email.from = "Tensorust LLC <hello@auth.tensorust.com>".into();
+        e.cfg.email.from_domains = vec!["auth.tensorust.com".into()];
+        e.cfg.email.optout_key_file = e.home.join("optout.key");
+        std::fs::write(&e.cfg.email.optout_key_file, "11".repeat(32)).unwrap();
+        e.cfg.listing.key_file = Some(e.home.join("listing.key"));
+        std::env::set_var("RESEND_API_KEY", "re_test_key");
+        (e, MockNet::default())
+    }
+
+    #[test]
+    fn email_effector_sends_one_plain_text_message_with_an_opt_out_link() {
+        let (mut e, net) = builtin_env();
+        let body = format!("Subject: Your API\n{OK_BODY}");
+        let m = e.act(email("Buyer@Example.com", &body));
+        net.1.borrow_mut().push((200, "{\"id\":\"em_1\"}".into()));
+        e.builtin(&net);
+        assert!(matches!(e.rec(&m).state, JobState::Done(ref s) if s.contains("em_1")), "{:?}", e.rec(&m));
+        let calls = net.0.borrow();
+        assert_eq!(calls.len(), 1);
+        let (url, headers, sent) = &calls[0];
+        assert_eq!(url, "https://api.resend.com/emails");
+        assert!(headers.iter().any(|(k, v)| k == "Authorization" && v == "Bearer re_test_key"));
+        assert!(headers.iter().any(|(k, v)| k == "Idempotency-Key" && v.contains(&m)));
+        let v: Value = serde_json::from_str(sent).unwrap();
+        assert_eq!(v["to"], json!(["buyer@example.com"]));
+        assert_eq!(v["from"], "Tensorust LLC <hello@auth.tensorust.com>");
+        assert_eq!(v["subject"], "Your API");
+        assert!(v.get("html").is_none(), "plain text only");
+        let text = v["text"].as_str().unwrap();
+        assert!(text.contains("Reply STOP to opt out") && text.contains("1 Test St"));
+        let key = [0x11u8; 32];
+        let link = format!("https://skynet.example.ts.net/_optout?r=buyer%40example.com&t={}", crate::effectors::optout_token(&key, "buyer@example.com"));
+        assert!(text.contains(&link), "{text}");
+        assert_eq!(v["headers"]["List-Unsubscribe"], format!("<{link}>"));
+        // the gate-then-act record
+        let rec = e.log.records().last().unwrap();
+        assert!(rec.verdict.is_allow() && rec.stage.as_deref() == Some("execute") && rec.why.contains("builtin:email"));
+    }
+
+    #[test]
+    fn email_effector_refusals_never_reach_the_provider() {
+        // opted out through the gateway's link before the job ran
+        let (mut e, net) = builtin_env();
+        let m = e.act(email("a@example.com", OK_BODY));
+        std::fs::write(e.home.join("optouts.jsonl"), "{\"recipient\":\"a@example.com\"}\n").unwrap();
+        let mut st = crate::node::State::default();
+        assert_eq!(crate::node::apply_optouts(&e.home.join("optouts.jsonl"), &mut st, &mut e.contacts), Some(1));
+        e.builtin(&net);
+        assert_eq!(e.rec(&m).code.as_deref(), Some("forbidden_at_execution"));
+        // over the daily cap
+        let (mut e2, _) = builtin_env();
+        let mut pc = test_config();
+        pc.messages_per_day = 1;
+        e2.policy = Policy::new(pc);
+        e2.act(email("x@example.com", OK_BODY));
+        let refused = take_action(&e2.home, &e2.policy, &mut e2.ledger, &mut e2.log, &mut e2.contacts, &mut e2.coord, Some("s1"), email("y@example.com", OK_BODY), "t", 0.5).unwrap();
+        assert!(refused.is_err(), "over the cap: refused at clearing");
+        // a sender on a domain that is not verified: the tool refuses
+        let (mut e3, _) = builtin_env();
+        e3.cfg.email.from = "Tensorust LLC <hello@gmail.com>".into();
+        let j = e3.act(email("z@example.com", OK_BODY));
+        e3.builtin(&net);
+        assert_eq!(e3.rec(&j).code.as_deref(), Some("effector_failed"));
+        assert!(matches!(e3.rec(&j).state, JobState::Failed(ref s) if s.contains("from_domains")));
+        // a second message to the same recipient is refused at clearing
+        let (mut e4, _) = builtin_env();
+        e4.act(email("w@example.com", OK_BODY));
+        assert!(take_action(
+            &e4.home,
+            &e4.policy,
+            &mut e4.ledger,
+            &mut e4.log,
+            &mut e4.contacts,
+            &mut e4.coord,
+            Some("s1"),
+            email("w@example.com", "Again. Tensorust LLC, 1 Test St, Testville. Reply STOP to opt out."),
+            "t",
+            0.5
+        )
+        .unwrap()
+        .is_err());
+        assert!(net.0.borrow().is_empty(), "the provider was never called");
+    }
+
+    #[test]
+    fn listing_effector_prices_the_strategys_routes_and_registers_with_siwx() {
+        let (mut e, net) = builtin_env();
+        std::fs::write(&e.cfg.services_file, r#"{"services":{"geo-api":{"port":22996,"strategy":"s1"},"other":{"port":22997,"strategy":"s2"}}}"#).unwrap();
+        let challenge = json!({"x402Version": 2, "extensions": {"sign-in-with-x": {"info": {"domain": "x402scan.com", "uri": "https://x402scan.com", "version": "1", "chainId": "eip155:8453", "type": "eip191", "nonce": "n1", "issuedAt": "2026-12-15T00:00:00Z"}}}});
+        net.1.borrow_mut().push((402, challenge.to_string()));
+        net.1.borrow_mut().push((200, json!({"success": true, "registered": 1, "total": 1, "failed": 0}).to_string()));
+        let j = e.act(Action::PublishListing { platform: "x402".into(), title: "IP geolocation".into(), body: "Country and city for an IP.".into(), price_usd: Some(0.01) });
+        e.builtin(&net);
+        assert!(matches!(e.rec(&j).state, JobState::Done(ref s) if s.contains("registered 1 of 1")), "{:?}", e.rec(&j));
+        let f: Value = serde_json::from_slice(&std::fs::read(&e.cfg.services_file).unwrap()).unwrap();
+        assert_eq!(f["services"]["geo-api"]["price_usd"], 0.01);
+        assert_eq!(f["services"]["geo-api"]["title"], "IP geolocation");
+        assert!(f["services"]["other"].get("price_usd").is_none(), "another strategy's route is untouched");
+        let calls = net.0.borrow();
+        assert_eq!(calls[0].0, "https://www.x402scan.com/api/x402/registry/register-origin");
+        assert_eq!(serde_json::from_str::<Value>(&calls[0].2).unwrap()["origin"], "https://skynet.example.ts.net");
+        // the signed retry: the listing key signed the SIWE message (never the payout wallet)
+        use base64::Engine;
+        let hdr = &calls[1].1.iter().find(|(k, _)| k == "SIGN-IN-WITH-X").unwrap().1;
+        let p: Value = serde_json::from_slice(&base64::engine::general_purpose::STANDARD.decode(hdr).unwrap()).unwrap();
+        let key = crate::effectors::ListingKey::load_or_create(&e.home.join("listing.key")).unwrap();
+        assert_eq!(p["address"], key.address());
+        assert_ne!(p["address"].as_str().unwrap().to_ascii_lowercase(), "0x5f2daba9ea8b95d86195412a24f3ab0168791696");
+        assert_eq!(p["nonce"], "n1");
+        let msg = crate::effectors::siwe_message(&p, &key.address());
+        assert_eq!(p["signature"], key.sign_personal(msg.as_bytes()).unwrap(), "RFC 6979: deterministic");
+    }
+
+    #[test]
+    fn listing_effector_refuses_zero_prices_payment_demands_and_foreign_routes() {
+        let (mut e, net) = builtin_env();
+        std::fs::write(&e.cfg.services_file, r#"{"services":{"geo-api":{"port":22996,"strategy":"s1"},"other":{"port":22997,"strategy":"s2"}}}"#).unwrap();
+        // zero price: the policy refuses it before any tool
+        let zero = Action::PublishListing { platform: "x402".into(), title: "t".into(), body: "b".into(), price_usd: Some(0.0) };
+        assert!(take_action(&e.home, &e.policy, &mut e.ledger, &mut e.log, &mut e.contacts, &mut e.coord, Some("s1"), zero.clone(), "t", 0.5).unwrap().is_err());
+        // and the tool refuses it on its own
+        let b = crate::effectors::Builtins { home: &e.home, cfg: &e.cfg, net: &net };
+        assert!(b.run("x402-listing", &json!({"job": "j", "strategy": "s1", "action": zero})).unwrap_err().contains("above zero"));
+        assert!(b.run("x402-price", &json!({"job": "j", "strategy": "s1", "action": Action::SetPrice { platform: "x402".into(), item: "geo-api".into(), price_usd: 0.0 }})).is_err());
+        // another strategy's route
+        let err = b.run("x402-price", &json!({"job": "j", "strategy": "s1", "action": Action::SetPrice { platform: "x402".into(), item: "other".into(), price_usd: 0.02 }})).unwrap_err();
+        assert!(err.contains("no exposed route"), "{err}");
+        assert!(b.run("x402-price", &json!({"job": "j", "strategy": "s1", "action": Action::SetPrice { platform: "x402".into(), item: "geo-api".into(), price_usd: 0.02 }})).is_ok());
+        // a directory that asks for money instead of a sign-in is never paid
+        net.1.borrow_mut().push((402, json!({"x402Version": 2, "accepts": [{"scheme": "exact", "amount": "1000000"}]}).to_string()));
+        let j = e.act(Action::PublishListing { platform: "x402".into(), title: "t".into(), body: "b".into(), price_usd: Some(0.01) });
+        e.builtin(&net);
+        assert_eq!(e.rec(&j).code.as_deref(), Some("effector_failed"));
+        assert!(matches!(e.rec(&j).state, JobState::Failed(ref s) if s.contains("not paid")), "{:?}", e.rec(&j));
+        assert_eq!(net.0.borrow().len(), 1, "no second request after a payment demand");
     }
 
     #[test]

@@ -19,11 +19,17 @@ path = "src/main.rs"
 # threads, rustls on ring for model APIs, Noise (pure Rust) for the swarm.
 # It cross-builds for aarch64, armv7 and mipsel musl (OpenWrt).
 [dependencies]
-throng-swarmnet = { path = "../swarmnet", version = "0.5.5" }
+throng-swarmnet = { path = "../swarmnet", version = "0.5.6" }
 serde.workspace = true
 serde_json.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = { version = "1", optional = true }
+# x402 on the service gateway: CDP JWTs (Ed25519), base64 headers, keyed
+# opt-out links. All already in the swarm crate's tree.
+ed25519-dalek = { version = "2", default-features = false, features = ["std", "zeroize"] }
+base64 = "0.22"
+getrandom = "0.2"
+blake3.workspace = true
 
 [features]
 # Compile Mozilla's CA roots into the binary instead of reading
@@ -31,3 +37,4 @@ webpki-roots = { version = "1", optional = true }
 bundled-roots = ["dep:webpki-roots"]
 
 [dev-dependencies]
+tempfile.workspace = true

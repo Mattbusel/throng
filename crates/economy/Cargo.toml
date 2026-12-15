@@ -22,6 +22,12 @@ blake3.workspace = true
 regex.workspace = true
 clap = { version = "4", features = ["derive"] }
 toml = "0.8"
+# Built-in effectors: SIWX sign-in for x402 directories (secp256k1, keccak;
+# pure Rust, so router targets still cross-compile) and base64 headers.
+k256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+sha3 = { version = "0.10", default-features = false }
+base64 = "0.22"
+getrandom = "0.2"
 
 [dev-dependencies]
 tempfile.workspace = true

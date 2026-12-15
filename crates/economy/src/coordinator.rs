@@ -73,6 +73,10 @@ pub struct JobRec {
     pub code: Option<String>,
     pub artifacts: Vec<String>,
     pub updated: u64,
+    /// Times the executor queued it again after a transient failure.
+    pub attempts: u32,
+    /// Not sent before this time (a retry's backoff).
+    pub not_before: u64,
 }
 
 impl JobRec {
@@ -86,6 +90,7 @@ impl JobRec {
         serde_json::json!({
             "job": self.job.id, "state": self.state.name(), "code": self.code, "detail": detail,
             "router_job": self.router_job, "artifacts": self.artifacts, "updated": crate::util::rfc3339(self.updated),
+            "retries": self.attempts,
         })
     }
 }
@@ -135,6 +140,16 @@ enum Ev {
         #[serde(default)]
         at: u64,
     },
+    /// A transient failure: queued again (by the executor's retry).
+    Retry {
+        id: String,
+        attempt: u32,
+        not_before: u64,
+        #[serde(default)]
+        reason: String,
+        #[serde(default)]
+        at: u64,
+    },
 }
 
 pub struct FileCoordinator {
@@ -159,7 +174,7 @@ impl FileCoordinator {
         match ev {
             Ev::Queued { job } => {
                 let updated = job.created_at;
-                self.jobs.entry(job.id.clone()).or_insert(JobRec { job, state: JobState::Queued, router_job: None, code: None, artifacts: vec![], updated });
+                self.jobs.entry(job.id.clone()).or_insert(JobRec { job, state: JobState::Queued, router_job: None, code: None, artifacts: vec![], updated, attempts: 0, not_before: 0 });
             }
             Ev::Dispatched { id, router_job, at } => {
                 if let Some(j) = self.jobs.get_mut(&id).filter(|j| !j.state.finished()) {
@@ -181,6 +196,16 @@ impl FileCoordinator {
                     j.state = JobState::Failed(error);
                     j.code = code;
                     j.artifacts.extend(artifacts);
+                    j.updated = at;
+                }
+            }
+            Ev::Retry { id, attempt, not_before, at, .. } => {
+                if let Some(j) = self.jobs.get_mut(&id).filter(|j| matches!(j.state, JobState::Failed(_))) {
+                    j.state = JobState::Queued;
+                    j.router_job = None;
+                    j.code = None;
+                    j.attempts = attempt;
+                    j.not_before = not_before;
                     j.updated = at;
                 }
             }
@@ -219,6 +244,11 @@ impl FileCoordinator {
 
     pub fn failed(&mut self, id: &str, code: &str, error: &str, artifacts: Vec<String>) -> Result<()> {
         self.append(Ev::Failed { id: id.into(), error: error.into(), code: Some(code.into()), artifacts, at: now() })
+    }
+
+    /// Queue a failed job again (attempt `attempt`, not before `not_before`).
+    pub fn retry(&mut self, id: &str, attempt: u32, not_before: u64, reason: &str) -> Result<()> {
+        self.append(Ev::Retry { id: id.into(), attempt, not_before, reason: reason.chars().take(300).collect(), at: now() })
     }
 }
 

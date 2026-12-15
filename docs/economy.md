@@ -277,9 +277,39 @@ capabilities = []                             # e.g. "public_inbound_endpoint"
 max_dispatch_per_tick = 4
 max_running = 4
 
+optouts_file = "/etc/throng/optouts.jsonl"    # the gateway's one-click opt-outs
+
 [executor.effectors]                          # tools that perform side effects
-# "send_message:email" = "/usr/libexec/throng/send-email"
+"send_message:email" = "builtin:email"        # or a local executable
+"publish_listing:x402" = "builtin:x402-listing"
+"set_price:x402" = "builtin:x402-price"
+
+[executor.email]                              # builtin:email (Resend)
+from = "Your Co <hello@mail.example.com>"     # name = policy.identity
+from_domains = ["mail.example.com"]           # verified with the provider
+api_key_env = "RESEND_API_KEY"
+optout_key_file = "/etc/throng/optout.key"    # shared with the gateway
+
+[executor.listing]                            # builtin:x402-listing
+directories = ["x402scan"]
+# key_file = "<home>/listing.key"             # created on first use
+
+[executor.retry]                              # transient failures
+max_attempts = 4
+base_minutes = 15
+max_minutes = 240
+window_hours = 72
+
+[executor.runner]                             # verified services behind the gateway
+enabled = false
+dir = "/srv/throng-services"
+memory_mb = 128
+cpu_percent = 50
+pids_max = 64
 ```
+
+and, to attribute gateway income, `settlements_file = "/etc/throng/settlements.jsonl"`
+under `[x402]`.
 
 `crates/economy/openwrt/install.sh` adds the first two lines when
 `THRONG_ECONOMY_ROUTER_URL` is set.
@@ -301,6 +331,70 @@ Before a queued job goes out, the policy judges it again as things stand then
 | `expose_service`, `publish_listing`, `set_price`, `submit_work`, `send_message`, `create_account`, `accept_terms`, `deliver`, `spend`, `move_money` | a router research job prepares it (it checks the platform and details, may refine free text) and ends with an `effect` block. The router agent has no credentials and no tool with outward effects. The **policy gate** then checks the effect: it must be the cleared action (same kind, platform, recipients, identity, destination and price; amounts only lower), and the policy must allow it now, judged without counting the job's own reservation twice. Only then does the configured effector (a local executable that gets `{"job","strategy","action"}` on stdin) perform it. Every gate decision is appended to the actions log with `stage: execute`. |
 | `expose_service` with `public_base_url` set | built in, no router job: after the gate, a route `/<name>/` on throng-router's service gateway (`services_file`) to a loopback port (an action port below 1024 gets a stable port 20000-29999 for the service to listen on). The outcome is the public URL, where the service must listen, and whether the URL answered. Without `public_base_url`: `missing_capability:public_inbound_endpoint`. |
 | reads, model calls | not jobs (`not_executable`): the node makes them itself |
+
+### Built-in effectors
+
+| key | value | what it does |
+|---|---|---|
+| `send_message:email` | `builtin:email` | one plain-text email through Resend from `email.from` (its domain must be on `email.from_domains`, its name the identity the message was cleared as), with an idempotency key (a repeated job cannot send twice), the policy's opt-out line and postal address, and a one-click opt-out link plus `List-Unsubscribe` headers pointing at the gateway's `/_optout`. The link carries a keyed token, so it opts out only its own recipient; the next tick applies it permanently. An opted-out recipient or more than one recipient is refused by the tool too. |
+| `publish_listing:x402` | `builtin:x402-listing` | sets the cleared price (above zero) and the listing's title and text on every gateway route the listing's strategy exposed, then registers `public_base_url` with x402scan (`register-origin`): the Sign-In-With-X challenge is signed (EIP-191) by the node's listing key, a secp256k1 key created in the home on first use that holds no funds and is never the payout wallet's key (`throng economy listing-key` prints its address). A directory that asks for a payment instead of a sign-in is never paid. |
+| `set_price:x402` | `builtin:x402-price` | the cleared price on one route the job's strategy exposed. |
+
+`create_account`, `accept_terms`, `deliver`, `spend`, `move_money` and
+`submit_work` have no built-in tool. On x402, delivery is the gateway
+serving a paid request.
+
+### x402 on the gateway, and whose income it is
+
+throng-router's gateway (docs/openwrt.md) can require payment on every
+route: an unpaid call gets `402` with the route's price in USDC to the owner's
+wallet; a paid call is verified by the facilitator, forwarded, and its answer
+released only after the payment settled. A route with no price is not served.
+Each settlement goes into `settlements.jsonl` with the route's strategy. When
+the ledger reads that payment on chain (same tx hash and amount, to the
+wallet), the income is tagged with the strategy, so it counts as the node's
+own earnings. The chain stays the only source of income.
+
+### Retries
+
+A job that failed for a transient reason goes back to the queue: `router_failed`
+with a reason such as network unreachable, DNS, connection refused, a timeout,
+429 or 5xx, or a model server still loading; `router_lost_job`; and
+`effector_failed` for listings and prices. It waits `base_minutes * 2^(n-1)`
+(at most `max_minutes`) after the failure, at most `max_attempts` times, and
+only for failures newer than `window_hours`. Each retry is a `retry` event in
+`jobs.jsonl`; the job's outcome shows `retries`. Never retried: policy
+refusals, missing capabilities, effect mismatches, declined or empty effects,
+verification failures, timeouts, spends, transfers, and a message whose
+sending tool ran. Nothing is retried under the emergency stop or for a killed
+strategy, and the policy judges every retried job again before it goes out.
+The router itself retries model calls and requeues jobs whose planning
+failed transiently (docs/openwrt.md), so a job reaches the node as failed
+only after those retries.
+
+### The service runner
+
+With `runner.enabled`, each tick looks at every gateway route a strategy
+exposed. When that strategy's workspace has a committed `serve.sh` (the
+workspace only takes engine-verified patches):
+
+1. the policy judges `expose_service` for the route again (the emergency stop
+   stops every service);
+2. the commit is exported to `<dir>/<route>/<commit>` and its `checks.sh` runs
+   there as the service's own user; a revision whose check fails never starts
+   and is not checked again;
+3. procd runs it as `throng-svc-<route>`: `throng-economy service-exec` puts
+   itself in a cgroup (`memory.max`, `cpu.max`, `pids.max`), then runs
+   `sh ./serve.sh` as `svc-<route>` (its own uid, no shell, no supplementary
+   groups, a clean environment with `PORT`, `HOST=127.0.0.1`, `BIND`,
+   `DATA_DIR`); procd restarts it when it crashes and its output goes to the
+   system log;
+4. every tick, a service whose user listens anywhere but `127.0.0.1:<port>`
+   is stopped, and that revision stays stopped.
+
+A new commit replaces the running revision. Starts, updates and stops are in
+the actions log with `stage: service`; `throng economy services` lists them.
+Without cgroup v2 the runner refuses to start anything.
 
 Failure codes: `missing_capability:effector:<kind>[:<platform>]` (no tool
 performs it here; nothing was done), `missing_capability:public_inbound_endpoint`
@@ -387,6 +481,8 @@ the ledger.
 | `STOP` | the emergency stop |
 | `jobs.jsonl` | jobs and their outcomes (event log) |
 | `artifacts/<job>/` | what a job produced: router report, verified patch, router log, effector output |
+| `services-state.json` | the runner's services: revision, port, user, running |
+| `listing.key` | the listing key (mode 600; signs directory sign-ins, holds no funds) |
 | `state.json` | connector cursors, strategies, tick counters, ledger and actions anchors |
 | `opportunities.json` | the last ranked discovery pass with evidence |
 | `status.json` | what `status` and the CGI endpoint serve |
@@ -403,8 +499,12 @@ the ledger.
   performs no outward action at all: those jobs fail with
   `missing_capability:...`.
 * Income counts for the node only when it is tagged with one of its
-  strategies. x402 payments to a wallet the company already uses carry no
-  strategy, so they count only once a strategy gets its own attribution
-  (Stripe metadata, or its own payTo).
+  strategies. x402 payments to the wallet count for a strategy when they
+  went through the node's gateway (`settlements_file`); other payments to a
+  wallet the company already uses carry no strategy.
+* The listing tool registers with x402scan only; other indexes import from
+  it, and Coinbase's Bazaar lists a resource after its first settlement
+  through the CDP facilitator.
+* Email opt-outs come back through the gateway's link; replies are not read.
 * Validation looks at one day of the top payee's payments; a category with
   several busy sellers is undercounted.

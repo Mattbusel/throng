@@ -128,14 +128,18 @@ pub fn serve(core: &Arc<Core>, key: &str, w: LinkWriter, id: u64, task_id: Strin
     let Some(k) = core.cfg.key(&api) else { return reply(503, "application/json", err_body("api_error", "no API key on the coordinator")) };
     // Provider rate limits (429) are shared by the whole swarm: wait as the
     // provider asks and retry here, instead of failing the worker's session.
+    // Transient network errors and 5xx (a local model server waking up) are
+    // retried the same way, with capped exponential backoff.
     let mut res = llm::model_call(&core.cfg.base_url(&api), &api, &k, &path, body.as_bytes(), version.as_deref(), beta.as_deref());
     for attempt in 1..=4u64 {
         let wait = match &res {
             Ok(r) if r.status == 429 || r.status == 503 => retry_delay(r, attempt),
+            Ok(r) if crate::retry::transient_status(r.status) => Some(std::time::Duration::from_secs(crate::retry::backoff(attempt as u32, 2, 60))),
+            Err(e) if crate::retry::transient(e) => Some(std::time::Duration::from_secs(crate::retry::backoff(attempt as u32, 2, 60))),
             _ => None,
         };
         let Some(wait) = wait else { break };
-        core.note(format!("model API {} for {task_id}; retry {attempt} in {}s", res.as_ref().map(|r| r.status).unwrap_or(0), wait.as_secs()));
+        core.note(format!("model API {} for {task_id}; retry {attempt} in {}s", res.as_ref().map(|r| r.status.to_string()).unwrap_or_else(|e| e.chars().take(80).collect()), wait.as_secs()));
         std::thread::sleep(wait);
         res = llm::model_call(&core.cfg.base_url(&api), &api, &k, &path, body.as_bytes(), version.as_deref(), beta.as_deref());
     }

@@ -84,6 +84,12 @@ pub struct Job {
     pub error: Option<String>,
     pub log: Vec<String>,
     pub fetches: u32,
+    /// Times planning or research went back to the queue after a transient
+    /// failure, and when it may start again.
+    #[serde(default)]
+    pub retries: u32,
+    #[serde(default)]
+    pub retry_at: u64,
 }
 
 impl Job {
@@ -101,7 +107,7 @@ impl Job {
             "created": self.created, "updated": self.updated, "spent_usd": self.spent_usd, "budget_usd": self.budget_usd,
             "subtasks": self.subs.len(), "accepted": self.subs.iter().filter(|s| s.state == "accepted").count(),
             "attempts": self.subs.iter().map(|s| s.attempts.len()).sum::<usize>() + self.integration.len(),
-            "has_patch": self.patch.is_some(), "error": self.error,
+            "has_patch": self.patch.is_some(), "error": self.error, "retries": self.retries,
         })
     }
 }
@@ -253,6 +259,8 @@ pub fn submit(core: &Arc<Core>, mut spec: JobSpec, by: &str) -> Result<String, S
         error: None,
         log: vec![],
         fetches: 0,
+        retries: 0,
+        retry_at: 0,
     };
     job.say(format!("submitted by {by}, budget ${budget:.2}"));
     let mut jobs = core.jobs.lock().unwrap();
@@ -319,7 +327,8 @@ pub fn tick(core: &Arc<Core>) {
     {
         let mut jobs = core.jobs.lock().unwrap();
         let mut active = jobs.map.values().filter(|j| matches!(j.state, JobState::Planning | JobState::Running | JobState::Integrating)).count() as u32;
-        let ids: Vec<String> = jobs.map.values().filter(|j| j.state == JobState::Queued).map(|j| j.id.clone()).collect();
+        let t = now_s();
+        let ids: Vec<String> = jobs.map.values().filter(|j| j.state == JobState::Queued && j.retry_at <= t).map(|j| j.id.clone()).collect();
         for id in ids {
             if active >= core.cfg.max_parallel_jobs {
                 break;

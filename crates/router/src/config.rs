@@ -60,6 +60,16 @@ pub struct Config {
     pub max_links: usize,
     pub handshakes_per_minute: u32,
     pub fetch: FetchCfg,
+    /// Transient failures (network unreachable, DNS, the model server
+    /// waking up, 429/5xx): attempts per model call, and how often a job
+    /// whose planning or research failed that way goes back to the queue,
+    /// waiting `retry_base_s` doubling up to `retry_max_s` in between.
+    pub model_call_tries: u32,
+    pub job_retries: u32,
+    pub retry_base_s: u64,
+    pub retry_max_s: u64,
+    /// x402 payments on the service gateway (off while `pay_to` is empty).
+    pub x402: X402Cfg,
     pub peers: Vec<Peer>,
     pub schedules: Vec<Schedule>,
 }
@@ -80,6 +90,43 @@ pub struct FetchCfg {
 impl Default for FetchCfg {
     fn default() -> Self {
         FetchCfg { enabled: true, allow_private: false, allow_hosts: vec![], deny_hosts: vec![], max_bytes: 512 * 1024, timeout_s: 20, max_per_job: 8, web_search: true }
+    }
+}
+
+/// x402 on the service gateway: every request to a route must be paid
+/// (USDC, `exact` scheme) at the route's price before it is forwarded.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct X402Cfg {
+    /// The owner's wallet that receives every payment. Empty: x402 off and
+    /// routes are forwarded unpaid (0.5.5 behaviour).
+    pub pay_to: String,
+    /// `base` (mainnet) or `base-sepolia` (testnet).
+    pub network: String,
+    /// The facilitator that verifies and settles payments.
+    pub facilitator_url: String,
+    /// Files holding the CDP API key id and secret (Coinbase's facilitator
+    /// authenticates each call with a short-lived JWT signed by the key).
+    pub cdp_key_id_file: String,
+    pub cdp_key_secret_file: String,
+    /// The public origin (e.g. `https://skynet.example.ts.net`) used in
+    /// payment terms and discovery documents. Empty: the request's Host.
+    pub public_url: String,
+    /// Name shown in discovery documents.
+    pub service_name: String,
+}
+
+impl Default for X402Cfg {
+    fn default() -> Self {
+        X402Cfg {
+            pay_to: String::new(),
+            network: "base".into(),
+            facilitator_url: "https://api.cdp.coinbase.com/platform/v2/x402".into(),
+            cdp_key_id_file: String::new(),
+            cdp_key_secret_file: String::new(),
+            public_url: String::new(),
+            service_name: String::new(),
+        }
     }
 }
 
@@ -144,6 +191,11 @@ impl Default for Config {
             max_links: 64,
             handshakes_per_minute: 20,
             fetch: FetchCfg::default(),
+            model_call_tries: 4,
+            job_retries: 4,
+            retry_base_s: 60,
+            retry_max_s: 1800,
+            x402: X402Cfg::default(),
             peers: vec![],
             schedules: vec![],
         }
@@ -213,5 +265,18 @@ impl Config {
     /// Routes of the service gateway (written by the Economic Node).
     pub fn services_file(&self) -> PathBuf {
         self.state_dir.join("services.json")
+    }
+    /// One line per settled x402 payment (the Economic Node attributes the
+    /// on-chain income to the route's strategy from it).
+    pub fn settlements_file(&self) -> PathBuf {
+        self.state_dir.join("settlements.jsonl")
+    }
+    /// Opt-outs received on the gateway's one-click link.
+    pub fn optouts_file(&self) -> PathBuf {
+        self.state_dir.join("optouts.jsonl")
+    }
+    /// The key that signs one-click opt-out links (shared with the node).
+    pub fn optout_key_file(&self) -> PathBuf {
+        self.state_dir.join("optout.key")
     }
 }

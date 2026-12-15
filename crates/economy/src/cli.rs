@@ -124,6 +124,36 @@ pub enum EconomyCmd {
     Policy { action_json: String },
     /// Print status.json as a CGI response (uhttpd /cgi-bin/economy).
     Cgi,
+    /// The services the runner keeps behind the gateway.
+    Services,
+    /// The address of the dedicated listing key (created when missing) that
+    /// signs x402 directory registrations. It holds no funds.
+    ListingKey,
+    /// (procd) Run one service: join its cgroup with the limits, then exec
+    /// the entry file as the service user. Used by `throng-svc-*` scripts.
+    #[command(hide = true)]
+    ServiceExec {
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        dir: PathBuf,
+        #[arg(long)]
+        data: PathBuf,
+        #[arg(long)]
+        uid: u32,
+        #[arg(long)]
+        gid: u32,
+        #[arg(long)]
+        port: u16,
+        #[arg(long, default_value_t = 128)]
+        memory_mb: u64,
+        #[arg(long, default_value_t = 50)]
+        cpu_percent: u32,
+        #[arg(long, default_value_t = 64)]
+        pids: u32,
+        #[arg(long, default_value = "serve.sh")]
+        entry: String,
+    },
 }
 
 pub fn home_of(c: &Common) -> PathBuf {
@@ -419,6 +449,32 @@ pub fn run_with(common: &Common, cmd: EconomyCmd, prep: impl FnOnce(Node) -> Nod
             let v = policy.evaluate(&a, &ctx);
             println!("{}", serde_json::to_string(&v)?);
             Ok(if v.is_allow() { 0 } else { 3 })
+        }
+        EconomyCmd::Services => {
+            let lines = crate::runner::status(&home);
+            if lines.is_empty() {
+                println!("no services");
+            }
+            for l in lines {
+                println!("{l}");
+            }
+            Ok(0)
+        }
+        EconomyCmd::ListingKey => {
+            let cfg = Config::load(&home)?;
+            let p = cfg.executor.listing.key_file.clone().unwrap_or_else(|| home.join("listing.key"));
+            println!("{}", crate::effectors::ListingKey::load_or_create(&p)?.address());
+            Ok(0)
+        }
+        #[allow(unused_variables)]
+        EconomyCmd::ServiceExec { name, dir, data, uid, gid, port, memory_mb, cpu_percent, pids, entry } => {
+            #[cfg(unix)]
+            {
+                crate::runner::service_exec(&name, &dir, &data, uid, gid, port, memory_mb, cpu_percent, pids, &entry)?;
+                Ok(0)
+            }
+            #[cfg(not(unix))]
+            bail!("service-exec runs on Linux (OpenWrt) only")
         }
         EconomyCmd::Cgi => {
             let s = read_status(&home)?;

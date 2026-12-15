@@ -60,6 +60,9 @@ pub struct State {
     /// Lines of `inbox.jsonl` already taken in.
     #[serde(default)]
     pub inbox_read: u64,
+    /// Lines of the gateway's opt-out file already applied.
+    #[serde(default)]
+    pub optouts_read: u64,
 }
 
 /// Append proposals to the node's opportunity inbox (`inbox.jsonl`). The
@@ -394,6 +397,14 @@ impl Node {
             room -= 1;
         }
 
+        // opt-outs from the gateway's one-click link (permanent, applied before any message)
+        if self.cfg.executor.enabled() {
+            if let Some(n) = apply_optouts(&self.cfg.executor.optouts_file, &mut state, &mut contacts) {
+                contacts.save(&self.home)?;
+                self.journal(&format!("opt-outs: {n} recorded from one-click links"));
+            }
+        }
+
         // 5. every unrouted step goes through the policy and, if allowed, to a worker
         if !rep.stopped {
             for s in state.strategies.iter_mut().filter(|s| s.phase != Phase::Killed) {
@@ -419,6 +430,12 @@ impl Node {
         if self.cfg.executor.enabled() {
             let mut ex = Executor::new(&self.home, &self.cfg.executor, &policy);
             rep.executor = ex.run(&mut ledger, &mut log, &mut contacts, &mut coord)?;
+            // the service runner: verified services behind their routes
+            let mut sys = crate::runner::Procd { cfg: self.cfg.executor.runner.clone() };
+            match crate::runner::reconcile(&self.home, &self.cfg.executor, &policy, &ledger, &mut log, &contacts, &mut sys) {
+                Ok(n) => rep.executor.extend(n),
+                Err(e) => rep.executor.push(format!("service runner: {e:#}")),
+            }
         }
         for s in state.strategies.iter_mut() {
             for step in s.plan.iter_mut() {
@@ -457,6 +474,23 @@ impl Node {
         ));
         Ok(rep)
     }
+}
+
+/// New lines of the gateway's opt-out file become permanent opt-outs.
+/// Some(n) when any were applied.
+pub fn apply_optouts(path: &Path, state: &mut State, contacts: &mut Contacts) -> Option<usize> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let lines: Vec<&str> = text.lines().collect();
+    let from = (state.optouts_read as usize).min(lines.len());
+    let mut n = 0;
+    for l in &lines[from..] {
+        if let Some(r) = serde_json::from_str::<Value>(l).ok().and_then(|v| v["recipient"].as_str().map(String::from)) {
+            contacts.opt_out(&r);
+            n += 1;
+        }
+    }
+    state.optouts_read = lines.len() as u64;
+    (n > 0).then_some(n)
 }
 
 /// Seed capital from the config, as owner contributions in the ledger

@@ -161,6 +161,8 @@ fn add_job(core: &Core) -> String {
         error: None,
         log: vec![],
         fetches: 0,
+        retries: 0,
+        retry_at: 0,
     };
     core.jobs.lock().unwrap().map.insert(id.clone(), job);
     core.poke();
