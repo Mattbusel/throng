@@ -2,6 +2,14 @@
 
 Each version ships the throng binary of the same version inside the extension. The full release notes are in the [main changelog](https://github.com/Mattbusel/throng/blob/main/CHANGELOG.md).
 
+## 0.5.7 (2026-12-15)
+
+- The Economic Node on a router gets a full toolbox in containers (Python, Node.js, Rust, databases, a headless browser) for its workers, its services and its tools, and can install more inside them; its services can be written in any of these languages.
+- The node can build the tools it is missing, test them, check their dependencies for known vulnerabilities and license problems, keep them in a versioned library its workers share, measure how well each version works, and roll back a version that does worse.
+- Steps only a person can take (a CAPTCHA, a phone or ID check, a signature, a payment card) go into an owner-actions queue instead of failing silently.
+- A credential broker lets the node use GitHub, Vercel and Gmail without ever seeing the keys, refuses destructive changes it did not make itself, and logs every call; the emergency stop turns it off.
+- Router research agents can open pages in a headless browser.
+
 ## 0.5.6 (2026-12-15)
 
 - The Economic Node can send its cleared emails (Resend, plain text, with a one-click opt-out link), list its x402 services (price on its gateway routes, x402scan registration signed by a key that holds no funds) and set prices, each only after the policy gate cleared that exact action.

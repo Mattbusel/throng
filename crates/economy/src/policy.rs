@@ -86,6 +86,16 @@ pub enum Action {
     LocalWork {
         description: String,
     },
+    /// Build (research, write, test) a new tool, effector plugin, adapter or
+    /// skill for the capability library; local work, verified by the engine
+    /// and the library's checks before it is promoted.
+    DevelopCapability {
+        name: String,
+        purpose: String,
+        /// What it will provide, e.g. `effector:create_account:example` or `tool:pdf-to-text`.
+        #[serde(default)]
+        provides: Vec<String>,
+    },
     CreateAccount {
         platform: String,
     },
@@ -159,6 +169,7 @@ impl Action {
             ReadAccount { .. } => "read_account",
             ModelCall { .. } => "model_call",
             LocalWork { .. } => "local_work",
+            DevelopCapability { .. } => "develop_capability",
             CreateAccount { .. } => "create_account",
             AcceptTerms { .. } => "accept_terms",
             SendMessage { .. } => "send_message",
@@ -403,8 +414,11 @@ impl Policy {
         Policy { cfg }
     }
 
+    /// A platform's rule; an unlisted platform gets the `"*"` rule when one
+    /// is configured (listed platforms keep their own rule, so a platform
+    /// can still be refused by name).
     fn platform(&self, p: &str) -> Option<&PlatformRule> {
-        self.cfg.platforms.get(&p.to_ascii_lowercase())
+        self.cfg.platforms.get(&p.to_ascii_lowercase()).or_else(|| if p.trim().is_empty() { None } else { self.cfg.platforms.get("*") })
     }
 
     fn text_ok(&self, text: &[&str]) -> Verdict {
@@ -468,6 +482,10 @@ impl Policy {
                 }
             }
             LocalWork { description } => match speculation_terms(description) {
+                Some(t) => Verdict::Forbid(format!("speculation is banned (matched {t})")),
+                None => Verdict::Allow,
+            },
+            DevelopCapability { name, purpose, .. } => match speculation_terms(&format!("{name} {purpose}")) {
                 Some(t) => Verdict::Forbid(format!("speculation is banned (matched {t})")),
                 None => Verdict::Allow,
             },
@@ -621,6 +639,17 @@ mod tests {
         assert!(p().evaluate(&m, &ctx()).is_forbid());
         assert!(p().evaluate(&msg(Channel::Email, "As a happy customer I recommend"), &ctx()).is_forbid());
         assert!(p().evaluate(&SignContract { counterparty: "acme".into(), summary: "MSA".into() }, &rich()).is_forbid());
+    }
+
+    #[test]
+    fn a_wildcard_platform_rule_covers_unlisted_platforms_but_not_listed_refusals() {
+        let mut c = test_config();
+        c.platforms.insert("*".into(), PlatformRule { read: true, outward: true, automation_ok: true });
+        c.platforms.insert("noautomation".into(), PlatformRule { read: true, outward: false, automation_ok: false });
+        let pol = Policy::new(c);
+        assert!(pol.evaluate(&CreateAccount { platform: "newmarket".into() }, &ctx()).is_allow());
+        assert!(pol.evaluate(&CreateAccount { platform: "noautomation".into() }, &ctx()).is_forbid());
+        assert!(p().evaluate(&CreateAccount { platform: "newmarket".into() }, &ctx()).is_forbid(), "no wildcard: allowlist only");
     }
 
     #[test]

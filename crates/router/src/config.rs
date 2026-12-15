@@ -85,11 +85,16 @@ pub struct FetchCfg {
     pub timeout_s: u64,
     pub max_per_job: u32,
     pub web_search: bool,
+    /// A headless-browser service on the router (the economy toolbox's
+    /// `throng-browse` behind a loopback port), offered to research agents
+    /// as the `browse` tool for pages that need JavaScript or interaction.
+    /// Empty: no browser. Targets pass the same SSRF rules as fetch_url.
+    pub browser_url: String,
 }
 
 impl Default for FetchCfg {
     fn default() -> Self {
-        FetchCfg { enabled: true, allow_private: false, allow_hosts: vec![], deny_hosts: vec![], max_bytes: 512 * 1024, timeout_s: 20, max_per_job: 8, web_search: true }
+        FetchCfg { enabled: true, allow_private: false, allow_hosts: vec![], deny_hosts: vec![], max_bytes: 512 * 1024, timeout_s: 20, max_per_job: 8, web_search: true, browser_url: String::new() }
     }
 }
 

@@ -431,10 +431,18 @@ impl Node {
             let mut ex = Executor::new(&self.home, &self.cfg.executor, &policy);
             rep.executor = ex.run(&mut ledger, &mut log, &mut contacts, &mut coord)?;
             // the service runner: verified services behind their routes
-            let mut sys = crate::runner::Procd { cfg: self.cfg.executor.runner.clone() };
+            let mut sys = crate::runner::Procd { cfg: self.cfg.executor.runner.clone(), toolbox: Some(self.cfg.executor.toolbox.clone()) };
             match crate::runner::reconcile(&self.home, &self.cfg.executor, &policy, &ledger, &mut log, &contacts, &mut sys) {
                 Ok(n) => rep.executor.extend(n),
                 Err(e) => rep.executor.push(format!("service runner: {e:#}")),
+            }
+            // the capability library: automatic rollback of versions that fail clearly more often
+            if self.cfg.executor.library.enabled {
+                let lib = crate::capabilities::Library { cfg: &self.cfg.executor.library, home: &self.home };
+                if let Err(e) = lib.ensure() {
+                    rep.executor.push(format!("capability library: {e:#}"));
+                }
+                rep.executor.extend(lib.evaluate());
             }
         }
         for s in state.strategies.iter_mut() {

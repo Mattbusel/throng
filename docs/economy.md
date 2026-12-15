@@ -417,6 +417,81 @@ fails (no second message to someone who may have got the first).
 With the emergency stop set, the executor sends nothing, cancels the jobs
 running on the router (`stopped`) and leaves queued jobs queued.
 
+## Capabilities: the toolbox, capability development, the broker, owner actions (0.5.7)
+
+The node's initial tools are not its ceiling. This section is the infrastructure it uses to get more; what it builds or uses is its own choice.
+
+### The toolbox
+
+`crates/economy/openwrt/toolbox/install.sh` (OpenWrt 25.12, x86_64 or aarch64, a few GB of disk) installs podman and builds `localhost/throng-toolbox`: Debian 13 with Python 3 (pip, uv), Node.js (npm), Rust (cargo), git, build tools, SQLite, PostgreSQL, Redis, headless Chromium with Playwright (Python and Node), `osv-scanner`, `pip-licenses`, and `throng-browse` (one JSON request on stdin: `url`, optional `steps` of `goto`/`fill`/`click`/`check`/`select`/`press`/`wait_for`/`wait_ms`/`wait_url`/`extract`/`screenshot`; one JSON result). Inside, the user `w` (uid 1000) may install packages: `sudo apt-get update && sudo apt-get install -y <pkg>`, `pip install --user`, a `uv venv`, `npm install`, `cargo install`. That changes only the container.
+
+Isolation, enforced by the host and not by the code inside: one fixed user namespace for every container (`--uidmap 0:200000:65536`: container root is host id 200000, never host root), the `throng` network (bridge `thr0`, 10.89.0.0/24) as fw4 zone `ctr` that forwards only to the WAN and refuses 10/8, 172.16/12, 192.168/16, 100.64/10 (Tailscale), 169.254/16, 127/8 and multicast, and accepts input only on the swarm port (7787) and the broker (10.89.0.1:7790); memory, CPU and process limits; only the mounts named by the caller (never the node's home, `/etc/throng-broker`, `/etc/config` or a binary path writable).
+
+```toml
+[executor.toolbox]
+enabled = true
+image = "localhost/throng-toolbox:latest"
+broker_url = "http://10.89.0.1:7790"                     # how containers reach the broker
+broker_token_file = "/etc/throng-broker/agent.token"     # mounted read-only as /run/throng/broker-token
+
+[executor.runner]
+container = true      # services and their checks run in the toolbox, published on 127.0.0.1:<port> only
+memory_mb = 512
+```
+
+Services see `PORT`, `HOST=0.0.0.0` (inside the container), `DATA_DIR=/data`; the revision is mounted read-only at `/srv/app` (build into `/data`). The procd services the installer adds: `throng-broker` (root), `throng-browser` (the router's browse tool on 127.0.0.1:7791; UCI `option browser_url 'http://127.0.0.1:7791'`), `throng-toolbox-worker` (`throng worker` in the toolbox with the workspaces and `/capabilities` read-only).
+
+### The capability library and the development loop
+
+```toml
+[executor.library]
+enabled = true
+library_dir = "/srv/throng-capabilities/library"   # git; tags <name>/v<N>; active.json
+auto_develop = true          # missing_capability:effector:* opens a develop_capability job
+max_develop_per_day = 3
+develop_budget_usd = 1.0
+vuln_fail_at = "HIGH"        # OSV severity that blocks promotion
+# licenses_ok / licenses_blocked: SPDX ids; unknown licenses are refused
+```
+
+1. **Trigger.** The node acts `{"action":"develop_capability","name":"<name>","purpose":"...","provides":["effector:<kind>[:<platform>]" | "tool:<name>"]}` itself, or the executor opens one when a job fails with `missing_capability:effector:<key>` (one per key, capped per day). Kinds reserved to the owner (`spend`, `move_money`, `sign_contract`) and a missing public endpoint file an owner request instead.
+2. **Build.** A code job on the workspace `cap-<name>` (its `checks.sh` runs the manifest's `setup` and `tests`), sent to workers that have git, python3, node and cargo (the toolbox worker). The goal tells the agents to research existing solutions first (web, browser, the library) and what to deliver: `capability.toml`, code, tests, lockfiles. The engine accepts only a change whose check passed.
+3. **Verify.** The accepted revision is exported and checked in a fresh toolbox container by `capcheck` (root owned, mounted read-only): manifest fields, exact dependency pins and lockfiles (their hashes go into `PROVENANCE.json`), `setup` from the lockfiles, `tests`, licenses of what was installed, known vulnerabilities in the lockfiles (OSV).
+4. **Promote.** The capability is copied into the library, committed, tagged `<name>/v<N>`, and `active.json` points to it. Older versions stay.
+5. **Use.** Job goals list the relevant active capabilities with version and commit; workers read them under `/capabilities`. An active capability that provides `effector:<kind>[:<platform>]` performs that action after the policy gate cleared it, in a toolbox container with only its own data directory, the library read-only and the broker; it gets `{"job","strategy","action","plan"}` on stdin and prints one JSON line.
+6. **Measure and roll back.** Each use is a record in `capability-uses.jsonl` (version, job, strategy, ok). `throng economy capabilities` shows per version: uses, failures, failure rate, and the ledger net of the strategies that used it. When both the active version and the one before it have `rollback_min_uses` uses and the active one fails `rollback_margin` more often, the tick rolls it back; `throng economy capability-rollback <name> [--to N]` does it by hand.
+
+**What self-developed code can never change.** It runs as an unprivileged user in a container that has none of these mounted: the policy and `economy.toml`, the ledger and its connectors' keys, the actions log, the owner-actions queue, the stop file, financial limits and payout destinations, the broker's secrets and config, host, router, firewall and tunnel config, and the throng binaries (all root owned on the host). Its effectors are reachable only through the policy gate, which judges the action, not the plugin.
+
+### The credential broker
+
+`throng economy broker serve --dir /etc/throng-broker` (procd, root). `/etc/throng-broker/secrets.env` (0600) holds `GITHUB_TOKEN`, `VERCEL_TOKEN`, `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`, `GMAIL_REFRESH_TOKEN`; `broker.toml` the listen addresses, `vercel_team`, `gmail_from`, `log_file`, `economy_home`. Clients: `throng economy broker add-client <name> --scopes github,git,vercel,gmail.read,gmail.send,vault --out <token file>`; the installer makes `executor` (all scopes; `/etc/throng-economy/broker.token`) and `agent` (all but `gmail.send`; mounted into containers). Requests carry `Authorization: Bearer <token>` and `X-Throng-Job`:
+
+| endpoint | body |
+|---|---|
+| `POST /v1/github` | `{method, path, body}` (REST) |
+| `POST /v1/github/graphql` | `{query, variables}` |
+| `/git/github.com/<owner>/<repo>.git` | git smart HTTP (`git -c http.extraHeader="Authorization: Bearer <token>" push $THRONG_BROKER_URL/git/github.com/o/r.git`) |
+| `POST /v1/vercel` | `{method, path, body}` (team scoped) |
+| `POST /v1/vercel/rollback` | `{project}` |
+| `POST /v1/gmail/send` | `{to, subject, text}` (scope `gmail.send`) |
+| `POST /v1/gmail/search`, `/get`, `/modify` | `{q, max}`, `{id}`, `{id, add, remove}` |
+| `POST /v1/vault/put`, `/get`, `/list` | `{name, value}`, `{name}` |
+
+Rules the broker applies whatever the client asks are listed in the 0.5.7 changelog; `throng economy broker log` checks the call log's hash chain and prints the last calls.
+
+### Owner actions
+
+`throng economy owner-actions [--all] [--json]`, `owner-done <id> [--note]`, `owner-decline <id> [--note]`. A request has a kind (`captcha`, `phone`, `identity`, `payment_card`, `signature`, `authorization`, `login`, `other`), the platform, the one thing needed, the detail, and the job; an open request for the same kind, platform and need is reused, not repeated.
+
+### Built-in effectors added in 0.5.7
+
+| key | value | notes |
+|---|---|---|
+| `send_message:email` (or `:gmail`) | `builtin:gmail` | through the broker; `executor.email.gmail_from` must contain the identity |
+| `create_account` | `builtin:browser-signup` | `[executor.signup] mailbox` (plus addresses `user+<platform>@domain`), `contact_name`; the agent's `plan`: `signup_url`, `steps` with `{email}`, `{password}`, `{company}`, `{name}`, `{address}` |
+| `spend:base` | `builtin:usdc-base` | `[executor.spend]`: `enabled` (default false), `key_file`, `rpc_url`, `max_tx_usd`, `max_day_usd`, `buffer_usd`, `sweep_to`, `denylist` |
+
 ## The coordinator interface
 
 ```rust

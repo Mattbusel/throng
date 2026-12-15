@@ -19,7 +19,7 @@ path = "src/main.rs"
 # threads, rustls on ring for model APIs, Noise (pure Rust) for the swarm.
 # It cross-builds for aarch64, armv7 and mipsel musl (OpenWrt).
 [dependencies]
-throng-swarmnet = { path = "../swarmnet", version = "0.5.6" }
+throng-swarmnet = { path = "../swarmnet", version = "0.5.7" }
 serde.workspace = true
 serde_json.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

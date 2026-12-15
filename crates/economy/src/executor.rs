@@ -123,6 +123,16 @@ pub struct ExecutorCfg {
     /// The service runner: verified services in a strategy's workspace run
     /// behind their gateway route.
     pub runner: crate::runner::RunnerCfg,
+    /// The toolbox containers (services, library effectors, the browser).
+    pub toolbox: crate::toolbox::ToolboxCfg,
+    /// The credential broker (`builtin:gmail`, `builtin:browser-signup`).
+    pub broker: crate::effectors::BrokerClientCfg,
+    /// `builtin:browser-signup`.
+    pub signup: crate::effectors::SignupCfg,
+    /// `builtin:usdc-base`: the operations wallet (off until the owner enables it).
+    pub spend: crate::spend::SpendCfg,
+    /// The capability library and its development loop (`[executor.library]`).
+    pub library: crate::capabilities::CapCfg,
 }
 
 /// Retrying jobs whose failure was transient (network unreachable, DNS, a
@@ -255,11 +265,26 @@ impl Default for ExecutorCfg {
             listing: Default::default(),
             optouts_file: PathBuf::from("/etc/throng/optouts.jsonl"),
             runner: Default::default(),
+            toolbox: Default::default(),
+            broker: Default::default(),
+            signup: Default::default(),
+            spend: Default::default(),
+            library: Default::default(),
         }
     }
 }
 
 impl ExecutorCfg {
+    /// Toolchains a worker needs for `develop_capability` jobs: the toolbox
+    /// worker's (Python, Node, Rust), or the configured `needs`.
+    pub fn capabilities_needs(&self) -> Vec<String> {
+        if self.toolbox.enabled {
+            vec!["git".into(), "python3".into(), "node".into(), "cargo".into()]
+        } else {
+            self.needs.clone()
+        }
+    }
+
     pub fn enabled(&self) -> bool {
         !self.router_url.trim().is_empty()
     }
@@ -409,6 +434,13 @@ impl Effectors for Tools {
         if let Some(name) = t.strip_prefix("builtin:") {
             return crate::effectors::Builtins { home: &self.home, cfg: &self.cfg, net: &*self.net }.run(name, input);
         }
+        if let Some(name) = t.strip_prefix("library:") {
+            let lib = crate::capabilities::Library { cfg: &self.cfg.library, home: &self.home };
+            let Some(a) = lib.active().get(name).cloned() else { return Err(format!("capability {name} is not active")) };
+            let r = crate::capabilities::run_effector(&lib, &self.cfg.toolbox, name, &a, input);
+            lib.record(json!({"event": "use", "cap": name, "version": a.version, "job": input["job"], "strategy": input["strategy"], "kind": "effector", "ok": r.is_ok(), "error": r.as_ref().err().map(|e| e.chars().take(300).collect::<String>())}));
+            return r;
+        }
         CommandEffectors.run(tool, input, timeout)
     }
 }
@@ -509,6 +541,15 @@ pub fn effect_matches(cleared: &Action, effect: &Action) -> std::result::Result<
         }
         _ => Err(format!("the effect is a {} but the cleared action is a {}", effect.kind(), cleared.kind())),
     }
+}
+
+/// The agent's `plan` block (effector parameters), if any: the last fenced
+/// ```plan block holding a JSON object.
+pub fn parse_plan(report: &str) -> Option<Value> {
+    let i = report.rfind("```plan")?;
+    let rest = &report[i + "```plan".len()..];
+    let end = rest.find("```")?;
+    serde_json::from_str::<Value>(rest[..end].trim()).ok().filter(|v| v.is_object())
 }
 
 /// The effect a router agent named: the last fenced ```effect block of its
@@ -715,7 +756,17 @@ impl<'a> Executor<'a> {
 
     fn effector_for(&self, a: &Action) -> Option<PathBuf> {
         let k = a.kind();
-        platform_of(a).and_then(|p| self.cfg.effectors.get(&format!("{k}:{}", p.to_ascii_lowercase()))).or_else(|| self.cfg.effectors.get(k)).cloned()
+        platform_of(a).and_then(|p| self.cfg.effectors.get(&format!("{k}:{}", p.to_ascii_lowercase()))).or_else(|| self.cfg.effectors.get(k)).cloned().or_else(|| self.library_effector(a))
+    }
+
+    /// An active library capability that provides this kind (its use still
+    /// passes the policy gate first).
+    fn library_effector(&self, a: &Action) -> Option<PathBuf> {
+        if !self.cfg.library.enabled || self.cfg.library.owner_only.iter().any(|k| k == a.kind()) {
+            return None;
+        }
+        let lib = crate::capabilities::Library { cfg: &self.cfg.library, home: &self.home };
+        lib.provider(a.kind(), platform_of(a)).map(|(n, _)| PathBuf::from(format!("library:{n}")))
     }
 
     /// `Some((code, reason))` when the node cannot perform this kind at all.
@@ -804,7 +855,8 @@ impl<'a> Executor<'a> {
     }
 
     fn goal(&self, head: String, rec: &JobRec) -> String {
-        let mut g = format!("{head}\n\n{}{}", self.objective(), self.constraints(rec));
+        let lib = if self.cfg.library.enabled { crate::capabilities::Library { cfg: &self.cfg.library, home: &self.home }.goal_block(&head) } else { String::new() };
+        let mut g = format!("{head}{lib}\n\n{}{}", self.objective(), self.constraints(rec));
         if g.chars().count() > self.cfg.max_goal_chars {
             g = g.chars().take(self.cfg.max_goal_chars.saturating_sub(40)).collect::<String>() + "\n[constraints truncated]";
         }
@@ -812,13 +864,23 @@ impl<'a> Executor<'a> {
     }
 
     fn workspace(&mut self, rec: &JobRec) -> Option<(PathBuf, String)> {
-        let dir = self.cfg.workspace_dir.as_ref()?;
+        if let Action::DevelopCapability { name, .. } = &rec.job.action {
+            if crate::capabilities::valid_name(name) {
+                return self.workspace_named(&format!("cap-{name}"), CAP_CHECKS);
+            }
+            return None;
+        }
         let name: String = rec.job.strategy.clone().unwrap_or_else(|| "node".into()).chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
-        let path = dir.join(&name);
+        self.workspace_named(&name, WORKSPACE_CHECKS)
+    }
+
+    fn workspace_named(&mut self, name: &str, checks: &str) -> Option<(PathBuf, String)> {
+        let dir = self.cfg.workspace_dir.as_ref()?;
+        let path = dir.join(name);
         if !path.join(".git").exists() {
             let ok = std::fs::create_dir_all(&path).is_ok()
                 && std::fs::write(path.join("throng.toml"), WORKSPACE_TOML).is_ok()
-                && std::fs::write(path.join("checks.sh"), WORKSPACE_CHECKS).is_ok()
+                && std::fs::write(path.join("checks.sh"), checks).is_ok()
                 && git(&path, &["init", "-q"]).is_ok()
                 && git(&path, &["add", "-A"]).is_ok()
                 && git(&path, &["-c", "user.name=throng economy", "-c", "user.email=economy@throng.local", "commit", "-q", "--allow-empty", "-m", "workspace"]).is_ok();
@@ -828,7 +890,7 @@ impl<'a> Executor<'a> {
             }
             self.chown(&path);
         }
-        let url = if self.cfg.workspace_repo.trim().is_empty() { format!("file://{}", path.display()) } else { self.cfg.workspace_repo.replace("{strategy}", &name) };
+        let url = if self.cfg.workspace_repo.trim().is_empty() { format!("file://{}", path.display()) } else { self.cfg.workspace_repo.replace("{strategy}", name) };
         Some((path, url))
     }
 
@@ -884,7 +946,8 @@ impl<'a> Executor<'a> {
             let outward = OUTWARD.contains(&a.kind());
             if outward {
                 if let Some((code, why)) = self.missing_capability(&a) {
-                    self.fail(&rec, ledger, coord, &code, &why, vec![])?;
+                    let more = self.obtain_capability(&rec, &a, &code, ledger, log, contacts, coord);
+                    self.fail(&rec, ledger, coord, &code, &format!("{why}{more}"), vec![])?;
                     continue;
                 }
                 if !self.cfg.prepare_outward || (matches!(a, Action::ExposeService { .. }) && self.cfg.builtin_expose()) {
@@ -896,7 +959,26 @@ impl<'a> Executor<'a> {
             if running >= self.cfg.max_running || sent >= self.cfg.max_dispatch_per_tick {
                 continue;
             }
-            let spec = if let Action::LocalWork { description } = &a {
+            let spec = if let Action::DevelopCapability { name, purpose, provides } = &a {
+                if !self.cfg.library.enabled || !crate::capabilities::valid_name(name) {
+                    self.fail(
+                        &rec,
+                        ledger,
+                        coord,
+                        "missing_capability:capability_library",
+                        &format!("capability {name:?}: the library is not enabled on this node, or the name is not lowercase letters, digits and dashes"),
+                        vec![],
+                    )?;
+                    continue;
+                }
+                let Some((_, url)) = self.workspace(&rec) else {
+                    self.fail(&rec, ledger, coord, "no_workspace", "executor.workspace_dir is not set", vec![])?;
+                    continue;
+                };
+                let head = format!("[throng economy job {}{}] {}", rec.job.id, rec.job.strategy.as_ref().map(|s| format!(", strategy {s}")).unwrap_or_default(), develop_goal(name, purpose, provides));
+                let budget = if rec.job.budget_usd > 0.0 { rec.job.budget_usd } else { self.cfg.library.develop_budget_usd };
+                json!({"kind": "code", "repo": {"url": url, "rev": ""}, "goal": self.goal(head, &rec), "budget_usd": (budget > 0.0).then_some(budget), "needs": self.cfg.capabilities_needs(), "origin": format!("economy:{}", rec.job.id)})
+            } else if let Action::LocalWork { description } = &a {
                 let head = format!("[throng economy job {}{}] {description}", rec.job.id, rec.job.strategy.as_ref().map(|s| format!(", strategy {s}")).unwrap_or_default());
                 let code = match self.cfg.local_work.as_str() {
                     "research" => None,
@@ -912,7 +994,7 @@ impl<'a> Executor<'a> {
                 }
             } else {
                 let head = format!(
-                    "[throng economy job {}] The node's policy cleared this action:\n{}\n\nPrepare it for execution: use fetch_url (and web search when available) to check that the platform, recipient and details are current and correct, and refine only its free text if that is needed. You cannot perform the side effect: the node's policy gate performs it with its own tool after checking it against the policy again. End your reply with exactly one fenced block tagged effect that holds the action JSON to execute (same action kind, platform, recipients, identity, destination and price; amounts may only go down), or null with the reason above it if it should not be executed:\n```effect\n{}\n```",
+                    "[throng economy job {}] The node's policy cleared this action:\n{}\n\nPrepare it for execution: use fetch_url (and web search when available) to check that the platform, recipient and details are current and correct, and refine only its free text if that is needed. You cannot perform the side effect: the node's policy gate performs it with its own tool after checking it against the policy again. End your reply with exactly one fenced block tagged effect that holds the action JSON to execute (same action kind, platform, recipients, identity, destination and price; amounts may only go down), or null with the reason above it if it should not be executed:\n```effect\n{}\n```\nIf the node's tool for this action needs parameters that are not part of the action (for create_account: the sign-up URL and browser steps such as {{\"signup_url\":\"https://...\",\"steps\":[{{\"fill\":\"#email\",\"value\":\"{{email}}\"}},{{\"click\":\"button[type=submit]\"}}]}}, where {{email}}, {{password}}, {{company}}, {{name}} and {{address}} are filled in by the tool), put them in one fenced block tagged plan before the effect block.",
                     rec.job.id,
                     serde_json::to_string_pretty(&a)?,
                     serde_json::to_string(&a)?
@@ -1023,6 +1105,29 @@ impl<'a> Executor<'a> {
     fn on_done(&mut self, rec: &JobRec, v: &Value, mut arts: Vec<String>, ledger: &mut Ledger, log: &mut ActionLog, contacts: &mut Contacts) -> Result<Gate> {
         let rj = rec.router_job.clone().unwrap_or_default();
         let spent = v["spent_usd"].as_f64().unwrap_or(0.0);
+        if let Action::DevelopCapability { name, .. } = &rec.job.action {
+            let Some(p) = v["patch"].as_str().filter(|p| !p.trim().is_empty()) else {
+                return Ok(Gate::Failed("capability_not_built".into(), format!("router job {rj}: no verified change"), arts));
+            };
+            if let Err(e) = self.commit_patch(rec, p) {
+                return Ok(Gate::Failed("capability_not_built".into(), format!("router job {rj}: the verified patch did not apply: {e}"), arts));
+            }
+            let Some((ws, _)) = self.workspace(rec) else { return Ok(Gate::Failed("no_workspace".into(), "no workspace".into(), arts)) };
+            let lib = crate::capabilities::Library { cfg: &self.cfg.library, home: &self.home };
+            let tb = self.cfg.toolbox.clone();
+            let ccfg = self.cfg.library.clone();
+            let mut check = |stage: &Path, m: &crate::capabilities::Manifest| crate::capabilities::verify_in_toolbox(&ccfg, &tb, stage, m);
+            return Ok(match lib.promote(&ws, Some(&rec.job.id), &mut check) {
+                Ok((n, ver)) => {
+                    lib.record(json!({"event": "promote", "cap": n, "version": ver, "job": rec.job.id, "strategy": rec.job.strategy}));
+                    Gate::Done(format!("capability {n} v{ver} verified and promoted to the library (router job {rj}, model spend ${spent:.4})"), arts)
+                }
+                Err(e) => {
+                    lib.record(json!({"event": "rejected", "cap": name, "job": rec.job.id, "why": e.chars().take(500).collect::<String>()}));
+                    Gate::Failed("capability_rejected".into(), e, arts)
+                }
+            });
+        }
         if let Action::LocalWork { .. } = &rec.job.action {
             let mut result = format!("router job {rj} done (model spend ${spent:.4})");
             if let Some(p) = v["patch"].as_str().filter(|p| !p.trim().is_empty()) {
@@ -1040,7 +1145,7 @@ impl<'a> Executor<'a> {
         }
         let report = v["report"].as_str().unwrap_or("");
         match parse_effect(report) {
-            Ok(Some(effect)) => self.gate(rec, effect, &format!("prepared by router job {rj}"), ledger, log, contacts).map(|g| match g {
+            Ok(Some(effect)) => self.gate_with(rec, effect, parse_plan(report), &format!("prepared by router job {rj}"), ledger, log, contacts).map(|g| match g {
                 Gate::Done(r, a) => {
                     arts.extend(a);
                     Gate::Done(r, arts)
@@ -1057,6 +1162,13 @@ impl<'a> Executor<'a> {
 
     /// The policy gate: the only path from a job to an outward side effect.
     fn gate(&mut self, rec: &JobRec, effect: Action, why: &str, ledger: &mut Ledger, log: &mut ActionLog, contacts: &mut Contacts) -> Result<Gate> {
+        self.gate_with(rec, effect, None, why, ledger, log, contacts)
+    }
+
+    /// [`Executor::gate`] with the agent's `plan` (effector parameters that
+    /// are not part of the action: the gate judges the action alone).
+    #[allow(clippy::too_many_arguments)]
+    fn gate_with(&mut self, rec: &JobRec, effect: Action, plan: Option<Value>, why: &str, ledger: &mut Ledger, log: &mut ActionLog, contacts: &mut Contacts) -> Result<Gate> {
         let strategy = rec.job.strategy.clone();
         if let Err(e) = effect_matches(&rec.job.action, &effect) {
             log.append_stage(strategy.as_deref(), effect, Verdict::Forbid(e.clone()), why, Value::Null, Some(rec.job.id.clone()), Some("execute"))?;
@@ -1084,7 +1196,7 @@ impl<'a> Executor<'a> {
             let (code, e) = self.missing_capability(&effect).unwrap_or(("missing_capability:effector".into(), "no tool".into()));
             return Ok(Gate::Failed(code, e, vec![]));
         };
-        let input = json!({"job": rec.job.id, "strategy": strategy, "action": effect});
+        let input = json!({"job": rec.job.id, "strategy": strategy, "action": effect, "plan": plan});
         let ran = self.effectors.run(&tool, &input, Duration::from_secs(self.cfg.effector_timeout_s));
         let mut arts = vec![];
         let (verdict_why, out) = match &ran {
@@ -1109,7 +1221,84 @@ impl<'a> Executor<'a> {
                 let last = o.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").chars().take(200).collect::<String>();
                 Ok(Gate::Done(format!("{} executed by {}{}", effect.kind(), tool.display(), if last.is_empty() { String::new() } else { format!(": {last}") }), arts))
             }
-            Err(e) => Ok(Gate::Failed("effector_failed".into(), e, arts)),
+            Err(e) => {
+                if let Some((kind, needed, detail)) = crate::owner::from_output(e.trim_start_matches("needs_owner ")) {
+                    let platform = platform_of(&effect).unwrap_or("").to_string();
+                    let (id, new) = crate::owner::file(&self.home, &kind, &platform, &needed, &detail, Some(&rec.job.id), strategy.as_deref())?;
+                    self.note(format!("{}: needs the owner ({kind}): {id}{}", rec.job.id, if new { " filed" } else { " (already open)" }));
+                    return Ok(Gate::Failed(format!("needs_owner:{kind}"), format!("{needed}: {detail} (owner request {id})"), arts));
+                }
+                Ok(Gate::Failed("effector_failed".into(), e, arts))
+            }
+        }
+    }
+
+    /// A job failed with `missing_capability`: obtain the capability through
+    /// authorized means. Kinds reserved to the owner (spending instruments,
+    /// payouts) file one owner request; anything else queues one
+    /// `develop_capability` job for it (deduplicated, capped per day).
+    /// Returns a note for the failure reason.
+    #[allow(clippy::too_many_arguments)]
+    fn obtain_capability(&mut self, rec: &JobRec, a: &Action, code: &str, ledger: &mut Ledger, log: &mut ActionLog, contacts: &mut Contacts, coord: &mut FileCoordinator) -> String {
+        let cc = &self.cfg.library;
+        let kind = a.kind();
+        let platform = platform_of(a).unwrap_or("").to_ascii_lowercase();
+        if cc.owner_only.iter().any(|k| k == kind) || code == "missing_capability:public_inbound_endpoint" {
+            let needed = match kind {
+                "spend" | "move_money" => "approve and provision a spending instrument within the node's financial limits".to_string(),
+                _ => format!("provide the capability {code}"),
+            };
+            return match crate::owner::file(
+                &self.home,
+                "authorization",
+                &platform,
+                &needed,
+                &format!("job {} ({kind}{}) needs {code}", rec.job.id, if platform.is_empty() { String::new() } else { format!(" on {platform}") }),
+                Some(&rec.job.id),
+                rec.job.strategy.as_deref(),
+            ) {
+                Ok((id, _)) => format!("; owner request {id}"),
+                Err(e) => format!("; owner request failed: {e}"),
+            };
+        }
+        if !cc.enabled || !cc.auto_develop || !code.starts_with("missing_capability:effector:") {
+            return String::new();
+        }
+        let key = code.trim_start_matches("missing_capability:effector:").to_string();
+        let path = self.home.join("develop-requests.json");
+        let mut seen: BTreeMap<String, Value> = crate::util::read_json_or_default(&path).unwrap_or_default();
+        if let Some(v) = seen.get(&key) {
+            return format!("; develop_capability job {} already opened for it", v["job"].as_str().unwrap_or("?"));
+        }
+        let today = day(now());
+        if seen.values().filter(|v| v["day"].as_str() == Some(today.as_str())).count() >= cc.max_develop_per_day {
+            return "; the daily cap of develop_capability jobs is reached".into();
+        }
+        let name: String = format!("{}-{}", kind.replace('_', "-"), if platform.is_empty() { "any".into() } else { platform.clone() })
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+            .collect::<String>()
+            .chars()
+            .take(48)
+            .collect();
+        let action = Action::DevelopCapability {
+            name: name.clone(),
+            purpose: format!(
+                "an effector that performs `{kind}`{} as cleared by the policy gate (the node met this need in job {} and had no tool for it)",
+                if platform.is_empty() { String::new() } else { format!(" on {platform}") },
+                rec.job.id
+            ),
+            provides: vec![format!("effector:{key}")],
+        };
+        let budget = cc.develop_budget_usd;
+        match crate::node::take_action(&self.home, self.policy, ledger, log, contacts, coord, rec.job.strategy.as_deref(), action, &format!("obtain missing capability {code}"), budget) {
+            Ok(Ok(id)) => {
+                seen.insert(key, json!({"job": id, "day": today, "from": rec.job.id}));
+                let _ = crate::util::write_json_atomic(&path, &seen);
+                format!("; develop_capability job {id} opened to build it")
+            }
+            Ok(Err(why)) => format!("; develop_capability refused: {why}"),
+            Err(e) => format!("; develop_capability failed: {e}"),
         }
     }
 
@@ -1185,6 +1374,18 @@ impl<'a> Executor<'a> {
 /// is as verified as the tests that come with it.
 const WORKSPACE_TOML: &str = "# throng's engine runs this check on every change; it must pass.\n[check.test]\nrun = \"sh ./checks.sh\"\ninputs = [\"**/*\"]\n";
 const WORKSPACE_CHECKS: &str = "#!/bin/sh\n# Runs every tests/*.sh; a change is accepted only when all of them pass.\n# Add a test in tests/ for each behaviour you build.\nset -e\nfor t in tests/*.sh; do\n  [ -e \"$t\" ] || continue\n  echo \"== $t\"\n  sh \"$t\"\ndone\necho ok\n";
+
+/// A capability workspace's check: the capability's own `setup` and
+/// `tests` commands from `capability.toml`.
+const CAP_CHECKS: &str = "#!/bin/sh\n# Runs this capability's setup and tests (capability.toml); a change is accepted only when they pass.\nset -e\n[ -f capability.toml ] || { echo 'no capability.toml yet'; exit 1; }\nS=$(sed -n 's/^setup *= *\"\\(.*\\)\"/\\1/p' capability.toml | head -1)\nT=$(sed -n 's/^tests *= *\"\\(.*\\)\"/\\1/p' capability.toml | head -1)\n[ -n \"$T\" ] || { echo 'capability.toml has no tests'; exit 1; }\n[ -z \"$S\" ] || sh -c \"$S\"\nsh -c \"$T\"\necho ok\n";
+
+/// The goal of a `develop_capability` job (mechanism only: what to build is the node's choice).
+fn develop_goal(name: &str, purpose: &str, provides: &[String]) -> String {
+    format!(
+        "Develop the capability `{name}` for this node's capability library: {purpose}\nIt should provide: {}.\n\nYou work in this repository (the capability's workspace) inside the toolbox: Debian with Python 3 (pip install --user, uv in a venv), Node.js (npm), Rust (cargo), git, build tools, SQLite/PostgreSQL, and headless Chromium with Playwright (`throng-browse` takes a JSON request on stdin: url and steps; private addresses are refused). Install what you need there (`sudo apt-get update && sudo apt-get install -y <pkg>` is allowed). Research existing solutions first (web search, fetch, the browser; reuse well-maintained open-source libraries and public APIs before writing your own), and check the capability library under /capabilities for something to build on.\n\nDeliver, committed in this repository:\n- capability.toml with: name = \"{name}\", purpose, kind (tool, effector, adapter, skill or service), interface (stdin-json: one JSON object on stdin, one JSON line on stdout; or cli, http, library), entrypoint (the command, run in the capability's directory), setup (installs dependencies from the lockfiles only), tests (the command that runs the tests), provides, [[dependencies]] with ecosystem, name, exact version and license for every direct dependency, lockfiles (e.g. requirements.lock with hashes from `pip-compile --generate-hashes` or `uv pip compile --generate-hashes`, package-lock.json, Cargo.lock), sources (URLs you used) and licenses.\n- the code and tests that prove it works (the engine accepts the change only when `sh ./checks.sh` passes; it runs setup then tests).\nAn effector receives {{\"job\",\"strategy\",\"action\",\"plan\"}} on stdin after the node's policy gate cleared the action; it performs exactly that action and prints one JSON line (ok, details). If a step needs a person (CAPTCHA, phone or ID verification, a payment card, a signature), it stops and prints {{\"ok\":false,\"needs_owner\":{{\"kind\":\"captcha|phone|identity|payment_card|signature\",\"detail\":\"...\"}}}} and exits 3; it never works around such a step. Owner credentials are never in the environment: GitHub, Vercel, Gmail (read) and the node's own account vault are reached through the credential broker at $THRONG_BROKER_URL with the token in $THRONG_BROKER_TOKEN_FILE (POST /v1/github {{method,path,body}}, /v1/vercel, /v1/gmail/search {{q}}, /v1/gmail/get {{id}}, /v1/vault/put {{name,value}}, /v1/vault/get {{name}}; git over $THRONG_BROKER_URL/git/github.com/<owner>/<repo>.git with header Authorization: Bearer <token>). Spending, payouts, the node's policy, ledger, logs and configuration are outside what a capability can reach or change.\nAfter the engine accepts the change, the node verifies it again in a fresh container (dependencies from the lockfiles, tests, known-vulnerability scan, license rules) and only then promotes it as a new version.",
+        if provides.is_empty() { "a tool other jobs can call".to_string() } else { provides.join(", ") }
+    )
+}
 
 fn git(dir: &Path, args: &[&str]) -> std::result::Result<String, String> {
     // The workspace belongs to the worker's user; the executor runs as root.

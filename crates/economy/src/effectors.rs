@@ -42,6 +42,43 @@ pub struct EmailCfg {
     pub subject: String,
     /// The opt-out link key shared with the router's gateway.
     pub optout_key_file: PathBuf,
+    /// `builtin:gmail`: the sender as the Gmail mailbox sends it, e.g.
+    /// `Tensorust LLC <mattbusel@tensorust.com>` (sent through the broker).
+    pub gmail_from: String,
+}
+
+/// The credential broker as the executor reaches it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BrokerClientCfg {
+    pub url: String,
+    pub token_file: PathBuf,
+}
+
+impl Default for BrokerClientCfg {
+    fn default() -> Self {
+        BrokerClientCfg { url: "http://127.0.0.1:7790".into(), token_file: PathBuf::from("/etc/throng-economy/broker.token") }
+    }
+}
+
+/// `builtin:browser-signup` (create_account): the documented registration
+/// workflow. It registers as the policy identity with honest details only.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SignupCfg {
+    /// The mailbox the broker reads; sign-ups use a plus address of it
+    /// (`user+<platform>@domain`) so verification mail can be found.
+    pub mailbox: String,
+    /// The person named on accounts that need one (the company's officer).
+    pub contact_name: String,
+    /// Seconds to wait for a verification email.
+    pub verify_wait_s: u64,
+}
+
+impl Default for SignupCfg {
+    fn default() -> Self {
+        SignupCfg { mailbox: String::new(), contact_name: String::new(), verify_wait_s: 240 }
+    }
 }
 
 impl Default for EmailCfg {
@@ -54,6 +91,7 @@ impl Default for EmailCfg {
             api_url: "https://api.resend.com/emails".into(),
             subject: String::new(),
             optout_key_file: PathBuf::from("/etc/throng/optout.key"),
+            gmail_from: String::new(),
         }
     }
 }
@@ -159,9 +197,12 @@ impl Builtins<'_> {
         let job = input["job"].as_str().unwrap_or("");
         let r = match name {
             "email" => self.email(job, &action),
+            "gmail" => self.gmail(job, &action),
+            "browser-signup" => self.signup(job, &action, input.get("plan")),
+            "usdc-base" => self.usdc(job, &action, input.get("plan")),
             "x402-listing" => self.listing(strategy, &action),
             "x402-price" => self.price(strategy, &action),
-            n => Err(anyhow!("no built-in effector {n:?} (email, x402-listing, x402-price)")),
+            n => Err(anyhow!("no built-in effector {n:?} (email, gmail, browser-signup, x402-listing, x402-price)")),
         };
         r.map_err(|e| format!("{e:#}"))
     }
@@ -211,6 +252,173 @@ impl Builtins<'_> {
         } else {
             bail!("email provider HTTP {code}: {}", v["message"].as_str().unwrap_or(&resp).chars().take(200).collect::<String>())
         }
+    }
+
+    /// `builtin:gmail`: the same message rules as `builtin:email`, sent from
+    /// the Gmail mailbox through the credential broker (scope `gmail.send`,
+    /// which only the executor holds).
+    fn gmail(&self, job: &str, a: &Action) -> Result<String> {
+        let Action::SendMessage { channel, to, body, as_identity, .. } = a else { bail!("builtin:gmail sends send_message actions only") };
+        if *channel != Channel::Email {
+            bail!("builtin:gmail sends email only");
+        }
+        let [rcpt] = to.as_slice() else { bail!("one recipient per message") };
+        let rcpt = rcpt.trim().to_ascii_lowercase();
+        if !valid_email(&rcpt) {
+            bail!("recipient {rcpt:?} is not an email address");
+        }
+        let e = &self.cfg.email;
+        if e.gmail_from.trim().is_empty() {
+            bail!("executor.email.gmail_from is not set");
+        }
+        if as_identity.trim().is_empty() || !e.gmail_from.to_ascii_lowercase().contains(&as_identity.trim().to_ascii_lowercase()) {
+            bail!("the sender name must be the identity the message was cleared as ({as_identity})");
+        }
+        let contacts = crate::actions::Contacts::load(self.home).map_err(|e| anyhow!("contacts: {e}"))?;
+        if contacts.0.get(&rcpt).is_some_and(|c| c.opted_out) {
+            bail!("{rcpt} opted out");
+        }
+        let link = self.optout_link(&rcpt)?;
+        let (subject, text) = split_subject(body, if e.subject.is_empty() { format!("A note from {as_identity}") } else { e.subject.clone() });
+        let text = format!("{}\n\nOne-click opt-out: {link}\n", text.trim_end());
+        let req =
+            json!({"to": rcpt, "from": e.gmail_from, "subject": subject, "text": text, "headers": {"List-Unsubscribe": format!("<{link}>"), "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"}});
+        let b = &self.cfg.broker;
+        let v = crate::broker::call(&b.url, &b.token_file, "/v1/gmail/send", job, &req)?;
+        if v["status"].as_u64().is_some_and(|c| (200..300).contains(&c)) {
+            Ok(json!({"ok": true, "provider": "gmail", "id": v["body"]["id"], "to": rcpt}).to_string())
+        } else {
+            bail!("gmail HTTP {}: {}", v["status"], v["body"]["error"].as_str().unwrap_or("?"))
+        }
+    }
+
+    /// `builtin:browser-signup`: registers the company on a platform with a
+    /// headless browser in the toolbox, following the agent's `plan`
+    /// (`signup_url`, `steps`; `{email}`, `{password}`, `{company}`,
+    /// `{name}`, `{address}` are filled in here, from the policy identity
+    /// and a fresh password), then confirms the account from the
+    /// verification email (read through the broker), and keeps the
+    /// credentials in the broker's vault (`account:<platform>`), never in
+    /// a file or a log. A CAPTCHA, phone or ID check, or a payment card stops
+    /// it with an owner request; it never works around one.
+    fn signup(&self, job: &str, a: &Action, plan: Option<&Value>) -> Result<String> {
+        let Action::CreateAccount { platform } = a else { bail!("builtin:browser-signup performs create_account only") };
+        let tb = &self.cfg.toolbox;
+        if !tb.enabled {
+            bail!("the toolbox (headless browser) is not enabled");
+        }
+        let sc = &self.cfg.signup;
+        let plan = plan.ok_or_else(|| anyhow!("no plan: the preparing agent must give signup_url and steps in a ```plan block"))?;
+        let url = plan["signup_url"].as_str().unwrap_or("");
+        if !url.starts_with("https://") {
+            bail!("plan.signup_url must be an https URL");
+        }
+        let slug: String = platform.to_ascii_lowercase().chars().filter(|c| c.is_ascii_alphanumeric()).take(24).collect();
+        let (user, domain) = sc.mailbox.split_once('@').ok_or_else(|| anyhow!("executor.signup.mailbox is not set"))?;
+        let email = format!("{user}+{slug}@{domain}");
+        let mut pw = [0u8; 18];
+        getrandom::getrandom(&mut pw).map_err(|e| anyhow!("random: {e}"))?;
+        use base64::Engine;
+        let password = format!("T{}9!", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(pw));
+        let identity = self.cfg_identity();
+        let fill = |v: &str| v.replace("{email}", &email).replace("{password}", &password).replace("{company}", &identity.0).replace("{name}", &sc.contact_name).replace("{address}", &identity.1);
+        let steps: Vec<Value> = plan["steps"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|mut s| {
+                if let Some(o) = s.as_object_mut() {
+                    for (_, v) in o.iter_mut() {
+                        if let Some(t) = v.as_str() {
+                            *v = json!(fill(t));
+                        }
+                    }
+                }
+                s
+            })
+            .collect();
+        let b = &self.cfg.broker;
+        // the credentials go to the vault before the form is sent, so an account is never orphaned
+        crate::broker::call(
+            &b.url,
+            &b.token_file,
+            "/v1/vault/put",
+            job,
+            &json!({"name": format!("account:{slug}"), "value": {"platform": platform, "email": email, "password": password, "signup_url": url, "state": "registering", "job": job}}),
+        )?;
+        let data = tb.data_for(&format!("signup-{slug}"));
+        let _ = std::fs::create_dir_all(&data);
+        crate::toolbox::chown_for_container(tb, &data);
+        let req = json!({"url": url, "steps": steps, "storage_state": "/data/state.json", "detect_human_steps": true, "text_chars": 4000});
+        let r = self.browse(&req, &data)?;
+        if let Some(n) = r.get("needs_owner").filter(|n| n.is_object()) {
+            return Err(anyhow!(
+                "needs_owner {}",
+                json!({"ok": false, "needs_owner": {"kind": n["kind"], "detail": n["detail"], "needed": format!("finish the {platform} sign-up step by hand (credentials in the broker vault as account:{slug})")}})
+            ));
+        }
+        if r["ok"] != true {
+            bail!("sign-up on {platform} failed: {}", r["error"].as_str().unwrap_or("?").chars().take(300).collect::<String>());
+        }
+        // verification email
+        let mut verified = Value::Null;
+        let t0 = std::time::Instant::now();
+        while t0.elapsed().as_secs() < sc.verify_wait_s {
+            std::thread::sleep(std::time::Duration::from_secs(15));
+            let found = crate::broker::call(&b.url, &b.token_file, "/v1/gmail/search", job, &json!({"q": format!("to:{email} newer_than:1d"), "max": 5}))?;
+            let Some(m) = found["body"]["messages"].as_array().and_then(|a| a.first().cloned()) else { continue };
+            let full = crate::broker::call(&b.url, &b.token_file, "/v1/gmail/get", job, &json!({"id": m["id"]}))?;
+            let text = full["body"]["text"].as_str().unwrap_or("");
+            let link = regex::Regex::new(r#"https://[^\s"'<>)\]]+"#).unwrap().find_iter(text).map(|x| x.as_str().to_string()).find(|l| {
+                let l = l.to_ascii_lowercase();
+                ["verif", "confirm", "activat", "validate"].iter().any(|k| l.contains(k))
+            });
+            match link {
+                Some(l) => {
+                    let v = self.browse(&json!({"url": l, "storage_state": "/data/state.json", "text_chars": 2000}), &data)?;
+                    verified = json!({"link_host": l.split('/').nth(2), "status": v["status"], "ok": v["ok"]});
+                }
+                None => verified = json!({"email": m["subject"], "link": null}),
+            }
+            break;
+        }
+        crate::broker::call(
+            &b.url,
+            &b.token_file,
+            "/v1/vault/put",
+            job,
+            &json!({"name": format!("account:{slug}"), "value": {"platform": platform, "email": email, "password": password, "signup_url": url, "state": if verified.is_null() { "registered, no verification email yet" } else { "registered" }, "verification": verified, "job": job}}),
+        )?;
+        Ok(json!({"ok": true, "platform": platform, "email": email, "vault": format!("account:{slug}"), "landed": r["url"], "verification": verified}).to_string())
+    }
+
+    /// `builtin:usdc-base`: a `spend` on `base` from the node's operations
+    /// wallet (see [`crate::spend`]); the destination is the plan's `to`.
+    fn usdc(&self, job: &str, a: &Action, plan: Option<&Value>) -> Result<String> {
+        let Action::Spend { platform, usd, .. } = a else { bail!("builtin:usdc-base performs spend actions only") };
+        if !platform.eq_ignore_ascii_case("base") {
+            bail!("builtin:usdc-base spends on base only");
+        }
+        let to = plan.and_then(|p| p["to"].as_str()).ok_or_else(|| anyhow!("no destination: the plan must name `to` (an address on Base)"))?;
+        let i = crate::spend::Instrument { cfg: &self.cfg.spend, net: self.net };
+        let tx = i.transfer(to, *usd, job)?;
+        Ok(json!({"ok": true, "tx": tx, "to": to, "usd": usd}).to_string())
+    }
+
+    fn cfg_identity(&self) -> (String, String) {
+        crate::config::Config::load(self.home).map(|c| (c.policy.identity.clone(), c.policy.postal_address.clone())).unwrap_or_default()
+    }
+
+    /// `throng-browse` in the toolbox with this sign-up's data directory.
+    fn browse(&self, req: &Value, data: &Path) -> Result<Value> {
+        let tb = &self.cfg.toolbox;
+        let run = crate::toolbox::Run { mounts: vec![(data.to_path_buf(), "/data".into(), false)], interactive: true, ..Default::default() };
+        let mut c = Command::new(&tb.engine);
+        c.args(tb.args(&run, "exec throng-browse"));
+        let (code, out, err) = crate::capabilities::run_with_timeout(c, Some(req.to_string().as_bytes()), std::time::Duration::from_secs(180)).map_err(|e| anyhow!("browser: {e}"))?;
+        let line = out.lines().rev().find(|l| l.trim_start().starts_with('{')).unwrap_or("");
+        serde_json::from_str(line).map_err(|_| anyhow!("browser exit {code}: {}", err.chars().take(300).collect::<String>()))
     }
 
     /// The one-click link the router's gateway serves (`/_optout`).

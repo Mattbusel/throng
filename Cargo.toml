@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/engine", "crates/harness", "crates/app", "crates/arena", "crates/swarmnet", "crates/router", "crates/economy"]
 
 [workspace.package]
-version = "0.5.6"
+version = "0.5.7"
 edition = "2021"
 license = "MIT"
 authors = ["Matthew Busel"]

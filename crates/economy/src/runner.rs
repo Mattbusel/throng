@@ -55,6 +55,10 @@ pub struct RunnerCfg {
     pub init_dir: PathBuf,
     /// This binary, as procd runs it (`service-exec`).
     pub binary: PathBuf,
+    /// Run services (and their checks) in the toolbox container
+    /// (`[executor.toolbox]`), so a service may use any language or
+    /// package; the container publishes only `127.0.0.1:<port>`.
+    pub container: bool,
 }
 
 impl Default for RunnerCfg {
@@ -70,6 +74,7 @@ impl Default for RunnerCfg {
             check_timeout_s: 300,
             init_dir: PathBuf::from("/etc/init.d"),
             binary: PathBuf::from("/usr/bin/throng-economy"),
+            container: false,
         }
     }
 }
@@ -144,6 +149,33 @@ pub fn init_script(cfg: &RunnerCfg, route: &str, dir: &Path, data: &Path, uid: u
         pids = cfg.pids_max,
         entry = cfg.entry,
     )
+}
+
+/// The procd service of a route whose service runs in the toolbox container.
+pub fn container_init_script(cfg: &RunnerCfg, tb: &crate::toolbox::ToolboxCfg, route: &str, dir: &Path, data: &Path, port: u16) -> String {
+    let run = container_run(cfg, tb, route, dir, data, port);
+    let args: Vec<String> = tb.args(&run, &format!("exec sh ./{}", cfg.entry)).into_iter().map(|a| format!("'{}'", a.replace('\'', "'\\''"))).collect();
+    format!(
+        "#!/bin/sh /etc/rc.common\n# throng service runner: route /{route}/ in the toolbox container (written by throng-economy; do not edit)\nSTART=99\nSTOP=10\nUSE_PROCD=1\n\nstart_service() {{\n\tprocd_open_instance\n\tprocd_set_param command {engine} {args}\n\tprocd_set_param respawn 3600 5 5\n\tprocd_set_param stdout 1\n\tprocd_set_param stderr 1\n\tprocd_close_instance\n}}\n\nstop_service() {{\n\t{engine} stop -t 5 {cname} >/dev/null 2>&1\n}}\n",
+        engine = tb.engine.display(),
+        args = args.join(" "),
+        cname = crate::toolbox::container_name("throng-svc", route),
+    )
+}
+
+fn container_run(cfg: &RunnerCfg, _tb: &crate::toolbox::ToolboxCfg, route: &str, dir: &Path, data: &Path, port: u16) -> crate::toolbox::Run {
+    crate::toolbox::Run {
+        name: Some(crate::toolbox::container_name("throng-svc", route)),
+        mounts: vec![(dir.to_path_buf(), "/srv/app".into(), true), (data.to_path_buf(), "/data".into(), false)],
+        env: vec![("PORT".into(), port.to_string()), ("HOST".into(), "0.0.0.0".into()), ("BIND".into(), format!("0.0.0.0:{port}")), ("DATA_DIR".into(), "/data".into())],
+        publish: Some(port),
+        workdir: Some("/srv/app".into()),
+        memory_mb: Some(cfg.memory_mb),
+        cpus: Some(f64::from(cfg.cpu_percent.clamp(1, 800)) / 100.0),
+        pids: Some(cfg.pids_max),
+        interactive: false,
+        with_broker: false,
+    }
 }
 
 fn service_name(route: &str) -> String {
@@ -270,13 +302,19 @@ pub fn reconcile(home: &Path, cfg: &ExecutorCfg, policy: &Policy, ledger: &Ledge
             notes.push(format!("service {name}: {}", s.last_error));
             continue;
         }
+        let in_box = rc.container && cfg.toolbox.enabled;
+        if in_box {
+            let _ = std::fs::create_dir_all(&data);
+            crate::toolbox::chown_for_container(&cfg.toolbox, &dest);
+            crate::toolbox::chown_for_container(&cfg.toolbox, &data);
+        }
         if let Err(e) = sys.check(&dest, uid, gid, &env_for(port, &data), Duration::from_secs(rc.check_timeout_s)) {
             s.failed_commit = commit.clone();
             s.last_error = format!("check failed at {commit}: {}", e.chars().take(300).collect::<String>());
             notes.push(format!("service {name}: not started, {}", s.last_error));
             continue;
         }
-        let script = init_script(rc, name, &dest, &data, uid, gid, port);
+        let script = if in_box { container_init_script(rc, &cfg.toolbox, name, &dest, &data, port) } else { init_script(rc, name, &dest, &data, uid, gid, port) };
         if let Err(e) = sys.start(&service_name(name), &script) {
             s.last_error = format!("start: {e:#}");
             notes.push(format!("service {name}: {}", s.last_error));
@@ -288,7 +326,7 @@ pub fn reconcile(home: &Path, cfg: &ExecutorCfg, policy: &Policy, ledger: &Ledge
             Some(&strategy),
             Action::ExposeService { name: name.clone(), port },
             Verdict::Allow,
-            &format!("service runner: {what} as {user} on 127.0.0.1:{port} ({} MB, {}% CPU)", rc.memory_mb, rc.cpu_percent),
+            &format!("service runner: {what} as {} on 127.0.0.1:{port} ({} MB, {}% CPU)", if in_box { "the toolbox container" } else { user.as_str() }, rc.memory_mb, rc.cpu_percent),
             limits_of(policy, &ctx),
             None,
             Some("service"),
@@ -325,6 +363,8 @@ pub fn status(home: &Path) -> Vec<String> {
 /// OpenWrt: users in /etc/passwd, procd init scripts, cgroup v2 limits.
 pub struct Procd {
     pub cfg: RunnerCfg,
+    /// Set: checks run in the toolbox container.
+    pub toolbox: Option<crate::toolbox::ToolboxCfg>,
 }
 
 impl System for Procd {
@@ -355,15 +395,26 @@ impl System for Procd {
         if !dir.join("checks.sh").exists() {
             return Err("the revision has no checks.sh".into());
         }
-        let mut c = Command::new("/bin/sh");
-        c.arg("./checks.sh").current_dir(dir).env_clear().stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
-        for (k, v) in env {
-            c.env(k, v);
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            c.uid(uid).gid(gid);
+        let mut c;
+        if let Some(tb) = self.toolbox.as_ref().filter(|t| t.enabled && self.cfg.container) {
+            let data = env.iter().find(|(k, _)| k == "DATA_DIR").map(|(_, v)| PathBuf::from(v)).unwrap_or_else(|| dir.join("../data"));
+            let port: u16 = env.iter().find(|(k, _)| k == "PORT").and_then(|(_, v)| v.parse().ok()).unwrap_or(0);
+            let mut run = container_run(&self.cfg, tb, "check", dir, &data, port);
+            run.name = None;
+            run.publish = None;
+            c = Command::new(&tb.engine);
+            c.args(tb.args(&run, "sh ./checks.sh")).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+        } else {
+            c = Command::new("/bin/sh");
+            c.arg("./checks.sh").current_dir(dir).env_clear().stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+            for (k, v) in env {
+                c.env(k, v);
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::CommandExt;
+                c.uid(uid).gid(gid);
+            }
         }
         let _ = (uid, gid);
         let mut child = c.spawn().map_err(|e| format!("start checks.sh: {e}"))?;

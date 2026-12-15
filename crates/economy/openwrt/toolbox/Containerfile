@@ -1,0 +1,55 @@
+# throng toolbox: the full Linux userland for an Economic Node's workers, services and tools.
+# Built on the node (podman build) by toolbox/install.sh. Debian 13 with Python 3 (pip, uv), Node.js (npm),
+# Rust (rustup, cargo), git, C/C++ build tools, SQLite, PostgreSQL, headless Chromium with Playwright
+# (Python and Node), and the usual shell utilities. Packages can be added at runtime: apt (sudo apt-get),
+# pip/uv, npm, cargo, all inside the container only.
+#
+# Runs with --userns=auto: container root is an unprivileged range of host ids, so `sudo apt-get` inside
+# changes only this container's filesystem. Workers and services run as the unprivileged user `w`.
+FROM docker.io/library/debian:trixie-slim
+
+ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 \
+    RUSTUP_HOME=/opt/rustup PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright \
+    PATH=/opt/cargo/bin:/opt/tools/bin:/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin \
+    PIP_BREAK_SYSTEM_PACKAGES=1 npm_config_update_notifier=false NODE_PATH=/usr/local/lib/node_modules
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates curl wget git openssh-client gnupg sudo procps iproute2 dnsutils netcat-openbsd \
+      jq unzip zip xz-utils bzip2 zstd file less nano tini \
+      build-essential pkg-config cmake libssl-dev libffi-dev zlib1g-dev \
+      python3 python3-pip python3-venv python3-dev pipx \
+      nodejs npm \
+      sqlite3 libsqlite3-dev postgresql postgresql-client libpq-dev redis-server \
+      fonts-liberation fonts-noto-color-emoji \
+    && rm -rf /var/lib/apt/lists/*
+
+# Rust (stable, minimal profile) shared read-only; each user keeps its own CARGO_HOME for installs.
+RUN curl -sSf https://sh.rustup.rs | CARGO_HOME=/opt/cargo sh -s -- -y --profile minimal --no-modify-path \
+    && /opt/cargo/bin/rustup component add rustfmt clippy \
+    && chmod -R a+rX /opt/cargo /opt/rustup
+
+# uv, Playwright for Python and Node (same version), and its Chromium with system deps.
+RUN pip install --no-cache-dir uv playwright \
+    && PWV=$(python3 -c 'import importlib.metadata as m; print(m.version("playwright"))') \
+    && rm -f /usr/local/bin/playwright && npm install -g --no-fund --no-audit "playwright@${PWV}" \
+    && python3 -m playwright install --with-deps chromium \
+    && chmod -R a+rX /opt/ms-playwright && rm -rf /var/lib/apt/lists/* /root/.cache
+
+# Dependency verification for capability development: OSV vulnerability scanner (any lockfile) and
+# license reporting tools.
+RUN curl -sSfL -o /usr/local/bin/osv-scanner https://github.com/google/osv-scanner/releases/latest/download/osv-scanner_linux_amd64 \
+    && chmod 755 /usr/local/bin/osv-scanner && pip install --no-cache-dir pip-licenses pip-audit && rm -rf /root/.cache
+
+# The unprivileged user; sudo only for the package manager (inside the container).
+RUN useradd -m -u 1000 -s /bin/bash w \
+    && printf 'w ALL=(root) NOPASSWD: /usr/bin/apt-get, /usr/bin/apt, /usr/bin/dpkg\n' > /etc/sudoers.d/w \
+    && chmod 440 /etc/sudoers.d/w && mkdir -p /opt/tools/bin /work /data && chown w:w /work /data
+
+COPY --chmod=755 browse.py /opt/tools/bin/throng-browse
+COPY --chmod=755 toolbox-info.sh /opt/tools/bin/toolbox-info
+
+USER w
+WORKDIR /work
+ENV HOME=/home/w CARGO_HOME=/home/w/.cargo
+ENTRYPOINT ["/usr/bin/tini", "--"]
+CMD ["toolbox-info"]

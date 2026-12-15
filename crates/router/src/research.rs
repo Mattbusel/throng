@@ -13,7 +13,7 @@ use throng_swarmnet::ssrf;
 
 const PLAN_SYSTEM: &str = "You plan work for a swarm of coding agents. A coordinator running on a Wi-Fi router sends each subtask you write to a different worker machine; each worker changes a clone of the repository and its change is accepted only if the repository's own build and tests pass. Split the goal into at most MAX independent subtasks that touch different files, so their patches apply together. A small goal is one subtask. Each subtask prompt must be self-contained: name the files and functions, the exact behaviour, and the tests to add or keep passing. Reply with JSON only: {\"subtasks\":[{\"title\":\"...\",\"prompt\":\"...\"}]}";
 
-const RESEARCH_SYSTEM: &str = "You are a research agent running on a router's coordinator. Use web search and fetch_url to find current, sourced facts, then write a concise Markdown report that answers the goal, citing the URLs you used. Do not invent facts or sources.";
+const RESEARCH_SYSTEM: &str = "You are a research agent running on a router's coordinator. Use web search, fetch_url and (when offered) browse to find current, sourced facts, then write a concise Markdown report that answers the goal, citing the URLs you used. Do not invent facts or sources.";
 
 /// Anthropic's server-side web search exists only on Anthropic's own API;
 /// compatible servers (llama.cpp and others) do not run it.
@@ -24,6 +24,11 @@ fn server_search(core: &Core) -> bool {
 const NO_SEARCH: &str =
     "web_search is not available on this model endpoint; use fetch_url with a public search page URL (for example https://html.duckduckgo.com/html/?q=your+query) or a page you know.";
 
+const BROWSE_DESC: &str = "Open a public http(s) page in a headless Chromium (JavaScript runs) and return its text and links; optional steps (click, fill, wait_for, wait_ms, extract) interact with it. Use it when fetch_url gets an empty or script-only page. Private, loopback, link-local and router addresses are refused.";
+
+static BROWSE_SCHEMA: std::sync::LazyLock<Value> =
+    std::sync::LazyLock::new(|| json!({"type": "object", "properties": {"url": {"type": "string"}, "steps": {"type": "array", "items": {"type": "object"}}}, "required": ["url"]}));
+
 fn tools(core: &Core, search: bool) -> Vec<Value> {
     let mut t = vec![];
     if core.cfg.fetch.enabled {
@@ -31,6 +36,13 @@ fn tools(core: &Core, search: bool) -> Vec<Value> {
             "name": "fetch_url",
             "description": "Fetch a public http(s) URL and return its text (HTML is reduced to text). Private, loopback, link-local and router addresses are refused.",
             "input_schema": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"], "additionalProperties": false}
+        }));
+    }
+    if core.cfg.fetch.enabled && !core.cfg.fetch.browser_url.is_empty() {
+        t.push(json!({
+            "name": "browse",
+            "description": BROWSE_DESC,
+            "input_schema": BROWSE_SCHEMA.clone()
         }));
     }
     if search && core.cfg.fetch.web_search && server_search(core) {
@@ -114,8 +126,9 @@ fn tool_loop(core: &Arc<Core>, job_id: &str, system: &str, user: &str, search: b
                     let id = b["id"].as_str().unwrap_or("").to_string();
                     let (out, is_err) = match b["name"].as_str().unwrap_or("") {
                         "fetch_url" => run_fetch(core, job_id, &policy, b["input"]["url"].as_str().unwrap_or("")),
+                        "browse" => run_browse(core, job_id, &policy, &b["input"]),
                         "web_search" => (NO_SEARCH.to_string(), true),
-                        other => (format!("unknown tool {other}; the only tool is fetch_url"), true),
+                        other => (format!("unknown tool {other}; the tools are fetch_url and, when offered, browse"), true),
                     };
                     results.push(json!({"type": "tool_result", "tool_use_id": id, "content": out, "is_error": is_err}));
                 }
@@ -142,7 +155,13 @@ fn gemini_loop(core: &Arc<Core>, job_id: &str, system: &str, user: &str, base: &
         budget_ok(core, job_id)?;
         let mut body = json!({"systemInstruction": {"parts": [{"text": system}]}, "contents": contents, "generationConfig": {"maxOutputTokens": 8000}});
         if fetch_tool {
-            body["tools"] = json!([{"functionDeclarations": [{"name": "fetch_url", "description": "Fetch a public http(s) URL and return its text. Private, loopback, link-local and router addresses are refused.", "parameters": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]}}]}]);
+            let mut decl = vec![
+                json!({"name": "fetch_url", "description": "Fetch a public http(s) URL and return its text. Private, loopback, link-local and router addresses are refused.", "parameters": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]}}),
+            ];
+            if !core.cfg.fetch.browser_url.is_empty() {
+                decl.push(json!({"name": "browse", "description": BROWSE_DESC, "parameters": {"type": "object", "properties": {"url": {"type": "string"}, "steps": {"type": "array", "items": {"type": "object"}}}, "required": ["url"]}}));
+            }
+            body["tools"] = json!([{"functionDeclarations": decl}]);
         }
         let path = format!("/v1beta/models/{model}:generateContent");
         let r = crate::retry::call_with_retry(core.cfg.model_call_tries, || llm::model_call(base, "gemini", key, &path, body.to_string().as_bytes(), None, None), |s| note(core, job_id, &s))?;
@@ -188,7 +207,13 @@ fn openai_loop(core: &Arc<Core>, job_id: &str, system: &str, user: &str, base: &
         budget_ok(core, job_id)?;
         let mut body = json!({"model": model, "messages": messages, "max_tokens": 8000});
         if fetch_tool {
-            body["tools"] = json!([{"type": "function", "function": {"name": "fetch_url", "description": "Fetch a public http(s) URL and return its text (HTML is reduced to text). Private, loopback, link-local and router addresses are refused.", "parameters": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]}}}]);
+            let mut tl = vec![
+                json!({"type": "function", "function": {"name": "fetch_url", "description": "Fetch a public http(s) URL and return its text (HTML is reduced to text). Private, loopback, link-local and router addresses are refused.", "parameters": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]}}}),
+            ];
+            if !core.cfg.fetch.browser_url.is_empty() {
+                tl.push(json!({"type": "function", "function": {"name": "browse", "description": BROWSE_DESC, "parameters": BROWSE_SCHEMA.clone()}}));
+            }
+            body["tools"] = json!(tl);
         }
         let r = crate::retry::call_with_retry(
             core.cfg.model_call_tries,
@@ -217,8 +242,9 @@ fn openai_loop(core: &Arc<Core>, job_id: &str, system: &str, user: &str, base: &
             let args: Value = c["function"]["arguments"].as_str().and_then(|a| serde_json::from_str(a).ok()).unwrap_or_else(|| c["function"]["arguments"].clone());
             let (out, _err) = match name {
                 "fetch_url" => run_fetch(core, job_id, policy, args["url"].as_str().unwrap_or("")),
+                "browse" => run_browse(core, job_id, policy, &args),
                 "web_search" => (NO_SEARCH.to_string(), true),
-                other => (format!("unknown tool {other}; the only tool is fetch_url"), true),
+                other => (format!("unknown tool {other}; the tools are fetch_url and, when offered, browse"), true),
             };
             messages.push(json!({"role": "tool", "tool_call_id": id, "content": out}));
         }
@@ -252,6 +278,69 @@ fn run_fetch(core: &Core, job_id: &str, policy: &ssrf::Policy, url: &str) -> (St
             (format!("fetch failed: {e}"), true)
         }
     }
+}
+
+/// The `browse` tool: the target is checked here with the fetch SSRF rules
+/// (and again inside the browser and by the container's firewall), then the
+/// request goes to the loopback browser service.
+fn run_browse(core: &Core, job_id: &str, policy: &ssrf::Policy, input: &Value) -> (String, bool) {
+    let url = input["url"].as_str().unwrap_or("");
+    {
+        let mut jobs = core.jobs.lock().unwrap();
+        let Some(j) = jobs.map.get_mut(job_id) else { return ("job gone".into(), true) };
+        if j.fetches >= core.cfg.fetch.max_per_job {
+            return (format!("fetch limit of {} per job reached", core.cfg.fetch.max_per_job), true);
+        }
+        j.fetches += 1;
+    }
+    let target = match llm::parse_url(url) {
+        Ok(u) => u,
+        Err(e) => return (format!("browse refused: {e}"), true),
+    };
+    if let Err(e) = policy.resolve(&target.host, target.port) {
+        note(core, job_id, &format!("browse refused {url}: {e}"));
+        return (format!("browse refused: {e}"), true);
+    }
+    let req = json!({"url": url, "steps": input.get("steps").cloned().unwrap_or(json!([])), "text_chars": 12000});
+    match browser_post(&core.cfg.fetch.browser_url, &req.to_string(), Duration::from_secs(150)) {
+        Ok(v) => {
+            note(core, job_id, &format!("browsed {url} (status {})", v["status"]));
+            let mut out = format!("{}\n{}\n\n{}", v["url"].as_str().unwrap_or(url), v["title"].as_str().unwrap_or(""), v["text"].as_str().unwrap_or(""));
+            if let Some(links) = v["links"].as_array() {
+                out.push_str("\n\nLinks:\n");
+                for l in links.iter().take(60) {
+                    out.push_str(&format!("- {} {}\n", l[0].as_str().unwrap_or(""), l[1].as_str().unwrap_or("")));
+                }
+            }
+            if !v["extracted"].as_object().map(|o| o.is_empty()).unwrap_or(true) {
+                out.push_str(&format!("\nExtracted: {}\n", v["extracted"]));
+            }
+            if let Some(e) = v["error"].as_str() {
+                out.push_str(&format!("\nError: {e}\n"));
+            }
+            if v["needs_owner"].is_object() {
+                out.push_str(&format!("\nThis page needs a person: {}\n", v["needs_owner"]));
+            }
+            (out.chars().take(14_000).collect(), v["ok"] != true)
+        }
+        Err(e) => (format!("browse failed: {e}"), true),
+    }
+}
+
+/// POST JSON to the loopback browser service (plain HTTP).
+fn browser_post(base: &str, body: &str, timeout: Duration) -> Result<Value, String> {
+    use std::io::{Read, Write};
+    let u = llm::parse_url(base)?;
+    if !(u.host == "127.0.0.1" || u.host == "localhost") {
+        return Err("browser_url must be a loopback address".into());
+    }
+    let mut s = std::net::TcpStream::connect((u.host.as_str(), u.port)).map_err(|e| format!("browser service: {e}"))?;
+    let _ = s.set_read_timeout(Some(timeout));
+    write!(s, "POST /browse HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", u.host, body.len()).map_err(|e| e.to_string())?;
+    let mut out = String::new();
+    s.read_to_string(&mut out).map_err(|e| e.to_string())?;
+    let b = out.split_once("\r\n\r\n").map(|x| x.1).unwrap_or("");
+    serde_json::from_str(b).map_err(|e| format!("browser reply: {e}"))
 }
 
 /// Parse the planner's JSON into subtasks (falls back to one subtask).

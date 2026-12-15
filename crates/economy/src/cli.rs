@@ -10,6 +10,7 @@ use crate::policy::{Action, Policy};
 use crate::util::{parse_rfc3339, read_json_or_default};
 use anyhow::{bail, Context, Result};
 use clap::{Args, Subcommand};
+use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 #[derive(Args, Debug, Clone)]
@@ -126,6 +127,45 @@ pub enum EconomyCmd {
     Cgi,
     /// The services the runner keeps behind the gateway.
     Services,
+    /// The owner-actions queue: steps only a person can take (CAPTCHA, phone
+    /// or ID verification, signatures, payment cards, authorizations).
+    OwnerActions {
+        /// Closed requests too.
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// The owner marks a request done.
+    OwnerDone {
+        id: String,
+        #[arg(long, default_value = "")]
+        note: String,
+    },
+    /// The owner declines a request.
+    OwnerDecline {
+        id: String,
+        #[arg(long, default_value = "")]
+        note: String,
+    },
+    /// The capability library: versions, uses, failure rates, and the net of
+    /// the strategies that used each version.
+    Capabilities {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Re-point a capability to an earlier version.
+    CapabilityRollback {
+        name: String,
+        /// Version (default: the one before the active one).
+        #[arg(long)]
+        to: Option<u32>,
+    },
+    /// The credential broker (root service).
+    Broker {
+        #[command(subcommand)]
+        cmd: BrokerCmd,
+    },
     /// The address of the dedicated listing key (created when missing) that
     /// signs x402 directory registrations. It holds no funds.
     ListingKey,
@@ -153,6 +193,33 @@ pub enum EconomyCmd {
         pids: u32,
         #[arg(long, default_value = "serve.sh")]
         entry: String,
+    },
+}
+
+#[derive(Subcommand, Debug, Clone)]
+pub enum BrokerCmd {
+    /// Serve (procd runs this as root).
+    Serve {
+        #[arg(long, default_value = "/etc/throng-broker")]
+        dir: PathBuf,
+    },
+    /// Add or replace a client; writes its token to --out (mode 0400).
+    AddClient {
+        name: String,
+        /// Comma-separated scopes: github, git, vercel, gmail.read, gmail.send, vault.
+        #[arg(long)]
+        scopes: String,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, default_value = "/etc/throng-broker")]
+        dir: PathBuf,
+    },
+    /// Check the call log's hash chain and print the last calls.
+    Log {
+        #[arg(long, default_value = "/etc/throng-broker")]
+        dir: PathBuf,
+        #[arg(long, default_value_t = 20)]
+        tail: usize,
     },
 }
 
@@ -460,6 +527,111 @@ pub fn run_with(common: &Common, cmd: EconomyCmd, prep: impl FnOnce(Node) -> Nod
             }
             Ok(0)
         }
+        EconomyCmd::OwnerActions { all, json } => {
+            let v: Vec<_> = crate::owner::list(&home).into_iter().filter(|r| all || r.state == "open").collect();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            } else if v.is_empty() {
+                println!("no {}owner requests", if all { "" } else { "open " });
+            } else {
+                for r in &v {
+                    println!("{}", crate::owner::render(r));
+                }
+            }
+            Ok(0)
+        }
+        EconomyCmd::OwnerDone { id, note } => {
+            println!("{}", crate::owner::render(&crate::owner::resolve(&home, &id, true, &note)?));
+            Ok(0)
+        }
+        EconomyCmd::OwnerDecline { id, note } => {
+            println!("{}", crate::owner::render(&crate::owner::resolve(&home, &id, false, &note)?));
+            Ok(0)
+        }
+        EconomyCmd::Capabilities { json } => {
+            let cfg = Config::load(&home)?;
+            let lib = crate::capabilities::Library { cfg: &cfg.executor.library, home: &home };
+            let l = Ledger::open(&home.join("ledger.jsonl")).ok();
+            let rows = lib.report(l.as_ref());
+            if json {
+                println!("{}", serde_json::to_string_pretty(&json!({"active": lib.active(), "versions": rows}))?);
+                return Ok(0);
+            }
+            let act = lib.active();
+            if act.is_empty() {
+                println!("capability library: empty ({})", cfg.executor.library.library_dir.display());
+            }
+            for (n, a) in &act {
+                println!(
+                    "{n} v{} ({}){}: {} [{}]",
+                    a.version,
+                    a.tag,
+                    a.rolled_back_from.map(|f| format!(", rolled back from v{f}")).unwrap_or_default(),
+                    a.purpose.chars().take(120).collect::<String>(),
+                    a.provides.join(", ")
+                );
+            }
+            for r in rows {
+                println!(
+                    "  {} v{}{}: {} uses, {} failures ({:.0}%), strategies net ${:.2}",
+                    r["cap"].as_str().unwrap_or(""),
+                    r["version"],
+                    if r["active"] == true { " (active)" } else { "" },
+                    r["uses"],
+                    r["failures"],
+                    r["failure_rate"].as_f64().unwrap_or(0.0) * 100.0,
+                    r["strategies_net_usd"].as_f64().unwrap_or(0.0)
+                );
+            }
+            Ok(0)
+        }
+        EconomyCmd::CapabilityRollback { name, to } => {
+            let cfg = Config::load(&home)?;
+            let lib = crate::capabilities::Library { cfg: &cfg.executor.library, home: &home };
+            let v = lib.rollback(&name, to, "by hand")?;
+            println!("{name}: active version is now v{v}");
+            Ok(0)
+        }
+        EconomyCmd::Broker { cmd } => match cmd {
+            BrokerCmd::Serve { dir } => {
+                crate::broker::serve(&dir)?;
+                Ok(0)
+            }
+            BrokerCmd::AddClient { name, scopes, out, dir } => {
+                let sc: Vec<String> = scopes.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+                let t = crate::broker::add_client(&dir, &name, &sc)?;
+                std::fs::write(&out, &t)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o400))?;
+                }
+                println!("client {name} ({}) token written to {}", sc.join(","), out.display());
+                Ok(0)
+            }
+            BrokerCmd::Log { dir, tail } => {
+                let b = crate::broker::Broker::open(&dir)?;
+                let n = crate::broker::verify_log(&b.cfg.log_file)?;
+                println!("call log {}: {n} records, hash chain intact", b.cfg.log_file.display());
+                let text = std::fs::read_to_string(&b.cfg.log_file).unwrap_or_default();
+                let lines: Vec<&str> = text.lines().collect();
+                for l in &lines[lines.len().saturating_sub(tail)..] {
+                    let v: Value = serde_json::from_str(l).unwrap_or(Value::Null);
+                    println!(
+                        "{} {:10} {:16} {:6} {} {} -> {} {}",
+                        v["ts"].as_str().unwrap_or(""),
+                        v["client"].as_str().unwrap_or("-"),
+                        v["service"].as_str().unwrap_or("-"),
+                        v["method"].as_str().unwrap_or(""),
+                        v["path"].as_str().unwrap_or(""),
+                        v["job"].as_str().unwrap_or(""),
+                        v["decision"].as_str().unwrap_or(""),
+                        v["status"].as_u64().map(|c| c.to_string()).unwrap_or_else(|| v["reason"].as_str().unwrap_or("").chars().take(120).collect())
+                    );
+                }
+                Ok(0)
+            }
+        },
         EconomyCmd::ListingKey => {
             let cfg = Config::load(&home)?;
             let p = cfg.executor.listing.key_file.clone().unwrap_or_else(|| home.join("listing.key"));
