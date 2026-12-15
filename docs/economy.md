@@ -17,6 +17,7 @@ throng economy opportunities [--top N] [--json]
 throng economy actions [--tail N] [--json]      # every action taken or refused
 throng economy jobs [--tail N] [--json]         # jobs and their outcomes
 throng economy act '<action JSON>' [--strategy S] [--why TEXT]   # exit 0 ran, 3 forbidden
+throng economy propose '<proposal JSON>' [--source S]  # a proposed opportunity into the inbox
 throng economy policy '<action JSON>'           # judge only: exit 0 allow, 3 forbid
 throng economy stop [--reason TEXT]             # emergency stop: reads only
 throng economy resume                           # interactive terminal only
@@ -141,6 +142,26 @@ for EIP-3009 settlement, distinct payers, and the resource's live answer
 x402-settled payment. Evidence (URL, time, blake3 of the bytes, excerpt) is
 stored with it in `opportunities.json`.
 
+**Proposals.** Opportunities can also come from outside the connectors:
+the router's objective job (a schedule with `propose 1`, whose origin is in
+`executor.proposal_origins`) ends its report with ```opportunity blocks, and
+`throng economy propose` adds one by hand. They land in `inbox.jsonl`:
+
+```json
+{"title": "...", "description": "...",
+ "payment": {"rail": "x402", "payee": "0x<an existing seller's payout address>", "resource": "https://<its paid endpoint>", "price_usd": 0.01},
+ "buyer_evidence": ["https://..."], "expected_margin": "...", "capabilities_needed": ["public_inbound_endpoint"]}
+```
+
+Each tick takes new proposals in and judges them by the node's own rules,
+the same as connector-found ones: speculation and crypto-data are rejected;
+an x402 proposal that names an incumbent payee and resource is validated
+on-chain (payments to that payee, EIP-3009 settlement, the resource's 402
+answer); a proposal the node cannot validate (any other rail, or no payee) is
+listed with the reason and never becomes a strategy. Nothing in a proposal is
+trusted: estimates come from the node's priors and the on-chain volume, not
+from the proposer.
+
 **Ranking** is by expected net per dollar and per hour: measurable and
 validated first. The estimate uses fixed priors (5% capture of the
 repeat-weighted market divided by the square root of the seller count, 6 build
@@ -242,6 +263,11 @@ what came back:
 router_url = "http://127.0.0.1:7788"         # loopback or private addresses only
 token_file = "/etc/throng/api_token"          # the control API's bearer token
 constraints_files = ["/etc/throng-objective/commercial-rules.md"]
+objective_files = ["/etc/throng-objective/goal.txt"]  # given verbatim to every model working for the node
+proposal_origins = ["objective"]              # router schedules whose reports may propose opportunities
+public_base_url = ""                          # https://<host> of the service gateway behind a tunnel
+services_file = "/etc/throng/services.json"   # the gateway's routes
+services_owner = "throng"
 local_work = "auto"                           # code | research | auto
 workspace_dir = "/srv/throng-economy/workspace"   # one git repo per strategy
 workspace_owner = "throngw"                   # the worker's user
@@ -271,8 +297,9 @@ Before a queued job goes out, the policy judges it again as things stand then
 
 | action | what the executor does |
 |---|---|
-| `local_work` | a router job whose goal is the description plus the standing constraints (the limits it was cleared under, the constraints files, and "no outward action, no spending"). `code`: workers change the strategy's workspace repo and the change is accepted only when throng's engine verified it; the patch is committed to the workspace. `research`: a report written on the router. |
+| `local_work` | a router job whose goal is the description, the node's objective (`objective_files`, verbatim) and the standing constraints (the limits it was cleared under, the constraints files, and "no outward action, no spending"). `code`: workers change the strategy's workspace repo and the change is accepted only when throng's engine verified it; the patch is committed to the workspace. `research`: a report written on the router. |
 | `expose_service`, `publish_listing`, `set_price`, `submit_work`, `send_message`, `create_account`, `accept_terms`, `deliver`, `spend`, `move_money` | a router research job prepares it (it checks the platform and details, may refine free text) and ends with an `effect` block. The router agent has no credentials and no tool with outward effects. The **policy gate** then checks the effect: it must be the cleared action (same kind, platform, recipients, identity, destination and price; amounts only lower), and the policy must allow it now, judged without counting the job's own reservation twice. Only then does the configured effector (a local executable that gets `{"job","strategy","action"}` on stdin) perform it. Every gate decision is appended to the actions log with `stage: execute`. |
+| `expose_service` with `public_base_url` set | built in, no router job: after the gate, a route `/<name>/` on throng-router's service gateway (`services_file`) to a loopback port (an action port below 1024 gets a stable port 20000-29999 for the service to listen on). The outcome is the public URL, where the service must listen, and whether the URL answered. Without `public_base_url`: `missing_capability:public_inbound_endpoint`. |
 | reads, model calls | not jobs (`not_executable`): the node makes them itself |
 
 Failure codes: `missing_capability:effector:<kind>[:<platform>]` (no tool
@@ -282,6 +309,10 @@ ports or builds tunnels), `forbidden_at_execution`, `effect_mismatch`,
 `declined_by_agent`, `no_effect`, `effector_failed`, `router_rejected`,
 `router_failed`, `router_cancelled`, `router_lost_job`, `timeout`, `stopped`.
 An unreachable router leaves jobs queued for the next tick.
+
+A new workspace repo holds `throng.toml` with one check, `sh ./checks.sh`,
+which runs every `tests/*.sh`: throng's engine accepts a change only when that
+passes, so a change is as verified as the tests that come with it.
 
 A spend is booked as a cost when its job is queued, so queued spends cannot
 add up past the balance. If it never happens (refused, failed, no tool), the

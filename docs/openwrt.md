@@ -125,6 +125,7 @@ For MIPS add the flags from the workflow's "Cross environment" step.
 | `wan_open` | `0` | `1` adds firewall rule `throng_wan` (accept TCP `listen_port` from zone `wan`); `0` removes it |
 | `public_addr` | | `host:port` remote nodes dial (put into invites) |
 | `api_bind`, `api_port` | `loopback`, `7788` | Control API on `loopback`, `lan` or `all`; bearer token in `<state_dir>/api_token` |
+| `service_port` | (off) | Service gateway on `127.0.0.1:<port>` for a public tunnel (see [Service gateway](#service-gateway-and-a-public-endpoint)) |
 | `state_dir` | `/etc/throng` | Keys, enrollments, invites, jobs, spend. On small flash use USB storage |
 | `anthropic_key`, `gemini_key`, `openai_key` | | Model API keys (never sent to workers) |
 | `planner_model` | `anthropic/claude-haiku-5-5` | `anthropic/<model>`, `gemini/<model>` or `openai/<model>` (any OpenAI-compatible chat completions server) |
@@ -137,7 +138,7 @@ For MIPS add the flags from the workflow's "Cross environment" step.
 | `fetch`, `web_search`, `fetch_allow_private`, `fetch_allow_host` (list) | `1`, `1`, `0` | Research tools and the SSRF guard |
 | `jail`, `memory_limit_mb`, `nice` | `1`, `128`, `10` | Isolation (see below) |
 
-Peers (`config peer`) and schedules (`config schedule`) are sections; see the commented examples in the installed file. A schedule:
+Peers (`config peer`) and schedules (`config schedule`) are sections; see the commented examples in the installed file. A schedule with `option propose '1'` gets a request appended to its goal to report proposed opportunities in ```opportunity blocks, which the Economic Node takes into its inbox (docs/economy.md). A schedule:
 
 ```
 config schedule 'nightly'
@@ -172,6 +173,36 @@ The coordinator can be reachable from the internet. Its security comes from auth
 **What the owner opts into.** With `wan_open=1` the swarm port accepts TCP from the internet: anyone can attempt a Noise handshake; only enrolled keys get further. The control API is HTTP with a bearer token and is bound to loopback by default; do not expose it to the WAN (use `throng remote` with a submit or admin invite instead). An enrolled worker sees the repos and prompts of the tasks it runs and can spend up to its daily quota; give `run` only to machines you control. A peer you federate with sees the tasks you lend to it.
 
 **Isolation from the router.** The service runs as the unprivileged user `throng` under procd, in a ujail (when installed, as on stock 25.12) that mounts only its state directory read-write and the few files it reads, with an address-space limit (`memory_limit_mb`), `nice 10`, no core dumps and a file-descriptor limit. It never touches network configuration; the only firewall change is the opt-in `throng_wan` rule. It runs no untrusted code: builds and tests run on workers, inside throng's own sandbox there.
+
+## Service gateway and a public endpoint
+
+`option service_port '8443'` starts the service gateway on `127.0.0.1:8443`
+(loopback only). It forwards `https://<public host>/<service>/<rest>` to
+`127.0.0.1:<port>/<rest>` for the routes in `<state_dir>/services.json`, which
+only the Economic Node's executor writes (after its policy cleared an
+`expose_service`). `GET /_health` answers `ok`. A route can never point at the
+swarm port, the control API or the gateway itself, backends are loopback
+only, and names are lowercase path segments.
+
+To publish it without opening any port on the owner's network, run an
+outbound tunnel client on the router that points at that one port:
+
+```sh
+apk add tailscale            # tailscaled runs under procd
+tailscale up --hostname=<name>          # log in once with the printed URL
+tailscale funnel --bg --https=443 http://127.0.0.1:8443
+# -> https://<name>.<tailnet>.ts.net/<service>/...
+```
+
+(Cloudflare Tunnel works the same way: `cloudflared tunnel run` with an
+ingress rule to `http://127.0.0.1:8443` and a catch-all 404.) Then set
+`public_base_url` in the Economic Node's `[executor]`.
+
+What the internet can reach: only the gateway's routes. The control API, SSH,
+LuCI and ubus stay on loopback/LAN and are not behind the tunnel; the tunnel
+is outbound, so no firewall rule or port forward is added (`wan_open` stays
+0). When the router itself is a VM behind QEMU user-mode NAT (as in the
+emulated setups here), nothing on the host's LAN becomes reachable either.
 
 ## NAT, federation, relays, WireGuard
 
