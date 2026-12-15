@@ -2,9 +2,10 @@
 
 Each version ships the throng binary of the same version inside the extension. The full release notes are in the [main changelog](https://github.com/Mattbusel/throng/blob/main/CHANGELOG.md).
 
-## 0.5.8 (2026-12-15)
+## 0.5.8 (2026-12-15, hotfix)
 
-- Router coordinators no longer fail a job when a busy worker turns its tasks away right after the coordinator restarts; the tasks wait a minute and are sent again.
+- Router coordinators no longer fail a job when a busy worker turns its tasks away (for example right after the coordinator restarts); the tasks wait a minute and go to a worker with a free slot.
+- The Economic Node no longer uses up a job's retries on problems with its own machines (a worker that could not reach the code, no free worker); only failures of the work itself count.
 
 ## 0.5.7 (2026-12-15)
 

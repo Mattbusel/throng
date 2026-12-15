@@ -85,6 +85,8 @@ jobs:
           flags=(--release --locked --target "${{ matrix.target }}" -p throng --bin throng)
           if [ "${{ matrix.desktop }}" != "true" ]; then flags+=(--no-default-features); fi
           cargo build "${flags[@]}"
+          # Linux musl archives also carry the router-side Economic Node binary (throng-economy).
+          case "${{ matrix.target }}" in *musl*) cargo build --release --locked --target "${{ matrix.target }}" -p throng-economy --bin throng-economy ;; esac
       - name: package
         shell: bash
         run: |
@@ -94,6 +96,7 @@ jobs:
           case "${{ matrix.target }}" in *windows*) bin=throng.exe ;; esac
           mkdir -p "dist/$dir"
           cp "target/${{ matrix.target }}/release/$bin" LICENSE README.md CHANGELOG.md "dist/$dir/"
+          case "${{ matrix.target }}" in *musl*) cp "target/${{ matrix.target }}/release/throng-economy" "dist/$dir/"; "dist/$dir/throng-economy" --version ;; esac
           if [ "${{ matrix.run }}" = "true" ]; then "dist/$dir/$bin" --version; fi
           cd dist
           case "${{ matrix.target }}" in

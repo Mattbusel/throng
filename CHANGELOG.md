@@ -2,9 +2,13 @@
 
 Release notes come from this file: the release job publishes the section whose heading matches the tag (`## 0.2.0` for `v0.2.0`).
 
-## 0.5.8 (2026-12-15)
+## 0.5.8 (2026-12-15, hotfix)
 
-- throng-router: a subtask that a worker refuses because it has no free slot (for example a worker still finishing its previous tasks when the coordinator restarts) is no longer recorded as an attempt. It waits 60 seconds and is sent again, so a coordinator restart cannot use up a job's attempts in a burst of refusals (0.5.7 failed such jobs with "lost 5 times"). The coordinator also counts the slots a worker reports busy, not only the tasks it sent itself, so it no longer sends tasks to a worker that is still busy from before a restart.
+Fixes for jobs that failed because of the node's own infrastructure rather than their work.
+
+- throng-router: a worker that turns a task away because it has no free slot (for example while it is still finishing tasks from before a coordinator restart) no longer uses up the subtask's attempts; the subtask waits 60 seconds and is sent again. The coordinator now also counts the slots a worker reports as busy, not only the tasks it sent itself, so it does not send work to a worker that is still busy. (0.5.7 failed such jobs within a second with "lost 5 times".)
+- Economic Node: a retry after an infrastructure failure (a worker could not clone or write the workspace, "dubious ownership", permission denied, no free slot, a coordinator restart, a missing toolchain) no longer counts against the job's attempt budget (`executor.retry.max_attempts`); such retries have their own cap of 12. Jobs that already spent attempts on infrastructure failures get them back, because the count is now taken from the recorded failure reasons.
+- Releases: the Linux musl archives also contain `throng-economy`, the Economic Node binary routers run.
 
 ## 0.5.7 (2026-12-15)
 
