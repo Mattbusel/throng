@@ -1,0 +1,31 @@
+[package]
+name = "throng-economy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "throng Economic Node: a realized-earnings ledger, opportunity discovery and a hard policy engine for an always-on revenue node (OpenWrt or any host)."
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords = ["ledger", "openwrt", "x402", "stripe", "agents"]
+categories = ["command-line-utilities", "finance"]
+include = ["src/**", "openwrt/**", "Cargo.toml"]
+
+# Pure Rust and no TLS stack of its own: HTTPS goes through the host's `curl`
+# (OpenWrt: `opkg install curl`), so the binary cross-compiles to any router
+# target (x86_64, aarch64, armv7, mipsel) with no C toolchain.
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+blake3.workspace = true
+regex.workspace = true
+clap = { version = "4", features = ["derive"] }
+toml = "0.8"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[[bin]]
+name = "throng-economy"
+path = "src/bin/throng-economy.rs"

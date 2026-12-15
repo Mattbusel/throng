@@ -1,0 +1,363 @@
+//! `throng economy ...` and the standalone `throng-economy` binary.
+
+use crate::actions::{self, ActionLog, Contacts};
+use crate::config::Config;
+use crate::coordinator::FileCoordinator;
+use crate::discovery::Opportunity;
+use crate::ledger::{fmt_usd, Ledger};
+use crate::node::{read_status, Node, TickOptions};
+use crate::policy::{Action, Policy};
+use crate::util::{parse_rfc3339, read_json_or_default};
+use anyhow::{bail, Context, Result};
+use clap::{Args, Subcommand};
+use std::path::{Path, PathBuf};
+
+#[derive(Args, Debug, Clone)]
+pub struct Common {
+    /// Node home (default $THRONG_ECONOMY_HOME, else ~/.throng/economy).
+    #[arg(long, global = true)]
+    pub home: Option<PathBuf>,
+    /// KEY=VALUE file loaded into the environment first (secrets; mode 600).
+    #[arg(long, global = true)]
+    pub env_file: Option<PathBuf>,
+}
+
+#[derive(Subcommand, Debug, Clone)]
+pub enum EconomyCmd {
+    /// Write a default economy.toml (policy, connectors, discovery).
+    Init {
+        #[arg(long)]
+        force: bool,
+        /// The payout wallet on Base: read by the ledger and the only on-chain
+        /// payout destination.
+        #[arg(long)]
+        wallet: Option<String>,
+        /// The one identity the node acts and speaks as (none: no accounts,
+        /// terms or messages).
+        #[arg(long)]
+        identity: Option<String>,
+        /// Postal address for commercial email (CAN-SPAM).
+        #[arg(long)]
+        postal_address: Option<String>,
+    },
+    /// One cycle: sync the ledger, move strategies, discover, validate, route
+    /// actions (allowed -> jobs, forbidden -> refused; both logged). Exits.
+    Tick {
+        /// Run discovery now even if it is not due.
+        #[arg(long)]
+        discover: bool,
+        #[arg(long)]
+        no_discover: bool,
+        #[arg(long)]
+        no_sync: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Status from the node's files (no network).
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Verify the ledger chain and print realized totals.
+    Ledger {
+        /// Only entries on or after this UTC day (YYYY-MM-DD).
+        #[arg(long)]
+        since: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// The last ranked discovery pass.
+    Opportunities {
+        #[arg(long, default_value_t = 20)]
+        top: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// The actions log: every action the node took or refused (hash chain).
+    Actions {
+        /// Only the last N.
+        #[arg(long, default_value_t = 50)]
+        tail: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run one action (JSON) through the policy now: allowed actions become a
+    /// job and are logged; forbidden ones are logged and refused (exit 3).
+    Act {
+        action_json: String,
+        #[arg(long)]
+        strategy: Option<String>,
+        #[arg(long, default_value = "requested on the command line")]
+        why: String,
+    },
+    /// Emergency stop: from now on the node only reads (anyone may stop).
+    Stop {
+        #[arg(long, default_value = "stopped from the command line")]
+        reason: String,
+    },
+    /// Clear the emergency stop (interactive terminal, typed confirmation).
+    Resume,
+    /// Record a permanent opt-out for a recipient.
+    OptOut { recipient: String },
+    /// Record that a recipient replied (allows one more message).
+    Replied { recipient: String },
+    /// Evaluate one action (JSON) against the policy, print the verdict
+    /// (exit 0 allow, 3 forbid). Nothing runs.
+    Policy { action_json: String },
+    /// Print status.json as a CGI response (uhttpd /cgi-bin/economy).
+    Cgi,
+}
+
+pub fn home_of(c: &Common) -> PathBuf {
+    if let Some(h) = &c.home {
+        return h.clone();
+    }
+    if let Ok(h) = std::env::var("THRONG_ECONOMY_HOME") {
+        return PathBuf::from(h);
+    }
+    let base = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_else(|_| ".".into());
+    Path::new(&base).join(".throng").join("economy")
+}
+
+/// Load KEY=VALUE lines into the environment. Values are never printed.
+pub fn load_env_file(p: &Path) -> Result<usize> {
+    let text = std::fs::read_to_string(p).with_context(|| format!("read {}", p.display()))?;
+    let mut n = 0;
+    for line in text.lines() {
+        let line = line.trim().trim_start_matches("export ").trim();
+        if line.starts_with('#') || line.is_empty() {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            let k = k.trim();
+            if k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !k.is_empty() {
+                // single-threaded at this point (before any tick work)
+                std::env::set_var(k, v.trim().trim_matches('"').trim_matches('\''));
+                n += 1;
+            }
+        }
+    }
+    Ok(n)
+}
+
+/// Run a command; returns the process exit code.
+pub fn run(common: &Common, cmd: EconomyCmd) -> Result<i32> {
+    run_with(common, cmd, |n| n)
+}
+
+/// Like [`run`], with a hook to adjust the node (the app crate installs the
+/// throng decide scale gate here).
+pub fn run_with(common: &Common, cmd: EconomyCmd, prep: impl FnOnce(Node) -> Node) -> Result<i32> {
+    if let Some(f) = &common.env_file {
+        load_env_file(f)?;
+    }
+    let home = home_of(common);
+    match cmd {
+        EconomyCmd::Init { force, wallet, identity, postal_address } => {
+            let p = Config::path(&home);
+            if p.exists() && !force {
+                bail!("{} exists (use --force to overwrite)", p.display());
+            }
+            let mut cfg = Config::default();
+            if let Some(w) = wallet.filter(|w| !w.trim().is_empty()) {
+                let w = w.trim().to_string();
+                if !(w.len() == 42 && w.starts_with("0x") && w[2..].chars().all(|c| c.is_ascii_hexdigit())) {
+                    bail!("--wallet must be a 0x address (40 hex digits)");
+                }
+                cfg.policy.payout_destinations.push(format!("wallet:base:{}", w.to_ascii_lowercase()));
+                if let Some(x) = cfg.x402.as_mut() {
+                    x.wallet = w;
+                }
+            }
+            if let Some(i) = identity {
+                cfg.policy.identity = i;
+            }
+            if let Some(a) = postal_address {
+                cfg.policy.postal_address = a;
+            }
+            cfg.save(&home)?;
+            println!("wrote {}", p.display());
+            Ok(0)
+        }
+        EconomyCmd::Tick { discover, no_discover, no_sync, json } => {
+            let mut node = prep(Node::open(&home)?);
+            let rep = node.tick(&TickOptions { force_discovery: discover, skip_discovery: no_discover, skip_sync: no_sync })?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&rep)?);
+            } else {
+                for s in &rep.sync {
+                    println!("sync {:<28} {} new={} seen={}{}", s.source, if s.ok { "ok  " } else { "FAIL" }, s.new_entries, s.seen, s.note.as_ref().map(|n| format!("  ({n})")).unwrap_or_default());
+                }
+                for d in &rep.discovery {
+                    println!("discover {d}");
+                }
+                println!("opportunities {} (validated {}), new strategies {:?}", rep.opportunities, rep.validated, rep.new_strategies);
+                for m in &rep.moves {
+                    println!("move {m}");
+                }
+                if rep.stopped {
+                    println!("EMERGENCY STOP is set: reads only");
+                }
+                println!("actions taken {:?}\nforbidden {:?}", rep.actions_taken, rep.forbidden);
+                println!("ledger net {} (pending {})", fmt_usd(rep.ledger.net), fmt_usd(rep.ledger.pending_income));
+            }
+            Ok(if rep.sync.iter().all(|s| s.ok) { 0 } else { 1 })
+        }
+        EconomyCmd::Status { json } => {
+            let s = read_status(&home)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&s)?);
+            } else {
+                println!("home {}\nticks {} (last {})", home.display(), s["ticks"], s["last_tick"]);
+                if let Some(t) = s.get("ledger").and_then(|l| l.get("totals")) {
+                    println!(
+                        "ledger net {} (income {}, refunds {}, fees {}, costs {}, pending {})",
+                        fmt_usd(t["net"].as_i64().unwrap_or(0)),
+                        fmt_usd(t["income"].as_i64().unwrap_or(0)),
+                        fmt_usd(t["refunds"].as_i64().unwrap_or(0)),
+                        fmt_usd(t["fees"].as_i64().unwrap_or(0)),
+                        fmt_usd(t["costs"].as_i64().unwrap_or(0)),
+                        fmt_usd(t["pending_income"].as_i64().unwrap_or(0))
+                    );
+                }
+                for st in s["strategies"].as_array().cloned().unwrap_or_default() {
+                    println!("strategy {} {} {}", st["id"], st["phase"], st["title"]);
+                }
+                println!("stopped {}  spendable ${:.2}  actions logged {}", s["stopped"], s["spendable_usd"].as_f64().unwrap_or(0.0), s["actions"]["total"]);
+            }
+            Ok(0)
+        }
+        EconomyCmd::Ledger { since, json } => {
+            let l = Ledger::open(&home.join("ledger.jsonl"))?;
+            let st: crate::node::State = read_json_or_default(&home.join("state.json"))?;
+            l.check_anchor(st.ledger_len, &st.ledger_head)?;
+            let since = match since {
+                Some(d) => Some(parse_rfc3339(&format!("{d}T00:00:00Z")).context("--since must be YYYY-MM-DD")?),
+                None => None,
+            };
+            let s = l.summary(since);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&s)?);
+            } else {
+                println!("ledger {} entries, chain verified, head {}", l.entries().len(), l.head());
+                println!("{:<32} {:>16} {:>16} {:>16}", "source", "income", "net", "pending");
+                for (k, t) in &s.by_source {
+                    println!("{:<32} {:>16} {:>16} {:>16}", k, fmt_usd(t.income), fmt_usd(t.net), fmt_usd(t.pending_income));
+                }
+                println!("{:<32} {:>16} {:>16} {:>16}", "ALL", fmt_usd(s.all.income), fmt_usd(s.all.net), fmt_usd(s.all.pending_income));
+            }
+            Ok(0)
+        }
+        EconomyCmd::Opportunities { top, json } => {
+            let ops: Vec<Opportunity> = read_json_or_default(&home.join("opportunities.json"))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&ops.iter().take(top).collect::<Vec<_>>())?);
+            } else {
+                for o in ops.iter().take(top) {
+                    println!(
+                        "{:<34} meas={} valid={} net/$={:>9.2} net/h={:>8.2}  {}{}",
+                        o.id,
+                        o.measurable as u8,
+                        o.validated() as u8,
+                        o.net_per_usd,
+                        o.net_per_hour,
+                        o.demand,
+                        o.rejected.as_ref().map(|r| format!("  [rejected: {r}]")).unwrap_or_default()
+                    );
+                }
+            }
+            Ok(0)
+        }
+        EconomyCmd::Actions { tail, json } => {
+            let log = ActionLog::open(&home.join("actions.jsonl"))?;
+            let recs = log.records();
+            let recs = &recs[recs.len().saturating_sub(tail)..];
+            if json {
+                println!("{}", serde_json::to_string_pretty(recs)?);
+            } else {
+                println!("actions log {} entries, chain verified, head {}", log.records().len(), log.head());
+                for r in recs {
+                    let v = match &r.verdict {
+                        crate::policy::Verdict::Allow => "ALLOW ".to_string(),
+                        crate::policy::Verdict::Forbid(w) => format!("FORBID ({w}) "),
+                    };
+                    println!("#{} {} [{}] {v}{} {}", r.seq, crate::util::rfc3339(r.ts), r.strategy.clone().unwrap_or_default(), serde_json::to_string(&r.action)?, r.job.clone().unwrap_or_default());
+                }
+            }
+            Ok(0)
+        }
+        EconomyCmd::Act { action_json, strategy, why } => {
+            let cfg = Config::load(&home)?;
+            let a: Action = serde_json::from_str(&action_json).context("action JSON")?;
+            let policy = Policy::new(cfg.policy);
+            let mut ledger = Ledger::open(&home.join("ledger.jsonl"))?;
+            crate::node::record_seed(&mut ledger, policy.cfg.seed_capital_usd)?;
+            let mut log = ActionLog::open(&home.join("actions.jsonl"))?;
+            let mut contacts = Contacts::load(&home)?;
+            let mut coord = FileCoordinator::open(&home.join("jobs.jsonl"))?;
+            let out = crate::node::take_action(&home, &policy, &mut ledger, &mut log, &mut contacts, &mut coord, strategy.as_deref(), a, &why, 0.0)?;
+            sync_anchors(&home, &ledger, &log)?;
+            match out {
+                Ok(job) => {
+                    println!("{}", serde_json::json!({"verdict": "allow", "job": job}));
+                    Ok(0)
+                }
+                Err(why) => {
+                    println!("{}", serde_json::json!({"verdict": "forbid", "reason": why}));
+                    Ok(3)
+                }
+            }
+        }
+        EconomyCmd::Stop { reason } => {
+            actions::stop(&home, &reason)?;
+            println!("stopped: the node only reads until `throng economy resume`");
+            Ok(0)
+        }
+        EconomyCmd::Resume => {
+            actions::resume(&home)?;
+            println!("resumed");
+            Ok(0)
+        }
+        EconomyCmd::OptOut { recipient } => {
+            let mut c = Contacts::load(&home)?;
+            c.opt_out(&recipient);
+            c.save(&home)?;
+            println!("{recipient} opted out (permanent)");
+            Ok(0)
+        }
+        EconomyCmd::Replied { recipient } => {
+            let mut c = Contacts::load(&home)?;
+            c.replied(&recipient);
+            c.save(&home)?;
+            println!("{recipient} marked as replied");
+            Ok(0)
+        }
+        EconomyCmd::Policy { action_json } => {
+            let cfg = Config::load(&home)?;
+            let a: Action = serde_json::from_str(&action_json).context("action JSON")?;
+            let l = Ledger::open(&home.join("ledger.jsonl"))?;
+            let log = ActionLog::open(&home.join("actions.jsonl"))?;
+            let policy = Policy::new(cfg.policy);
+            let ctx = crate::node::build_ctx(&home, &policy, &l, &log, &Contacts::load(&home)?, crate::util::now());
+            let v = policy.evaluate(&a, &ctx);
+            println!("{}", serde_json::to_string(&v)?);
+            Ok(if v.is_allow() { 0 } else { 3 })
+        }
+        EconomyCmd::Cgi => {
+            let s = read_status(&home)?;
+            print!("Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n{}", serde_json::to_string(&s)?);
+            Ok(0)
+        }
+    }
+}
+
+/// Keep the tamper anchors in state.json in step after a CLI action.
+fn sync_anchors(home: &Path, ledger: &Ledger, log: &ActionLog) -> Result<()> {
+    let p = home.join("state.json");
+    let mut st: crate::node::State = read_json_or_default(&p)?;
+    st.ledger_len = ledger.entries().len() as u64;
+    st.ledger_head = ledger.head().to_string();
+    st.actions_len = log.records().len() as u64;
+    st.actions_head = log.head().to_string();
+    crate::util::write_json_atomic(&p, &st)
+}
