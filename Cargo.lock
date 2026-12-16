@@ -5085,6 +5085,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "throng-powerline"
+version = "0.5.15"
+dependencies = [
+ "blake3",
+ "getrandom 0.2.17",
+ "serde",
+ "serde_json",
+ "socket2 0.5.10",
+ "throng-swarmnet",
+]
+
+[[package]]
 name = "throng-router"
 version = "0.5.15"
 dependencies = [

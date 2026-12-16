@@ -1,0 +1,24 @@
+[package]
+name = "throng-powerline"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Experimental: household electrical wiring as a communications fabric for distributed throngs. HomePlug AV discovery (open-plc-utils), enrolled nodes over Noise links pinned to the wired interface, distributed compute, Home Assistant / ESPHome devices, an MCP interface and a powerline simulator."
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords = ["powerline", "homeplug", "swarm", "home-assistant", "mcp"]
+categories = ["network-programming", "command-line-utilities"]
+include = ["src/**", "tests/**", "Cargo.toml", "README.md"]
+
+[[bin]]
+name = "throng-powerline"
+path = "src/main.rs"
+
+[dependencies]
+throng-swarmnet = { path = "../swarmnet", version = "0.5.15" }
+serde.workspace = true
+serde_json.workspace = true
+blake3.workspace = true
+socket2 = { version = "0.5", features = ["all"] }
+getrandom = "0.2"

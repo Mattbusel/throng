@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/engine", "crates/harness", "crates/app", "crates/arena", "crates/swarmnet", "crates/router", "crates/economy"]
+members = ["crates/engine", "crates/harness", "crates/app", "crates/arena", "crates/swarmnet", "crates/router", "crates/economy", "crates/powerline"]
 
 [workspace.package]
 version = "0.5.15"
