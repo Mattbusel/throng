@@ -116,6 +116,11 @@ impl Ledger {
 
 /// Context window in tokens for a model.
 pub fn context_window(kind: &str, model: &str, num_ctx: Option<u32>) -> u64 {
+    // A self-hosted model behind an API-compatible server (a router worker's
+    // llama.cpp slot): its real window, so the session compacts in time.
+    if let Some(n) = std::env::var("THRONG_MODEL_CONTEXT").ok().and_then(|v| v.trim().parse::<u64>().ok()).filter(|n| *n > 0) {
+        return n;
+    }
     if kind == "ollama" || kind == "lmstudio" || kind == "vllm" {
         return num_ctx.unwrap_or(8192) as u64;
     }
