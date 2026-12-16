@@ -160,7 +160,9 @@ impl Converger {
     /// Converged: the terminal probe is satisfied and (when the Converger has
     /// a causal model) every live condition of the leading counterfactual holds.
     fn converged(&self, s: &State) -> bool {
-        if !s.observed.terminal_met() {
+        // Nothing can be declared met before the terminal reality has been
+        // operationalized (sealed): a passing visible probe alone is not the objective.
+        if !s.terminal.as_ref().is_some_and(|t| t.sealed) || !s.observed.terminal_met() {
             return false;
         }
         // With sealed acceptance clauses the objective itself is measured;
@@ -729,6 +731,38 @@ mod tests {
         assert!(s.evidence.iter().any(|e| e.experiment.ends_with("e1") && e.terminal_observed == "same"));
         // Resumable: the ledger holds the final state.
         assert!(Ledger::open(&d.path().join("state")).unwrap().load().is_some());
+    }
+
+    #[tokio::test]
+    async fn acceptance_clauses_gate_convergence_and_reject_paraphrase() {
+        let d = tempfile::tempdir().unwrap();
+        let ws = d.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::write(ws.join("b.txt"), "1").unwrap();
+        std::fs::write(ws.join("c.txt"), "0").unwrap();
+        #[cfg(windows)]
+        let (probe, pc) = ("findstr 1 b.txt", "findstr 1 c.txt");
+        #[cfg(not(windows))]
+        let (probe, pc) = ("grep -qx 1 b.txt", "grep -qx 1 c.txt");
+        // The terminal probe already passes; the clause about c does not hold.
+        let construct = format!(r#"{{"acceptance":[{{"id":"a1","clause":"c must be set to one","probe":{{"lang":"shell","code":"{pc}"}}}},{{"id":"a2","clause":"something the objective never said","probe":{{"lang":"shell","code":"exit 1"}}}}],"experiments":[{{"id":"e1","instruction":"set c","predict_terminal":"satisfy"}}]}}"#);
+        let reasoner = Arc::new(Script(parking_lot::Mutex::new(vec![construct])));
+        let delegate = Arc::new(Scripted(|ws: &Path, instr: &str| {
+            if instr.contains("set c") {
+                std::fs::write(ws.join("c.txt"), "1").unwrap();
+            }
+            true
+        }));
+        let mut cfg = Config::new("b is one and c must be set to one", probe, &ws, &d.path().join("state"));
+        cfg.ablate_counterfactuals = true;
+        cfg.max_iterations = 3;
+        let c = Converger { cfg, reasoner, delegate, log: Arc::new(|_| {}) };
+        let s = c.run().await.unwrap();
+        let t = s.terminal.as_ref().unwrap();
+        assert_eq!(t.acceptance.len(), 1, "the paraphrased clause must be rejected");
+        assert!(t.sealed && t.intact());
+        assert!(s.stop.as_deref().unwrap().starts_with("converged"), "{:?}", s.stop);
+        assert_eq!(s.iteration, 1, "it must not stop before the clause holds");
     }
 
     #[tokio::test]
