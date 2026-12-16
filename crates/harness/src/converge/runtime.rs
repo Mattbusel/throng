@@ -123,6 +123,12 @@ impl Converger {
         self.cfg.state_dir.join("world")
     }
 
+    /// The world as it was when the run began: an immutable oracle that
+    /// probes can compare against (behavior that must be preserved).
+    fn origin_dir(&self) -> PathBuf {
+        self.cfg.state_dir.join("origin")
+    }
+
     /// Measure the world: terminal probe plus every live variable's probe.
     fn observe(&self, ws: &Path, s: &State) -> ObservedReality {
         let terminal = world::read_terminal(&self.cfg.probe, ws, self.cfg.terminal_timeout);
@@ -133,12 +139,14 @@ impl Converger {
 
     fn read_acc(&self, ws: &Path, s: &State) -> BTreeMap<String, Reading> {
         let scratch = self.cfg.state_dir.join("probes");
-        s.terminal.as_ref().map(|t| t.acceptance.iter().map(|a| (a.id.clone(), world::read_probe(&a.probe, &format!("acc-{}", a.id), ws, &scratch, &self.cfg.python, self.cfg.probe_timeout))).collect()).unwrap_or_default()
+        let origin = self.origin_dir();
+        s.terminal.as_ref().map(|t| t.acceptance.iter().map(|a| (a.id.clone(), world::read_probe_with(&a.probe, &format!("acc-{}", a.id), ws, &scratch, &self.cfg.python, self.cfg.probe_timeout, Some(&origin)))).collect()).unwrap_or_default()
     }
 
     fn read_vars(&self, ws: &Path, s: &State) -> BTreeMap<String, Reading> {
         let scratch = self.cfg.state_dir.join("probes");
-        s.variables.values().filter(|v| v.status != Status::Refuted).map(|v| (v.id.clone(), world::read_probe(&v.probe, &v.id, ws, &scratch, &self.cfg.python, self.cfg.probe_timeout))).collect()
+        let origin = self.origin_dir();
+        s.variables.values().filter(|v| v.status != Status::Refuted).map(|v| (v.id.clone(), world::read_probe_with(&v.probe, &v.id, ws, &scratch, &self.cfg.python, self.cfg.probe_timeout, Some(&origin)))).collect()
     }
 
     fn over_budget(&self, s: &State, t0: Instant) -> Option<String> {
@@ -243,7 +251,7 @@ impl Converger {
                 let mut checks = BTreeMap::new();
                 for (id, pred) in &new_vars {
                     let v = &s.variables[id];
-                    let r = world::read_probe(&v.probe, id, ws, &scratch, &self.cfg.python, self.cfg.probe_timeout);
+                    let r = world::read_probe_with(&v.probe, id, ws, &scratch, &self.cfg.python, self.cfg.probe_timeout, Some(&self.origin_dir()));
                     if let Some(pred) = pred {
                         checks.insert(id.clone(), (*pred, r.holds));
                     }
@@ -355,6 +363,7 @@ impl Converger {
             let vars: Vec<CausalVariable> = s.variables.values().filter(|v| v.status != Status::Refuted).cloned().collect();
             let accs: Vec<Acceptance> = s.terminal.as_ref().map(|t| t.acceptance.clone()).unwrap_or_default();
             let (protect, origin) = (self.cfg.protect.clone(), self.cfg.workspace.clone());
+            let origin_dir = self.origin_dir();
             let (probe, python, pt, tt, scratch) = (self.cfg.probe.clone(), self.cfg.python.clone(), self.cfg.probe_timeout, self.cfg.terminal_timeout, self.cfg.state_dir.join("probes").join(&exp.id));
             handles.push(tokio::task::spawn_blocking(move || {
                 let mut report = delegate.execute(&fork, &instruction);
@@ -363,8 +372,8 @@ impl Converger {
                     report.summary.push_str(&format!("\n[runtime discarded edits to protected paths: {}]", reverted.join(", ")));
                 }
                 let terminal = world::read_terminal(&probe, &fork, tt);
-                let readings = vars.iter().map(|v| (v.id.clone(), world::read_probe(&v.probe, &v.id, &fork, &scratch, &python, pt))).collect();
-                let acc = accs.iter().map(|a| (a.id.clone(), world::read_probe(&a.probe, &format!("acc-{}", a.id), &fork, &scratch, &python, pt))).collect();
+                let readings = vars.iter().map(|v| (v.id.clone(), world::read_probe_with(&v.probe, &v.id, &fork, &scratch, &python, pt, Some(&origin_dir)))).collect();
+                let acc = accs.iter().map(|a| (a.id.clone(), world::read_probe_with(&a.probe, &format!("acc-{}", a.id), &fork, &scratch, &python, pt, Some(&origin_dir)))).collect();
                 Outcome { exp, fork, report, terminal, vars: readings, acc }
             }));
         }
@@ -451,6 +460,9 @@ impl Converger {
         };
         s.stop = None;
         ledger.event("start", json!({"run": s.run_id, "arch": self.cfg.arch(), "reasoner": self.reasoner.name(), "objective": self.cfg.objective, "terminal": terminal.fingerprint}));
+        if !self.origin_dir().exists() || !self.cfg.resume {
+            world::mirror(&self.cfg.workspace, &self.origin_dir())?;
+        }
         s.observed = self.observe(&self.cfg.workspace, &s);
         world::mirror(&self.cfg.workspace, &self.snapshot_dir())?;
         let mut experiments_done: u32 = s.evidence.iter().filter(|e| e.experiment != "observe").count() as u32;
@@ -545,7 +557,7 @@ impl Converger {
                 !o.terminal.ran
                     || o.terminal.passed < s.observed.terminal.passed
                     || o.terminal.failing.iter().any(|f| !s.observed.terminal.failing.contains(f))
-                    || s.observed.acceptance.iter().any(|(k, r)| r.holds == Some(true) && o.acc.get(k).and_then(|x| x.holds) == Some(false))
+                    || s.observed.acceptance.iter().any(|(k, r)| r.holds == Some(true) && o.acc.get(k).and_then(|x| x.holds) != Some(true))
             };
             let changed = |o: &Outcome| world::fingerprint(&o.fork) != s.observed.world;
             let adopt: Option<usize> = if self.cfg.ablate_feedback {

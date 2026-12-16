@@ -154,9 +154,11 @@ pub struct ObservedReality {
 
 impl ObservedReality {
     /// Share of acceptance clauses that hold (broken probes excluded).
+    /// A clause counts as met only when its probe ran and passed: a probe
+    /// that timed out or crashed is no evidence that the objective holds.
     pub fn acceptance_fraction(&self) -> Option<f64> {
-        let known: Vec<bool> = self.acceptance.values().filter_map(|r| r.holds).collect();
-        (!known.is_empty()).then(|| known.iter().filter(|b| **b).count() as f64 / known.len() as f64)
+        let n = self.acceptance.len();
+        (n > 0).then(|| self.acceptance.values().filter(|r| r.holds == Some(true)).count() as f64 / n as f64)
     }
     /// How much of the objective is met: the terminal probe and the clauses.
     pub fn objective_fraction(&self) -> f64 {

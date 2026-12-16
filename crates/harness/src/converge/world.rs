@@ -163,10 +163,13 @@ fn kill_tree(child: &mut std::process::Child) {
 }
 
 pub fn shell(cmdline: &str, cwd: &Path) -> Command {
+    // cmd.exe: /S /C "..." keeps every quote inside the command line as written
+    // (plain /C strips the outer pair and breaks quoted interpreter paths).
     #[cfg(windows)]
     let mut c = {
+        use std::os::windows::process::CommandExt;
         let mut c = Command::new("cmd");
-        c.arg("/C").arg(cmdline);
+        c.raw_arg(format!("/S /C \"{cmdline}\""));
         c
     };
     #[cfg(not(windows))]
@@ -183,9 +186,14 @@ pub fn shell(cmdline: &str, cwd: &Path) -> Command {
 /// workspace (agents cannot see or edit it); a probe that changes the
 /// workspace is void.
 pub fn read_probe(probe: &Probe, id: &str, ws: &Path, scratch: &Path, python: &str, timeout: Duration) -> Reading {
+    read_probe_with(probe, id, ws, scratch, python, timeout, None)
+}
+
+/// [`read_probe`] with the origin world exposed as `CONVERGE_ORIGIN`.
+pub fn read_probe_with(probe: &Probe, id: &str, ws: &Path, scratch: &Path, python: &str, timeout: Duration, origin: Option<&Path>) -> Reading {
     let _ = std::fs::create_dir_all(scratch);
     let before = fingerprint(ws);
-    let cmd = if probe.lang == "shell" {
+    let mut cmd = if probe.lang == "shell" {
         shell(&probe.code, ws)
     } else {
         let file = scratch.join(format!("{}.py", sanitize(id)));
@@ -196,6 +204,9 @@ pub fn read_probe(probe: &Probe, id: &str, ws: &Path, scratch: &Path, python: &s
         c.arg(&file).current_dir(ws).env("PYTHONDONTWRITEBYTECODE", "1").env("PYTHONPATH", ws);
         c
     };
+    if let Some(o) = origin {
+        cmd.env("CONVERGE_ORIGIN", o);
+    }
     let (ok, out) = run_timed(cmd, timeout);
     if fingerprint(ws) != before {
         return Reading { holds: None, tail: "probe modified the workspace; reading void".into() };
@@ -280,6 +291,24 @@ mod tests {
         assert!(!b.path().join("stale.py").exists());
         std::fs::write(b.path().join("pkg/x.py"), "x = 2\n").unwrap();
         assert_eq!(changed(a.path(), b.path()), vec!["pkg/x.py".to_string()]);
+    }
+
+    #[test]
+    fn shell_keeps_quoted_paths_with_spaces() {
+        let d = tempfile::tempdir().unwrap();
+        let sub = d.path().join("dir with space");
+        std::fs::create_dir_all(&sub).unwrap();
+        #[cfg(windows)]
+        let (script, cmd) = (sub.join("ok.cmd"), format!("\"{}\" \"arg one\"", sub.join("ok.cmd").display()));
+        #[cfg(not(windows))]
+        let (script, cmd) = (sub.join("ok.sh"), format!("sh \"{}\" \"arg one\"", sub.join("ok.sh").display()));
+        #[cfg(windows)]
+        std::fs::write(&script, "@echo got %~1\r\n").unwrap();
+        #[cfg(not(windows))]
+        std::fs::write(&script, "echo got $1\n").unwrap();
+        let (ok, out) = run_timed(shell(&cmd, d.path()), std::time::Duration::from_secs(20));
+        assert_eq!(ok, Some(true), "{out}");
+        assert!(out.contains("got arg one"), "{out}");
     }
 
     #[test]
