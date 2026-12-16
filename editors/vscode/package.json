@@ -1,8 +1,8 @@
 {
   "name": "throng",
-  "displayName": "throng: AI Coding Agent Swarm",
-  "description": "Runs many AI coding agents in parallel. Hands back only changes that pass your real build and tests. Your keys or local models, at cost.",
-  "version": "0.5.13",
+  "displayName": "throng: AI Coding Agent Swarm, Verified by Your Tests",
+  "description": "Your agent said done. Did your tests? A swarm of AI coding agents that hands back only changes your real build and tests passed. Any model, local or cloud, no markup. Open source.",
+  "version": "0.5.14",
   "publisher": "tensorust",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -10,7 +10,7 @@
     "color": "#0A0B0D",
     "theme": "dark"
   },
-  "homepage": "https://github.com/Mattbusel/throng",
+  "homepage": "https://throng.tensorust.com",
   "repository": {
     "type": "git",
     "url": "https://github.com/Mattbusel/throng.git",
@@ -25,7 +25,8 @@
   "categories": [
     "AI",
     "Chat",
-    "Testing"
+    "Testing",
+    "Machine Learning"
   ],
   "keywords": [
     "ai coding agent",
@@ -39,11 +40,11 @@
     "verified",
     "verification",
     "run tests",
-    "build checks",
-    "test runner",
+    "autonomous agents",
+    "agentic coding",
     "ai code review",
     "pull request",
-    "issue to pr",
+    "swarm intelligence",
     "ci fix",
     "bring your own key",
     "byok",

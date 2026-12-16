@@ -2,6 +2,13 @@
 
 Release notes come from this file: the release job publishes the section whose heading matches the tag (`## 0.2.0` for `v0.2.0`).
 
+## 0.5.14 (2026-12-16)
+
+A listing release: no change to the binary's behavior.
+
+- **Open VSX listing.** New title and description ("Your agent said done. Did your tests?"), the website as the homepage, the Machine Learning category, sharper search keywords (agentic coding, autonomous agents, swarm intelligence), and the benchmark proof line at the top of the extension page.
+- **Install from source gets the current version.** `cargo install --git https://github.com/Mattbusel/throng throng --locked --no-default-features`; crates.io still has 0.4.0.
+
 ## 0.5.13 (2026-12-16)
 
 Router swarms now spend their model time on finished, tested code instead of on calls that were thrown away, and no build can be starved of workers.

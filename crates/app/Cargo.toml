@@ -22,12 +22,12 @@ path = "src/main.rs"
 tauri-build = { version = "2", features = [], optional = true }
 
 [dependencies]
-throng-engine = { path = "../engine", version = "0.5.13" }
-throng-harness = { path = "../harness", version = "0.5.13" }
-throng-swarmnet = { path = "../swarmnet", version = "0.5.13" }
-throng-economy = { path = "../economy", version = "0.5.13" }
+throng-engine = { path = "../engine", version = "0.5.14" }
+throng-harness = { path = "../harness", version = "0.5.14" }
+throng-swarmnet = { path = "../swarmnet", version = "0.5.14" }
+throng-economy = { path = "../economy", version = "0.5.14" }
 # `throng arena` (adversarial co-evolution). Only with the `arena` feature.
-throng-arena = { path = "../arena", version = "0.5.13", optional = true }
+throng-arena = { path = "../arena", version = "0.5.14", optional = true }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -2,6 +2,10 @@
 
 Each version ships the throng binary of the same version inside the extension. The full release notes are in the [main changelog](https://github.com/Mattbusel/throng/blob/main/CHANGELOG.md).
 
+## 0.5.14 (2026-12-16)
+
+- New listing title, description, homepage and keywords; benchmark proof line on this page. Same binary behavior as 0.5.13.
+
 ## 0.5.13 (2026-12-16)
 
 - Router swarms finish more work: a coding session no longer gives up when the shared model is slow or busy, no build waits for hours while other jobs hold every worker, a task whose worker lost it is sent out again at once, and later parts of a build start from the parts already accepted. `throng-router metrics` shows the output per hour.

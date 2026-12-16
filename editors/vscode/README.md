@@ -1,6 +1,10 @@
 # throng for VS Code
 
-Chat with an AI coding agent. Only changes that pass your build and tests come back.
+**Your agent said done. Did your tests?**
+
+Chat with an AI coding agent, or send the job to a swarm. Only changes that pass your build and tests come back.
+
+**99.995% of DeepMind's AlphaEvolve for $1.12** · **3x fewer false "done"s than Claude Code on Sonnet, at a third of the cost** · **6x faster parallel builds** · MIT. Every run, including the ones we lose: [benchmarks](https://github.com/Mattbusel/throng/blob/main/docs/benchmarks.md).
 
 ![The chat: the lead fixes three bugs, the engine verifies them, then a swarm of 3 agents adds a function](https://raw.githubusercontent.com/Mattbusel/throng/main/docs/shots/chat/chat.gif)
 
@@ -36,6 +40,7 @@ Open a repo with failing tests. Type `The tests fail. Fix the bugs in src/ witho
 
 ## Links
 
+- Website: https://throng.tensorust.com
 - Source and issues: https://github.com/Mattbusel/throng
 - Swarm views (Field, Graph, Timeline, Changes): **throng: Open swarm views**
 - Settings: `throng.provider`, `throng.model`, `throng.baseUrl`, `throng.agents`, `throng.budgetUsd`, `throng.path`
