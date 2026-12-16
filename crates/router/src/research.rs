@@ -118,6 +118,9 @@ fn tool_loop(core: &Arc<Core>, job_id: &str, system: &str, user: &str, search: b
     for _turn in 0..10 {
         budget_ok(core, job_id)?;
         let mut body = json!({"model": model, "max_tokens": 8000, "system": system, "messages": messages, "output_config": {"effort": "low"}});
+        if core.cfg.model_slots > 1 {
+            body["id_slot"] = json!(core.cfg.model_slots - 1); // the coordinator's own slot on a local model server
+        }
         if !tl.is_empty() {
             body["tools"] = Value::Array(tl.clone());
         }
@@ -227,6 +230,9 @@ fn openai_loop(core: &Arc<Core>, job_id: &str, system: &str, user: &str, base: &
     for _turn in 0..10 {
         budget_ok(core, job_id)?;
         let mut body = json!({"model": model, "messages": messages, "max_tokens": 8000});
+        if core.cfg.model_slots > 1 {
+            body["id_slot"] = json!(core.cfg.model_slots - 1);
+        }
         if fetch_tool {
             let mut tl = vec![
                 json!({"type": "function", "function": {"name": "fetch_url", "description": "Fetch a public http(s) URL and return its text (HTML is reduced to text). Private, loopback, link-local and router addresses are refused.", "parameters": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]}}}),

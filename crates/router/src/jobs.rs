@@ -167,6 +167,9 @@ pub struct Liveness {
     pub last_activity: u64,
     /// Consecutive worker reports (heartbeats) that did not list it.
     pub missing: u32,
+    /// The model server slot its session uses (`model_slots`), kept for the
+    /// task's life so the server's cached prompt stays valid.
+    pub slot: Option<u32>,
     /// The session's tool calls seen in its model requests: file edits,
     /// commands run, build/test checks.
     pub edits: u32,
@@ -331,6 +334,30 @@ impl Jobs {
             f.live.tokens_since_artifact += out_tokens;
             f.live.last_activity = now_s();
         }
+    }
+
+    /// The model slot for a task's calls: with `model_slots` = S > 1, worker
+    /// sessions share slots 0..S-2 (each keeps the one it got first, the
+    /// least used one) and slot S-1 is the coordinator's own (research,
+    /// planning). None when slots are not configured.
+    pub fn model_slot(&mut self, task_id: &str, slots: u32) -> Option<u32> {
+        if slots < 2 {
+            return None;
+        }
+        if let Some(s) = self.inflight.get(task_id)?.live.slot {
+            return Some(s);
+        }
+        let mut used = vec![0u32; (slots - 1) as usize];
+        for f in self.inflight.values() {
+            if let Some(s) = f.live.slot {
+                if let Some(u) = used.get_mut(s as usize) {
+                    *u += 1;
+                }
+            }
+        }
+        let pick = (0..slots - 1).min_by_key(|s| used[*s as usize]).unwrap_or(0);
+        self.inflight.get_mut(task_id)?.live.slot = Some(pick);
+        Some(pick)
     }
 
     /// A model request from a task's session: count the tool calls of its
@@ -1560,6 +1587,24 @@ mod tests {
         jobs.saw_request("t", body);
         let l = &jobs.inflight["t"].live;
         assert_eq!((l.edits, l.commands, l.checks, l.tokens_since_artifact), (1, 1, 1, 0));
+    }
+
+    #[test]
+    fn each_session_keeps_its_own_model_slot_and_the_last_is_the_coordinators() {
+        let dir = std::env::temp_dir().join(format!("throng-router-slot-{}", throng_swarmnet::random_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut jobs = Jobs::load(&dir);
+        for t in ["a", "b", "c"] {
+            jobs.inflight.insert(t.into(), in_flight("j", 0, "w"));
+        }
+        assert_eq!(jobs.model_slot("a", 0), None, "not configured");
+        assert_eq!(jobs.model_slot("a", 1), None);
+        assert_eq!(jobs.model_slot("a", 3), Some(0));
+        assert_eq!(jobs.model_slot("b", 3), Some(1));
+        assert_eq!(jobs.model_slot("a", 3), Some(0), "kept");
+        assert!(jobs.model_slot("c", 3).unwrap() < 2, "never the coordinator's slot");
+        assert!(crate::gateway::pin_slot(r#"{"model":"m"}"#, 1).contains(r#""id_slot":1"#));
+        assert_eq!(crate::gateway::pin_slot("x", 1), "x");
     }
 
     #[test]

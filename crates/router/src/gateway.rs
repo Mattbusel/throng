@@ -18,6 +18,18 @@ fn err_body(kind: &str, msg: &str) -> String {
     serde_json::json!({"type": "error", "error": {"type": kind, "message": msg}}).to_string()
 }
 
+/// The request with `id_slot` set (llama.cpp's server keeps that slot's
+/// cache for it); unchanged if it is not a JSON object.
+pub fn pin_slot(body: &str, slot: u32) -> String {
+    match serde_json::from_str::<serde_json::Value>(body) {
+        Ok(serde_json::Value::Object(mut m)) => {
+            m.insert("id_slot".into(), slot.into());
+            serde_json::Value::Object(m).to_string()
+        }
+        _ => body.to_string(),
+    }
+}
+
 /// Models a worker may call: the ladder rungs for that API.
 pub fn allowed_models(core: &Core, api: &str) -> Vec<String> {
     core.cfg.ladder.iter().filter_map(|m| m.split_once('/')).filter(|(p, _)| *p == api).map(|(_, m)| m.to_string()).collect()
@@ -110,6 +122,12 @@ pub fn serve(core: &Arc<Core>, key: &str, w: LinkWriter, id: u64, task_id: Strin
     }
     let node_name = core.live.lock().unwrap().get(key).map(|l| l.name.clone()).unwrap_or_default();
     core.jobs.lock().unwrap().saw_request(&task_id, &body);
+    // Each running session keeps its own model slot, so the server reuses
+    // its cached prompt instead of reading the whole conversation again.
+    let body = match (api.as_str(), core.jobs.lock().unwrap().model_slot(&task_id, core.cfg.model_slots)) {
+        ("anthropic" | "openai", Some(slot)) => pin_slot(&body, slot),
+        _ => body,
+    };
     {
         let jobs = core.jobs.lock().unwrap();
         if let Some(j) = jobs.map.get(&job_id) {
