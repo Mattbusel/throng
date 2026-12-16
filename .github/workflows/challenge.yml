@@ -6,13 +6,31 @@ on:
   pull_request:
     paths:
       - "bench/challenge/submissions/**"
+      - "bench/challenge/board*.json"
+      - "bench/challenge/seal/**"
+  push:
+    branches: [main]
+    paths:
+      - "bench/challenge/board*.json"
+      - "bench/challenge/seal/**"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  # The board must match its post-quantum seal (qstate: ML-DSA-87 + SLH-DSA-SHAKE-256f),
+  # signed by the pinned key in bench/challenge/board-seal.pub.
+  seal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo run --release --manifest-path bench/challenge/seal/Cargo.toml -- check bench/challenge/board.json bench/challenge/board.seal.json bench/challenge/board-seal.pub
+
   verify:
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:

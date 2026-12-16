@@ -23,6 +23,18 @@ We publish the rows we lose. Haiku alone beat throng's own ladder on this suite.
 
 Correction: our Dec 14 write-up listed Claude Code + Sonnet at 24/30. The verifier gives 25/30. Its abc390_d answer is correct and runs in about 4 s, but it hit the 10 s limit under load in the original run. The board shows the verified number.
 
+## Sealed with post-quantum signatures
+
+Every row on the board is committed to in `board.seal.json`: a SHA-256 digest of each row, signed with [qstate](https://crates.io/crates/qstate), Tensorust's post-quantum signature crate, using its hybrid suite (ML-DSA-87, FIPS 204, and SLH-DSA-SHAKE-256f, FIPS 205). Those are two independent post-quantum families, and both must verify. A row edited, added or removed after verification breaks the seal, and CI checks it against the pinned key in `board-seal.pub` on every change.
+
+Check it yourself:
+
+```sh
+cargo run --release --manifest-path bench/challenge/seal/Cargo.toml -- check bench/challenge/board.json bench/challenge/board.seal.json bench/challenge/board-seal.pub
+```
+
+A leaderboard is only worth what its record is worth. This one is meant to stay checkable after the cryptography it would otherwise rely on has been broken.
+
 ## Rules
 
 1. **Suite.** `lcb-v6-atcoder` v1: 30 AtCoder medium and hard problems (stdin/stdout) from LiveCodeBench `code_generation_lite` test6.jsonl (Jan to Apr 2025), fixed by seed 20261214. The ids are in `bench/eval/lcb/tasks.txt`. Build it with `python bench/eval/lcb/build.py test6.jsonl <suite_dir>`.
