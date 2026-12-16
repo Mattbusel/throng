@@ -2,6 +2,10 @@
 
 Each version ships the throng binary of the same version inside the extension. The full release notes are in the [main changelog](https://github.com/Mattbusel/throng/blob/main/CHANGELOG.md).
 
+## 0.5.15 (2026-12-16)
+
+- Be a throng of one: new listing title, description and opening. Same binary behavior as 0.5.14.
+
 ## 0.5.14 (2026-12-16)
 
 - Own the swarm: new listing title, description, homepage and keywords, and what throng has already done at the top of this page. Same binary behavior as 0.5.13.

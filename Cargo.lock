@@ -4954,7 +4954,7 @@ dependencies = [
 
 [[package]]
 name = "throng"
-version = "0.5.14"
+version = "0.5.15"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4987,7 +4987,7 @@ dependencies = [
 
 [[package]]
 name = "throng-arena"
-version = "0.5.14"
+version = "0.5.15"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5004,7 +5004,7 @@ dependencies = [
 
 [[package]]
 name = "throng-economy"
-version = "0.5.14"
+version = "0.5.15"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5022,7 +5022,7 @@ dependencies = [
 
 [[package]]
 name = "throng-engine"
-version = "0.5.14"
+version = "0.5.15"
 dependencies = [
  "anyhow",
  "axum",
@@ -5050,7 +5050,7 @@ dependencies = [
 
 [[package]]
 name = "throng-harness"
-version = "0.5.14"
+version = "0.5.15"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5086,7 +5086,7 @@ dependencies = [
 
 [[package]]
 name = "throng-router"
-version = "0.5.14"
+version = "0.5.15"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -5102,7 +5102,7 @@ dependencies = [
 
 [[package]]
 name = "throng-swarmnet"
-version = "0.5.14"
+version = "0.5.15"
 dependencies = [
  "base64 0.22.1",
  "blake3",

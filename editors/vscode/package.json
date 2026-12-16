@@ -2,7 +2,7 @@
   "name": "throng",
   "displayName": "throng: Be a Throng of One (Agent Swarms Verified by Your Tests)",
   "description": "One person, the capacity of an organization. Don't rent intelligence, own the swarm: AI coding agents that research, build, verify and improve themselves on any model or your own GPU. Only changes your tests passed come back. Open source.",
-  "version": "0.5.14",
+  "version": "0.5.15",
   "publisher": "tensorust",
   "license": "MIT",
   "icon": "media/icon.png",

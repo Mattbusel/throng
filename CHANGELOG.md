@@ -2,6 +2,10 @@
 
 Release notes come from this file: the release job publishes the section whose heading matches the tag (`## 0.2.0` for `v0.2.0`).
 
+## 0.5.15 (2026-12-16)
+
+Be a throng of one. A listing release: the crate descriptions and the VS Code / Open VSX listing now say what owning a swarm makes you capable of. No change to the binary's behavior.
+
 ## 0.5.14 (2026-12-16)
 
 Don't rent intelligence. Own the swarm. A listing release: no change to the binary's behavior.
