@@ -1,7 +1,7 @@
 {
   "name": "throng",
-  "displayName": "throng: Own the Swarm (AI Agent Swarm, Verified by Your Tests)",
-  "description": "Don't rent intelligence. Own the swarm. AI coding agents that research, build, verify and improve themselves on any model or your own GPU. Only changes your tests passed come back. Open source.",
+  "displayName": "throng: Be a Throng of One (Agent Swarms Verified by Your Tests)",
+  "description": "One person, the capacity of an organization. Don't rent intelligence, own the swarm: AI coding agents that research, build, verify and improve themselves on any model or your own GPU. Only changes your tests passed come back. Open source.",
   "version": "0.5.14",
   "publisher": "tensorust",
   "license": "MIT",

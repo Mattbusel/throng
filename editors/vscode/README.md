@@ -1,6 +1,8 @@
 # throng for VS Code
 
-**Don't rent intelligence. Own the swarm.**
+**Be a throng of one. Don't rent intelligence. Own the swarm.**
+
+The capacity to build and verify at scale used to belong to whoever could hire. Now it belongs to whoever runs a swarm.
 
 A swarm of AI coding agents in your editor, on any lab's model or the GPU under your desk. It researches, builds and checks its own work. Only changes your build and tests passed come back.
 

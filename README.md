@@ -16,6 +16,10 @@ AI gave everyone a genius. throng gives one person an organization: your own res
 - Run it in the terminal, the desktop app, VS Code, a GitHub Action, or over MCP.
 - One Rust binary for Windows, macOS and Linux.
 
+## The asymmetry
+
+For all of history, the capacity to research, build and verify at scale belonged to whoever could hire. A throng moves that capacity from payroll to possession: one person directs parallel engineering that used to take a team, and nothing comes back until a test proves it. Extend the line and the unit of production may shift from the organization to the individual who runs one. Whoever runs a throng first is playing a different game from whoever doesn't.
+
 ## vs the others
 
 | | throng | Claude Code | Codex | Copilot | Cursor | Cline |
