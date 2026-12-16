@@ -325,7 +325,7 @@ pub fn distance(obs: &ObservedReality, lead: Option<(&Counterfactual, &BTreeMap<
         }
         None => t,
     };
-    if obs.terminal.satisfied() && c == 0.0 {
+    if obs.terminal_met() && c == 0.0 {
         0.0
     } else {
         0.5 * t + 0.5 * c
