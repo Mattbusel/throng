@@ -1638,13 +1638,17 @@ mod tests {
     fn a_build_on_a_workspace_is_told_how_the_runner_serves_it() {
         let mut e = env(0.0, &[]);
         e.cfg.workspace_dir = Some(e.home.join("ws"));
+        e.cfg.local_work = "code".into();
         e.cfg.runner.enabled = true;
         e.act(Action::LocalWork { description: "build it".into() });
         e.tick();
-        let goal = e.router.0.borrow().submitted[0]["goal"].as_str().unwrap().to_string();
+        let spec = e.router.0.borrow().submitted[0].clone();
+        assert_eq!(spec["kind"], "code");
+        let goal = spec["goal"].as_str().unwrap().to_string();
         assert!(goal.contains("executable `serve.sh`") && goal.contains("PORT") && goal.contains("never returns its own 402"), "{goal}");
         let mut e = env(0.0, &[]);
         e.cfg.workspace_dir = Some(e.home.join("ws"));
+        e.cfg.local_work = "code".into();
         e.act(Action::LocalWork { description: "build it".into() });
         e.tick();
         assert!(!e.router.0.borrow().submitted[0]["goal"].as_str().unwrap().contains("serve.sh"), "runner off: no contract");
