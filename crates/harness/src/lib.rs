@@ -19,6 +19,7 @@ pub mod bus;
 pub mod claude_code;
 pub mod compact;
 pub mod contain;
+pub mod converge;
 pub mod decide;
 pub mod discover;
 pub mod eval;

@@ -30,6 +30,7 @@ mod bridge;
 mod cache_serve;
 mod ci;
 mod cli;
+mod converge_cli;
 mod core;
 mod decide_cli;
 mod discover_cli;
@@ -300,6 +301,10 @@ enum Cmd {
         #[command(subcommand)]
         cmd: objective_cli::ObjectiveCmd,
     },
+    /// Converger: construct counterfactual realities in which an immutable
+    /// objective holds, test their causes with agent experiments, and
+    /// converge the repository on the terminal reality (docs/converge.md).
+    Converge(converge_cli::ConvergeArgs),
     /// Decide between arms from measured evidence: init, arm, import, run,
     /// replay, show (docs/decide.md).
     Decide {
@@ -490,6 +495,7 @@ fn main() {
                     Cmd::Evolve(a) => evolve_cli::run(a, cli.data_dir.clone()).await,
                     Cmd::Eval { cmd } => eval_cli::run(cmd).await,
                     Cmd::Objective { cmd } => objective_cli::run(cmd),
+                    Cmd::Converge(a) => converge_cli::run(a, cli.data_dir.clone()).await,
                     Cmd::Decide { cmd } => decide_cli::run_async(cmd).await,
                     Cmd::Gate(a) => decide_cli::gate(a),
                     Cmd::Discover { cmd } => discover_cli::run(cmd),
