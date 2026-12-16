@@ -22,7 +22,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install blake3
+      # The suite prompt allows numpy, so the checker environment must have it.
+      - run: pip install blake3 "numpy>=2,<3"
       - uses: actions/cache@v4
         with:
           path: test6.jsonl
@@ -46,7 +47,7 @@ jobs:
             p="bench/challenge/submissions/$d"
             [ -d "$p" ] || continue
             if [ ! -f "$p/submission.json" ]; then echo "- $d: missing submission.json" >> "$GITHUB_STEP_SUMMARY"; status=1; continue; fi
-            out=$(python bench/challenge/verify.py "$p" --suite suite --parallel 2) || status=1
+            out=$(python bench/challenge/verify.py "$p" --suite suite --parallel 1) || status=1
             echo "- **$d**: $out" >> "$GITHUB_STEP_SUMMARY"
             echo "$d: $out"
           done

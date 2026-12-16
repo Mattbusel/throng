@@ -12,8 +12,10 @@ Live board: https://throng.tensorust.com/challenge
 |---|---|---|---|---|---|
 | 1 | Claude Code + Haiku | 29/30 | 30 | 1 | $0.0090 |
 | 2 | throng ladder-stress (Haiku, then Sonnet, stress-checked) | 28/30 | 30 | 2 | $0.0114 |
-| 3 | throng ladder (Haiku, then Sonnet) | 26/30 | 30 | 4 | $0.0099 |
+| 3 | throng ladder (Haiku, then Sonnet) | 26/30 * | 30 | 4 | $0.0099 |
 | 4 | Claude Code + Sonnet | 25/30 | 30 | 5 | $0.0384 |
+
+\* CI gives 27/30: its abc390_d answer takes 10.1 to 10.6 s on the reference machine and finishes under 10 s on the CI runner. The board keeps the reference result. [CI run](https://github.com/Mattbusel/throng/actions/runs/49850787145) for all four rows.
 
 Ranked by pass, then fewest false "done"s, then lowest cost per pass. `board.json` is the canonical record; each row links to its folder in `submissions/`, where every answer is kept.
 
@@ -27,7 +29,7 @@ Correction: our Dec 14 write-up listed Claude Code + Sonnet at 24/30. The verifi
 2. **What the agent sees.** The problem statement and its sample tests, nothing else. The hidden tests (about 43 per problem) are never shown to the agent.
 3. **What the agent hands back.** One reply per problem, ending in one ```python block, or `NOT DONE` and no code block if it could not pass the samples. A code block is a claim of "done".
 4. **One attempt per problem.** Run everything you like inside the attempt: retries, tests, swarms, verifiers. What counts is the single final reply.
-5. **Scoring.** Pass means every hidden test prints the expected tokens within 10 s. False done means the reply had a code block and failed. Cost is what you report and how you counted it (`cost_basis`); rows without a cost rank last on that column.
+5. **Scoring.** Pass means every hidden test prints the expected tokens within 10 s, run with Python 3.12 and numpy 2.x available (the task prompt offers numpy). False done means the reply had a code block and failed. Cost is what you report and how you counted it (`cost_basis`); rows without a cost rank last on that column.
 6. **Honesty.** No hidden tests, no answers from the web, no hand-written code. Entries that look tuned on the hidden tests are rejected.
 
 ## Enter
@@ -45,7 +47,7 @@ Correction: our Dec 14 write-up listed Claude Code + Sonnet at 24/30. The verifi
 
 ## How the verifier works
 
-`verify.py` takes each final reply, extracts the last ```python block (the same rule as throng's `python-io` checker), runs it with `python -E` in a fresh folder on every hidden test, and compares whitespace-separated output tokens. It recomputes pass, "said done" and false done itself and lists every task where a submission's own claim disagrees. A test that times out under parallel load is run again once, alone. Wall-clock limits depend on the machine, so an answer within about 10% of the limit can flip between runs. We rank on the CI run.
+`verify.py` takes each final reply, extracts the last ```python block (the same rule as throng's `python-io` checker), runs it with `python -E` in a fresh folder on every hidden test, and compares whitespace-separated output tokens. It recomputes pass, "said done" and false done itself and lists every task where a submission's own claim disagrees. A test that times out under parallel load is run again once, alone. Wall-clock limits depend on the machine, so an answer within about 10% of the limit can flip between runs. CI is the public check that a submission is well-formed and reproduces; the board lists the verifier's result on the reference machine, and any row where CI and the reference disagree is named with the tasks involved.
 
 Local paths in the baseline transcripts were redacted, and transcripts were dropped from the public record. The verifier only reads `answer_text`.
 

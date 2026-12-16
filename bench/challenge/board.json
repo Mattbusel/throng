@@ -66,7 +66,8 @@
    "cost_basis": "total_cost_usd reported by Claude Code at list price; run on a Claude subscription",
    "tasks": 30,
    "submission": "bench/challenge/submissions/tensorust-throng-ladder/",
-   "verified": "2026-12-16"
+   "verified": "2026-12-16",
+   "ci_note": "CI run 49850787145: 27/30. abc390_d runs at 10.1-10.6 s on the reference machine and under 10 s on the CI runner; the board keeps the reference result."
   },
   {
    "name": "Claude Code + Sonnet",
@@ -87,5 +88,6 @@
    "submission": "bench/challenge/submissions/tensorust-claude-code-sonnet/",
    "verified": "2026-12-16"
   }
- ]
+ ],
+ "ci_run": "https://github.com/Mattbusel/throng/actions/runs/49850787145"
 }
