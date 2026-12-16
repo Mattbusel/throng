@@ -185,7 +185,6 @@ const TRANSIENT: &[&str] = &[
     "connection reset",
     "bad status line",
     "connection closed",
-    "empty reply",
     "incomplete message",
     "unexpected eof",
     "no route to host",

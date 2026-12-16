@@ -43,7 +43,6 @@ const TRANSIENT: &[&str] = &[
     "unexpected eof",
     "bad status line",
     "connection closed",
-    "empty reply",
     "incomplete message",
     "loading model",
     "model is loading",
