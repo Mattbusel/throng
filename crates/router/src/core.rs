@@ -101,6 +101,8 @@ pub struct Core {
     pub upstream: Mutex<HashMap<String, Upstream>>,
     pub model_routes: Mutex<HashMap<u64, ModelRoute>>,
     pub counter: AtomicU32,
+    /// Worker model calls the gateway is running now.
+    pub gateway_calls: AtomicU32,
     pub wake: (Mutex<bool>, Condvar),
     pub started: Instant,
     pub stop: AtomicBool,
@@ -128,6 +130,7 @@ impl Core {
             upstream: Mutex::new(HashMap::new()),
             model_routes: Mutex::new(HashMap::new()),
             counter: AtomicU32::new(1),
+            gateway_calls: AtomicU32::new(0),
             wake: (Mutex::new(false), Condvar::new()),
             started: Instant::now(),
             stop: AtomicBool::new(false),

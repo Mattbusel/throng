@@ -109,6 +109,7 @@ pub fn serve(core: &Arc<Core>, key: &str, w: LinkWriter, id: u64, task_id: Strin
         return reply(403, "application/json", err_body("permission_error", &format!("model {model} is not on this coordinator's ladder ({})", allowed.join(", "))));
     }
     let node_name = core.live.lock().unwrap().get(key).map(|l| l.name.clone()).unwrap_or_default();
+    core.jobs.lock().unwrap().saw_request(&task_id, &body);
     {
         let jobs = core.jobs.lock().unwrap();
         if let Some(j) = jobs.map.get(&job_id) {
@@ -130,16 +131,35 @@ pub fn serve(core: &Arc<Core>, key: &str, w: LinkWriter, id: u64, task_id: Strin
     // provider asks and retry here, instead of failing the worker's session.
     // Transient network errors and 5xx (a local model server waking up) are
     // retried the same way, with capped exponential backoff.
+    // counted while it runs: research yields the model to building (`model_slots`)
+    core.gateway_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    struct Done<'a>(&'a Core);
+    impl Drop for Done<'_> {
+        fn drop(&mut self) {
+            self.0.gateway_calls.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    let _done = Done(core);
+    // Transient failures are retried for as long as the task is running on
+    // this node: a busy or sleeping local model, or a provider's 5xx, never
+    // ends a worker's session. Only a refusal or a bad request is passed on.
     let mut res = llm::model_call(&core.cfg.base_url(&api), &api, &k, &path, body.as_bytes(), version.as_deref(), beta.as_deref());
-    for attempt in 1..=4u64 {
+    let mut attempt = 0u64;
+    loop {
+        attempt += 1;
         let wait = match &res {
-            Ok(r) if r.status == 429 || r.status == 503 => retry_delay(r, attempt),
-            Ok(r) if crate::retry::transient_status(r.status) => Some(std::time::Duration::from_secs(crate::retry::backoff(attempt as u32, 2, 60))),
-            Err(e) if crate::retry::transient(e) => Some(std::time::Duration::from_secs(crate::retry::backoff(attempt as u32, 2, 60))),
+            Ok(r) if r.status == 429 || r.status == 503 => retry_delay(r, attempt.min(9)),
+            Ok(r) if crate::retry::transient_status(r.status) => Some(std::time::Duration::from_secs(crate::retry::backoff(attempt.min(30) as u32, 2, 60))),
+            Err(e) if crate::retry::transient(e) => Some(std::time::Duration::from_secs(crate::retry::backoff(attempt.min(30) as u32, 2, 60))),
             _ => None,
         };
         let Some(wait) = wait else { break };
-        core.note(format!("model API {} for {task_id}; retry {attempt} in {}s", res.as_ref().map(|r| r.status.to_string()).unwrap_or_else(|e| e.chars().take(80).collect()), wait.as_secs()));
+        if core.stop.load(std::sync::atomic::Ordering::Relaxed) || !core.jobs.lock().unwrap().inflight.get(&task_id).is_some_and(|f| f.node_key == key) {
+            break; // the task ended (result, cancel, lost): nobody waits for this call
+        }
+        if attempt <= 4 || attempt % 20 == 0 {
+            core.note(format!("model API {} for {task_id}; retry {attempt} in {}s", res.as_ref().map(|r| r.status.to_string()).unwrap_or_else(|e| e.chars().take(80).collect()), wait.as_secs()));
+        }
         std::thread::sleep(wait);
         res = llm::model_call(&core.cfg.base_url(&api), &api, &k, &path, body.as_bytes(), version.as_deref(), beta.as_deref());
     }
@@ -147,7 +167,12 @@ pub fn serve(core: &Arc<Core>, key: &str, w: LinkWriter, id: u64, task_id: Strin
         Ok(r) => {
             let text = String::from_utf8_lossy(&r.body).into_owned();
             let usd = if path.ends_with("count_tokens") { 0.0 } else { llm::usage_of(&text).cost_at(core.cfg.price(&model)) };
-            core.jobs.lock().unwrap().charge(&task_id, usd);
+            {
+                let mut jobs = core.jobs.lock().unwrap();
+                jobs.charge(&task_id, usd);
+                // progress evidence for the task's liveness view
+                jobs.touch(&task_id, if r.status < 300 { llm::usage_of(&text).output } else { 0 });
+            }
             {
                 let mut sp = core.spend.lock().unwrap();
                 sp.roll();

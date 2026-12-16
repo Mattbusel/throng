@@ -60,6 +60,11 @@ pub struct Config {
     /// link drops, seconds; it resumes them when it comes back. A worker
     /// that restarted (its tasks are gone) loses them at once. 0: forever.
     pub reconnect_grace_s: u64,
+    /// Model calls the model server runs at once (llama-server `-np`). When
+    /// worker sessions already fill them, the coordinator's own research
+    /// waits for a free one, so building goes first. 0 (the default): research
+    /// never waits.
+    pub model_slots: u32,
     /// Every member's model spend per UTC day, in dollars.
     pub node_usd_per_day: f64,
     /// Jobs a node with the submit role may submit per hour.
@@ -210,6 +215,7 @@ impl Default for Config {
             task_timeout_s: 0,
             model_timeout_s: 0,
             reconnect_grace_s: 3600,
+            model_slots: 0,
             node_usd_per_day: 3.0,
             node_submits_per_hour: 30,
             max_links: 64,

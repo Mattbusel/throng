@@ -63,7 +63,27 @@ fn charge(core: &Core, job_id: &str, usd: f64) {
     *sp.by_node.entry(core.cfg.name.clone()).or_insert(0.0) += usd;
 }
 
+/// Research waits while worker sessions fill every model slot
+/// (`model_slots`): building goes first, research takes the next free slot.
+/// Planning a build never waits.
+fn yield_to_builds(core: &Core, job_id: &str) {
+    let slots = core.cfg.model_slots;
+    if slots == 0 {
+        return;
+    }
+    let research = |c: &Core| c.jobs.lock().unwrap().map.get(job_id).is_some_and(|j| j.spec.kind == "research" && j.state.active());
+    let mut said = false;
+    while research(core) && !core.stop.load(std::sync::atomic::Ordering::Relaxed) && core.gateway_calls.load(std::sync::atomic::Ordering::Relaxed) >= slots {
+        if !said {
+            note(core, job_id, "the model's slots are busy with builds; research waits for a free one");
+            said = true;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(5));
+    }
+}
+
 fn budget_ok(core: &Core, job_id: &str) -> Result<(), String> {
+    yield_to_builds(core, job_id);
     let jobs = core.jobs.lock().unwrap();
     let j = jobs.map.get(job_id).ok_or("job gone")?;
     if j.state == JobState::Cancelled {

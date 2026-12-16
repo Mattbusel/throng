@@ -156,6 +156,12 @@ fn handle(core: &Arc<Core>, s: &mut std::net::TcpStream) {
         ("GET", ["api", "nodes"]) => (200, nodes(core)),
         ("GET", ["api", "net"]) => (200, net(core)),
         ("GET", ["api", "log"]) => (200, query(core, "log", None, true, "admin")),
+        ("GET", ["api", "tasks"]) => (200, core.jobs.lock().unwrap().tasks()),
+        ("GET", ["api", "metrics"]) => (200, core.jobs.lock().unwrap().metrics(throng_swarmnet::now_s().saturating_sub(86_400))),
+        ("GET", ["api", "metrics", h]) => match h.parse::<u64>() {
+            Ok(h) => (200, core.jobs.lock().unwrap().metrics(throng_swarmnet::now_s().saturating_sub(h * 3600))),
+            Err(_) => (400, json!({"error": "hours: a whole number"})),
+        },
         ("GET", ["api", "jobs"]) => (200, query(core, "jobs", None, true, "admin")),
         ("GET", ["api", "jobs", id]) => (200, query(core, "job", Some(id), true, "admin")),
         ("GET", ["api", "jobs", id, "patch"]) => {

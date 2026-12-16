@@ -2,6 +2,20 @@
 
 Release notes come from this file: the release job publishes the section whose heading matches the tag (`## 0.2.0` for `v0.2.0`).
 
+## 0.5.13 (2026-12-16)
+
+Router swarms now spend their model time on finished, tested code instead of on calls that were thrown away, and no build can be starved of workers.
+
+Measured on a live router node (one RTX 4070 and 32 GB RAM shared with the desktop, a 35B local model with 2 parallel slots) over the 24 hours before this release: 4 subtasks accepted (0.17 an hour), 58 rejected, 47 lost to restarts. Most rejections were infrastructure, not the work: 13 sessions stopped because one model call failed, 12 were cut off by the old one-hour task limit, 20 were refused for a full worker.
+
+- **A model call never ends a worker's session for an infrastructure reason.** A coding session on a router worker had a fixed 15-minute limit per model call and gave up after 5 failed tries. A shared local model often takes longer than that for one answer, so the session abandoned the call, asked again, and the model kept generating the abandoned answer in a slot nobody was waiting for, which slowed every other task. Worker sessions now wait as long as the model needs and retry transient failures (busy or sleeping model server, dropped link, 5xx) for as long as the task runs; the coordinator's gateway does the same instead of giving up after 4 retries and answering 502. Only a refusal or a bad request reaches the session. Outside router workers the 15-minute and 5-try defaults stay; `THRONG_MODEL_TIMEOUT_S` and `THRONG_MODEL_RETRIES` (0 = no limit) change them.
+- **No step cap for router tasks.** A worker session no longer stops after 60 steps (or 2 fix rounds); it works until its change passes or it gives up.
+- **No job is starved of workers.** Free worker slots used to go to the highest-priority, then oldest, job every time, so two jobs that kept retrying their own subtasks held every slot while other builds waited for hours. Now each job's next subtask ranks by how many tasks that job already has running (every job's first task before any job's second); priority, then age, decide among equals.
+- **Dead tasks are found by liveness, never by time.** Workers already report the tasks they run in every heartbeat (every 15 s). A task its connected worker stops listing for 3 heartbeats in a row (its session process is gone) goes back to the queue at once; a task the worker lists keeps running for as long as it takes. Lost tasks are infrastructure: they are sent out again immediately, never count as an attempt, never fail a job, and do not mark the worker as one to avoid. The 3-strikes rule for lost integration checks is gone.
+- **Progress evidence for every running task.** The coordinator records each task's model calls, output tokens, file edits, commands and checks (read from its session's requests), and the tokens generated since its last edit or check, which shows a session that burns inference without producing anything. `throng-router tasks` lists them; `throng-router metrics [HOURS]` (and `GET /api/metrics/HOURS`) reports productive output: accepted subtasks, lines changed in accepted diffs, tests passed, builds done, tokens, rejections by reason, per hour.
+- **Later subtasks build on accepted ones.** A subtask's worker now applies the job's already-accepted subtasks first (in the order they were accepted) and is told so, so it extends finished work instead of redoing it, and its diff holds only its own change; the integration check applies the patches in that same order. Accepted work stays in the job record across restarts.
+- **Building goes first on a shared model.** With the new `model_slots` option (UCI `model_slots`, the model server's parallel slots; 0, the default, is off) the coordinator's own research waits while worker sessions fill every model slot, and a research schedule skips its run while a build has subtasks waiting for workers. Planning a build never waits.
+
 ## 0.5.12 (2026-12-16)
 
 A router restart no longer throws away work running on its workers.

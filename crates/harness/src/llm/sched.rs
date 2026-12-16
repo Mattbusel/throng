@@ -484,7 +484,7 @@ impl LlmScheduler {
                     if e.auth {
                         return Err(LlmError::Auth(e.message));
                     }
-                    if !e.retryable || attempt >= 5 {
+                    if !e.retryable || super::model_retries(std::env::var("THRONG_MODEL_RETRIES").ok().as_deref()).is_some_and(|max| attempt >= max) {
                         return Err(LlmError::Provider(e.to_string()));
                     }
                     {
@@ -510,6 +510,18 @@ impl LlmScheduler {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicU32;
+
+    #[test]
+    fn model_call_limits_come_from_the_environment_values() {
+        use std::time::Duration;
+        assert_eq!(crate::llm::model_call_timeout(None), Some(Duration::from_secs(900)));
+        assert_eq!(crate::llm::model_call_timeout(Some("0")), None, "0: no limit (router worker sessions)");
+        assert_eq!(crate::llm::model_call_timeout(Some(" 120 ")), Some(Duration::from_secs(120)));
+        assert_eq!(crate::llm::model_call_timeout(Some("x")), Some(Duration::from_secs(900)));
+        assert_eq!(crate::llm::model_retries(None), Some(5));
+        assert_eq!(crate::llm::model_retries(Some("0")), None, "0: retry transient failures for as long as the session runs");
+        assert_eq!(crate::llm::model_retries(Some("8")), Some(8));
+    }
 
     struct Flaky {
         calls: AtomicU32,

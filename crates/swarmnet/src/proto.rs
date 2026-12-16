@@ -162,7 +162,17 @@ fn code_kind() -> String {
 pub enum TaskKind {
     /// Run a verified agent session on the repo: change it so the goal is
     /// met and the engine's check passes.
-    Agent { prompt: String, model: String, budget_usd: f64 },
+    /// `base_patches`: the job's subtasks accepted so far, in the order they
+    /// were accepted; the worker applies them first, so the session builds on
+    /// finished work and its diff holds only its own change (older workers
+    /// ignore them and work from the plain revision).
+    Agent {
+        prompt: String,
+        model: String,
+        budget_usd: f64,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        base_patches: Vec<String>,
+    },
     /// Apply these patches in order and run the engine's check.
     Check { patches: Vec<String> },
 }
@@ -248,7 +258,7 @@ mod tests {
             task_id: "a".into(),
             job_id: "j".into(),
             repo: RepoRef { url: "git://x/y".into(), rev: "main".into() },
-            kind: TaskKind::Agent { prompt: "p".into(), model: "anthropic/claude-haiku-5-5".into(), budget_usd: 0.2 },
+            kind: TaskKind::Agent { prompt: "p".into(), model: "anthropic/claude-haiku-5-5".into(), budget_usd: 0.2, base_patches: vec![] },
             issued_at: 1,
             expires_at: 2,
             timeout_s: 3,

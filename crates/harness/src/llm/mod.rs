@@ -291,8 +291,37 @@ fn registered(kind: &str) -> Option<Arc<dyn Provider>> {
     registry().lock().get(kind).cloned()
 }
 
+/// How long one model call may take, from a `THRONG_MODEL_TIMEOUT_S` value:
+/// unset or unreadable is 900 s, 0 is no limit. A router worker runs its task
+/// sessions with 0: their calls wait behind a shared model at the coordinator,
+/// which can take longer than an hour, and the link to the coordinator has its
+/// own liveness checks.
+pub fn model_call_timeout(v: Option<&str>) -> Option<std::time::Duration> {
+    match v.and_then(|v| v.trim().parse::<u64>().ok()) {
+        Some(0) => None,
+        Some(n) => Some(std::time::Duration::from_secs(n)),
+        None => Some(std::time::Duration::from_secs(900)),
+    }
+}
+
+/// How many times a failed model call is retried when the failure is
+/// transient, from a `THRONG_MODEL_RETRIES` value: unset or unreadable is 5,
+/// 0 is no limit (router worker sessions: a busy or restarting model server
+/// never ends the session).
+pub fn model_retries(v: Option<&str>) -> Option<u32> {
+    match v.and_then(|v| v.trim().parse::<u32>().ok()) {
+        Some(0) => None,
+        Some(n) => Some(n),
+        None => Some(5),
+    }
+}
+
 pub(crate) fn http_client() -> reqwest::Client {
-    reqwest::Client::builder().connect_timeout(std::time::Duration::from_secs(10)).timeout(std::time::Duration::from_secs(900)).pool_max_idle_per_host(256).build().expect("http client")
+    let mut b = reqwest::Client::builder().connect_timeout(std::time::Duration::from_secs(10)).pool_max_idle_per_host(256);
+    if let Some(t) = model_call_timeout(std::env::var("THRONG_MODEL_TIMEOUT_S").ok().as_deref()) {
+        b = b.timeout(t);
+    }
+    b.build().expect("http client")
 }
 
 pub(crate) fn retry_after(h: &reqwest::header::HeaderMap) -> Option<u64> {

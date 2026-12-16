@@ -16,6 +16,9 @@ usage: throng-router [--config FILE] <command>
                            a single-use code a worker or peer joins with
   revoke NAME              revoke a node (its link drops within seconds)
   status | nodes | net | jobs | log
+  tasks                    running tasks with liveness evidence (model calls, tokens, edits, checks)
+  metrics [HOURS]          productive output over the last HOURS (default 24): accepted subtasks,
+                           lines changed, tests passed, tokens, per hour
   job ID | patch ID | report ID | cancel ID
   submit --goal TEXT [--repo URL] [--rev REV] [--kind code|research]
          [--budget USD] [--needs cargo,python3] [--research] [--max-subtasks N]
@@ -118,7 +121,8 @@ fn run(cfg_path: &std::path::Path, args: &[String]) -> Result<i32, String> {
                 }
             }
         }
-        "status" | "nodes" | "net" | "jobs" | "log" => api(cfg_path, "GET", &format!("/api/{cmd}"), None),
+        "status" | "nodes" | "net" | "jobs" | "log" | "tasks" => api(cfg_path, "GET", &format!("/api/{cmd}"), None),
+        "metrics" => api(cfg_path, "GET", &format!("/api/metrics/{}", args.get(1).map(String::as_str).unwrap_or("24")), None),
         "job" => api(cfg_path, "GET", &format!("/api/jobs/{}", args.get(1).ok_or("job ID")?), None),
         "patch" => api(cfg_path, "GET", &format!("/api/jobs/{}/patch", args.get(1).ok_or("patch ID")?), None),
         "report" => api(cfg_path, "GET", &format!("/api/jobs/{}/report", args.get(1).ok_or("report ID")?), None),

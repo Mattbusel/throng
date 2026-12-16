@@ -523,18 +523,39 @@ fn run_task(sh: &Shared, spec: &TaskSpec, hash: &str) -> TaskResult {
     let res = (|| -> anyhow::Result<()> {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir)?;
-        let (repo, base) = checkout(&dir, &spec.repo)?;
+        let (repo, mut base) = checkout(&dir, &spec.repo)?;
         r.base = base.clone();
         let timeout = task_timeout(spec.timeout_s);
         match &spec.kind {
-            TaskKind::Agent { prompt, model, budget_usd } => {
+            TaskKind::Agent { prompt, model, budget_usd, base_patches } => {
+                // Build on the job's accepted subtasks: each is committed, so
+                // the session's diff holds only its own change. One that no
+                // longer applies is left out.
+                for (i, p) in base_patches.iter().enumerate() {
+                    let f = dir.join(format!("base{i}.diff"));
+                    std::fs::write(&f, p)?;
+                    let ok = git(&repo, &["apply", "--3way", "--whitespace=nowarn", f.to_str().unwrap_or("")]).is_ok()
+                        && git(&repo, &["add", "-A"]).is_ok()
+                        && git(&repo, &["-c", "commit.gpgsign=false", "commit", "--quiet", "--no-verify", "--allow-empty", "-m", "throng: accepted part"]).is_ok();
+                    if !ok {
+                        let _ = git(&repo, &["reset", "--hard", "--quiet"]);
+                        let _ = git(&repo, &["clean", "-fdq"]);
+                        eprintln!("throng: task {}: accepted part {} does not apply; working without it", spec.task_id, i + 1);
+                    }
+                }
+                if !base_patches.is_empty() {
+                    base = git(&repo, &["rev-parse", "HEAD"])?.trim().to_string();
+                }
                 let token = format!("tt-{}", throng_swarmnet::random_id());
                 sh.tokens.lock().unwrap().insert(token.clone(), spec.task_id.clone());
                 // A private config: model calls go to the loopback shim.
                 let cfg = dir.join("config.toml");
                 // Every role uses the task's model: the coordinator's gateway
-                // refuses models that are not on its ladder.
-                let roles = format!("[models]\nlead = \"{model}\"\nworker = \"{model}\"\nplanner = \"{model}\"\nreviewer = \"{model}\"\nrouting = \"fixed\"\n\n");
+                // refuses models that are not on its ladder. No step cap: a
+                // session works until its change passes or it gives up (the
+                // coordinator's liveness view shows a session that only burns
+                // tokens).
+                let roles = format!("[models]\nlead = \"{model}\"\nworker = \"{model}\"\nplanner = \"{model}\"\nreviewer = \"{model}\"\nrouting = \"fixed\"\n\n[session]\nmax_steps = 1000000\nworker_steps = 1000000\nfix_rounds = 1000\n\n");
                 std::fs::write(&cfg, roles + &format!("[providers.anthropic]\nbase_url = \"http://127.0.0.1:{}\"\napi_key_env = \"THRONG_TASK_TOKEN\"\n\n[providers.openai]\nbase_url = \"http://127.0.0.1:{}/v1\"\napi_key_env = \"THRONG_TASK_TOKEN\"\n\n[providers.gemini]\nbase_url = \"http://127.0.0.1:{}/v1beta\"\napi_key_env = \"THRONG_TASK_TOKEN\"\n", sh.shim_port, sh.shim_port, sh.shim_port))?;
                 let mut cmd = Command::new(&sh.exe);
                 cmd.arg("-p").arg(prompt).arg("--json").arg("--mode").arg("verified").arg("--model").arg(model).arg("--budget").arg(format!("{budget_usd:.4}")).arg("--yes").arg("--repo").arg(&repo);
@@ -543,6 +564,11 @@ fn run_task(sh: &Shared, spec: &TaskSpec, hash: &str) -> TaskResult {
                 }
                 cmd.env_remove("GOOGLE_API_KEY");
                 cmd.env("THRONG_CONFIG", &cfg).env("THRONG_TASK_TOKEN", &token).env("THRONG_NO_SETUP", "1");
+                // A model call waits as long as the shared model needs and a
+                // transient failure (a busy or waking model server, a dropped
+                // link) is retried for as long as the task runs: only a real
+                // refusal or a bad request ends the session.
+                cmd.env("THRONG_MODEL_TIMEOUT_S", "0").env("THRONG_MODEL_RETRIES", "0");
                 // Only the task's provider gets a (task) key, so model
                 // detection cannot wander to another provider.
                 match model.split('/').next().unwrap_or("") {
