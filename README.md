@@ -1,6 +1,12 @@
 # throng
 
+**Your agent said done. Did your tests?**
+
 A swarm of coding agents. Only changes your tests passed reach you.
+
+[![Open VSX downloads](https://img.shields.io/open-vsx/dt/tensorust/throng?label=Open%20VSX&color=4ee0a0)](https://open-vsx.org/extension/tensorust/throng) [![Release](https://img.shields.io/github/v/release/Mattbusel/throng?color=8fb4ff)](https://github.com/Mattbusel/throng/releases/latest) [![License: MIT](https://img.shields.io/badge/license-MIT-ebe9e4)](LICENSE)
+
+**99.995% of DeepMind's AlphaEvolve for $1.12** · **3x fewer false "done"s than Claude Code on Sonnet, at a third of the cost** · **6x faster parallel builds**. Every run, including the ones we lose: [benchmarks](docs/benchmarks.md).
 
 - Talk to it in your terminal. It reads, edits, runs your build and tests, and hands back a change only when they pass.
 - Split hard work across parallel agents. One shared engine runs every build and test, so 5 agents finished in 171 s where 5 plain worktrees took 1,037 s.
@@ -30,7 +36,7 @@ curl -fsSL https://raw.githubusercontent.com/Mattbusel/throng/main/install.sh | 
 irm https://raw.githubusercontent.com/Mattbusel/throng/main/install.ps1 | iex
 ```
 
-Or `brew install mattbusel/tap/throng`, `scoop bucket add mattbusel https://github.com/Mattbusel/scoop-bucket && scoop install throng`, or `cargo install throng`.
+Or `brew install mattbusel/tap/throng`, `scoop bucket add mattbusel https://github.com/Mattbusel/scoop-bucket && scoop install throng`, or `cargo install --git https://github.com/Mattbusel/throng throng --locked --no-default-features` (current version; crates.io lags).
 
 Cursor, Windsurf, VSCodium: install **throng** from [Open VSX](https://open-vsx.org/extension/tensorust/throng). VS Code: download the `.vsix` for your platform from the [latest release](https://github.com/Mattbusel/throng/releases/latest) and run `code --install-extension <file>.vsix`.
 
