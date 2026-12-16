@@ -2,6 +2,10 @@
 
 Each version ships the throng binary of the same version inside the extension. The full release notes are in the [main changelog](https://github.com/Mattbusel/throng/blob/main/CHANGELOG.md).
 
+## 0.5.12 (2026-12-16)
+
+- Restarting a router coordinator no longer loses the work its workers were doing: running tasks carry on and their results are accepted when they arrive.
+
 ## 0.5.11 (2026-12-15)
 
 - Router swarms no longer stop long tasks after a fixed time: work that waits on a slow, shared local model can now take as long as it needs. If a worker loses its connection for a while, the task it was running carries on and picks up where it was when the worker reconnects, instead of starting again from the beginning.

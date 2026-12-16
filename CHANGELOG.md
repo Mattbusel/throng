@@ -2,6 +2,13 @@
 
 Release notes come from this file: the release job publishes the section whose heading matches the tag (`## 0.2.0` for `v0.2.0`).
 
+## 0.5.12 (2026-12-16)
+
+A router restart no longer throws away work running on its workers.
+
+- throng-router keeps subtasks that were running on workers when it stopped: after a restart they wait for their worker to reconnect and resume there (0.5.11 workers report what they still run), instead of being marked lost and started over. Records written by older versions are kept too.
+- A worker's late result for a task the router assigned before a restart, or gave up after a lost link, is accepted for judging when it is signed by that worker, matches the task on record (task body hash where one was recorded), and the job is still running and the subtask not yet accepted. A result for an attempt that was already judged still changes nothing. When a late result is accepted while another attempt at the same subtask is running, that attempt is cancelled.
+
 ## 0.5.11 (2026-12-15)
 
 Long-running work is no longer cut off by time limits or restarted from scratch when a worker's connection drops.

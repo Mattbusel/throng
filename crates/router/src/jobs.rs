@@ -54,6 +54,10 @@ pub struct Attempt {
     pub verified: Option<bool>,
     /// Who signed the result (and, through a peer, the worker inside).
     pub signer: String,
+    /// The signed task's body hash: a result for this attempt must match it,
+    /// also after a coordinator restart.
+    #[serde(default)]
+    pub task_hash: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -153,18 +157,44 @@ impl Jobs {
     pub fn load(state: &std::path::Path) -> Jobs {
         let dir = state.join("jobs");
         let mut map = BTreeMap::new();
+        let mut restored: Vec<(String, InFlight)> = vec![];
+        let far = Instant::now() + Duration::from_secs(crate::config::NO_LIMIT_S);
         if let Ok(rd) = std::fs::read_dir(&dir) {
             for e in rd.flatten() {
                 if let Some(mut j) = std::fs::read(e.path()).ok().and_then(|b| serde_json::from_slice::<Job>(&b).ok()) {
-                    // Anything in flight when we stopped is redone.
+                    // Research and planning in flight when we stopped are redone; subtasks running on workers are kept (they resume or report late).
                     match j.state {
                         JobState::Planning if j.subs.is_empty() => j.state = JobState::Queued,
                         JobState::Planning | JobState::Running | JobState::Integrating => {
                             j.state = if j.spec.kind == "research" { JobState::Queued } else { JobState::Running };
-                            for s in j.subs.iter_mut().filter(|s| s.state == "running") {
-                                s.state = "pending".into();
+                            let jid = j.id.clone();
+                            for (i, s) in j.subs.iter_mut().enumerate().filter(|(_, s)| s.state == "running") {
+                                // A subtask whose task can still be matched keeps running on
+                                // its worker: it waits for the worker to reconnect (and resumes)
+                                // or for its result; only older records start over.
+                                let mut kept = false;
                                 for a in s.attempts.iter_mut().filter(|a| a.outcome == "running") {
-                                    a.outcome = "lost: coordinator restarted".into();
+                                    // records from before 0.5.12 carry no task hash: matched by task id and the worker's signature
+                                    if !a.node_key.is_empty() {
+                                        restored.push((
+                                            a.task_id.clone(),
+                                            InFlight {
+                                                job_id: jid.clone(),
+                                                slot: Some(Slot::Sub(i)),
+                                                node_key: a.node_key.clone(),
+                                                task_hash: a.task_hash.clone(),
+                                                deadline: far,
+                                                up: None,
+                                                detached: Some(Instant::now()),
+                                            },
+                                        ));
+                                        kept = true;
+                                    } else {
+                                        a.outcome = "lost: coordinator restarted".into();
+                                    }
+                                }
+                                if !kept {
+                                    s.state = "pending".into();
                                 }
                             }
                             for a in j.integration.iter_mut().filter(|a| a.outcome == "running") {
@@ -178,7 +208,37 @@ impl Jobs {
                 }
             }
         }
-        Jobs { dir, map, inflight: HashMap::new(), seen_up: VecDeque::new(), last_minute: 0 }
+        Jobs { dir, map, inflight: restored.into_iter().collect(), seen_up: VecDeque::new(), last_minute: 0 }
+    }
+
+    /// A result for a task this coordinator assigned but no longer tracks
+    /// in flight (it restarted, or gave the task up while the worker kept
+    /// working): track it again when the task's attempt is on record for this
+    /// node with the same task body, in a job that is still running and a
+    /// subtask not yet accepted, and that attempt was never answered (a replay
+    /// of a judged result changes nothing).
+    pub fn recover(&mut self, task_id: &str, key: &str, task_hash: &str) -> bool {
+        for j in self.map.values().filter(|j| j.state == JobState::Running) {
+            for (i, s) in j.subs.iter().enumerate().filter(|(_, s)| s.state == "pending" || s.state == "running") {
+                if s.attempts
+                    .iter()
+                    .any(|a| a.task_id == task_id && a.node_key == key && (a.task_hash.is_empty() || a.task_hash == task_hash) && (a.outcome == "running" || a.outcome.starts_with("lost")))
+                {
+                    let f = InFlight {
+                        job_id: j.id.clone(),
+                        slot: Some(Slot::Sub(i)),
+                        node_key: key.into(),
+                        task_hash: task_hash.into(),
+                        deadline: Instant::now() + Duration::from_secs(60),
+                        up: None,
+                        detached: None,
+                    };
+                    self.inflight.insert(task_id.into(), f);
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     pub fn save(&self, id: &str) {
@@ -463,14 +523,23 @@ pub fn tick(core: &Arc<Core>) {
                     job_id: w.job_id.clone(),
                     slot: Some(w.slot),
                     node_key: key.clone(),
-                    task_hash: hash,
+                    task_hash: hash.clone(),
                     deadline: Instant::now() + Duration::from_secs(crate::config::limit_s(core.cfg.task_timeout_s) + 60),
                     up: None,
                     detached: None,
                 },
             );
             let Some(j) = jobs.map.get_mut(&w.job_id) else { continue };
-            let a = Attempt { task_id: task_id.clone(), node: name.clone(), node_key: key.clone(), model: w.model.clone(), started: now, outcome: "running".into(), ..Default::default() };
+            let a = Attempt {
+                task_id: task_id.clone(),
+                node: name.clone(),
+                node_key: key.clone(),
+                model: w.model.clone(),
+                started: now,
+                outcome: "running".into(),
+                task_hash: hash.clone(),
+                ..Default::default()
+            };
             match w.slot {
                 Slot::Sub(i) => {
                     let s = &mut j.subs[i];
@@ -693,16 +762,22 @@ pub fn on_result(core: &Arc<Core>, key: &str, signed: Signed) {
         }
     };
     let up = {
-        let jobs = core.jobs.lock().unwrap();
+        let mut jobs = core.jobs.lock().unwrap();
         match jobs.inflight.get(&r.task_id) {
-            Some(f) if f.node_key == key && f.task_hash == r.task_hash => f.up.clone(),
+            // an empty hash: a task restored from a record older than 0.5.12
+            Some(f) if f.node_key == key && (f.task_hash == r.task_hash || f.task_hash.is_empty()) => f.up.clone(),
             Some(_) => {
                 core.note(format!("result for {} from the wrong node or for another task body: ignored", r.task_id));
                 return;
             }
             None => {
-                core.note(format!("result for unknown or finished task {}: ignored", r.task_id));
-                return;
+                if jobs.recover(&r.task_id, key, &r.task_hash) {
+                    core.note(format!("late result for {} (assigned before a restart or a lost link): accepted for judging", r.task_id));
+                    None
+                } else {
+                    core.note(format!("result for unknown or finished task {}: ignored", r.task_id));
+                    return;
+                }
             }
         }
     };
@@ -719,6 +794,9 @@ pub fn on_result(core: &Arc<Core>, key: &str, signed: Signed) {
     };
     let mut jobs = core.jobs.lock().unwrap();
     let Some(f) = jobs.inflight.remove(&r.task_id) else { return };
+    // other attempts at the same subtask still in flight (a late result raced a retry)
+    let siblings: Vec<(String, String)> = jobs.inflight.iter().filter(|(_, g)| g.job_id == f.job_id && g.slot == f.slot && g.up.is_none()).map(|(t, g)| (t.clone(), g.node_key.clone())).collect();
+    let mut cancel: Vec<(String, String)> = vec![];
     let max = core.cfg.max_attempts;
     let Some(j) = jobs.map.get_mut(&f.job_id) else { return };
     let now = now_s();
@@ -741,9 +819,19 @@ pub fn on_result(core: &Arc<Core>, key: &str, signed: Signed) {
                 None => {
                     s.state = "accepted".into();
                     s.diff = Some(r.diff.clone());
+                    cancel = siblings.clone();
+                    for (t, _) in &siblings {
+                        if let Some(a) = s.attempts.iter_mut().find(|a| &a.task_id == t) {
+                            a.outcome = "cancelled: another attempt was accepted".into();
+                            a.finished = Some(now);
+                        }
+                    }
                     let lines = r.diff.lines().filter(|l| (l.starts_with('+') || l.starts_with('-')) && !l.starts_with("+++") && !l.starts_with("---")).count();
                     let msg = format!("subtask {} accepted from {} ({}; {lines} changed lines)", i + 1, r.node, r.summary.lines().last().unwrap_or(""));
                     j.say(msg);
+                }
+                Some(_) if !siblings.is_empty() => {
+                    // another attempt is still working on it: leave the subtask to it
                 }
                 Some(why) if worker_capacity(&why) => {
                     // The worker refused for capacity (still busy after a
@@ -793,8 +881,16 @@ pub fn on_result(core: &Arc<Core>, key: &str, signed: Signed) {
     }
     let id = j.id.clone();
     let line = format!("job {id}: {:?}", j.state);
+    for (t, _) in &cancel {
+        jobs.inflight.remove(t);
+    }
     jobs.save(&id);
     drop(jobs);
+    for (t, k) in cancel {
+        if let Some(l) = core.live.lock().unwrap().get(&k) {
+            let _ = l.writer.send(&Msg::Cancel { task_id: t });
+        }
+    }
     core.note(line);
     core.poke();
 }
@@ -1008,6 +1104,56 @@ mod tests {
         let j = &jobs.map["j1"];
         assert_eq!((j.subs[0].state.as_str(), j.subs[1].state.as_str()), ("running", "pending"));
         assert!(j.subs[1].attempts[0].outcome.starts_with("lost"));
+    }
+
+    #[test]
+    fn running_subtasks_survive_a_coordinator_restart_and_late_results_are_recovered() {
+        let dir = std::env::temp_dir().join(format!("throng-router-restart-{}", throng_swarmnet::random_id()));
+        std::fs::create_dir_all(dir.join("jobs")).unwrap();
+        let att = |t: &str, hash: &str, outcome: &str| Attempt { task_id: t.into(), node_key: "wk".into(), task_hash: hash.into(), outcome: outcome.into(), ..Default::default() };
+        let job = Job {
+            id: "j1".into(),
+            spec: JobSpec { kind: "code".into(), goal: "g".into(), ..Default::default() },
+            state: JobState::Running,
+            submitted_by: "t".into(),
+            created: 0,
+            updated: 0,
+            budget_usd: 1.0,
+            spent_usd: 0.0,
+            subs: vec![
+                Sub { title: "new".into(), state: "running".into(), attempts: vec![att("t-new", "h1", "running")], ..Default::default() },
+                Sub { title: "old record".into(), state: "running".into(), attempts: vec![att("t-old", "", "running")], ..Default::default() },
+                Sub { title: "no node".into(), state: "running".into(), attempts: vec![Attempt { task_id: "t-x".into(), outcome: "running".into(), ..Default::default() }], ..Default::default() },
+                Sub { title: "lost earlier".into(), state: "pending".into(), attempts: vec![att("t-late", "h3", "lost: node disconnected")], ..Default::default() },
+            ],
+            integration: vec![],
+            patch: None,
+            report: None,
+            error: None,
+            log: vec![],
+            fetches: 0,
+            retries: 0,
+            retry_at: 0,
+        };
+        std::fs::write(dir.join("jobs").join("j1.json"), serde_json::to_vec(&job).unwrap()).unwrap();
+        let mut jobs = Jobs::load(&dir);
+        let j = &jobs.map["j1"];
+        assert_eq!(j.subs[0].state, "running", "kept: it runs on its worker");
+        assert_eq!(j.subs[1].state, "running", "an older record (no hash) is kept too");
+        assert_eq!(j.subs[2].state, "pending", "no worker on record: started over");
+        let f = &jobs.inflight["t-new"];
+        assert!(f.detached.is_some() && f.node_key == "wk" && f.task_hash == "h1");
+        assert!(jobs.inflight["t-old"].task_hash.is_empty());
+        assert!(!jobs.inflight.contains_key("t-x"));
+        // a late result for a task given up earlier: tracked again when it matches the record
+        assert!(!jobs.recover("t-late", "wk", "other-body"));
+        assert!(!jobs.recover("t-late", "another-node", "h3"));
+        assert!(jobs.recover("t-late", "wk", "h3"));
+        assert_eq!(jobs.inflight["t-late"].slot, Some(Slot::Sub(3)));
+        // an attempt that was already judged is never reopened
+        jobs.inflight.clear();
+        jobs.map.get_mut("j1").unwrap().subs[3].attempts[0].outcome = "rejected: tests fail".into();
+        assert!(!jobs.recover("t-late", "wk", "h3"));
     }
 
     #[test]
