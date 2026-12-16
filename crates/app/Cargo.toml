@@ -3,11 +3,11 @@ name = "throng"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "throng: a Rust agent harness for swarm scale, with a multi-core verification engine."
+description = "Own the swarm: open-source intelligence infrastructure. AI agents that research, build, verify and improve themselves on any model or your own GPU. Nothing ships until your tests agree."
 authors.workspace = true
 repository.workspace = true
 readme.workspace = true
-keywords = ["ai", "agent", "llm", "coding-agent", "cli"]
+keywords = ["ai", "agents", "swarm", "llm", "coding-agent"]
 categories = ["command-line-utilities", "development-tools"]
 default-run = "throng"
 # ui-dist/ is a copy of the built web UI (ui/dist) that a published package

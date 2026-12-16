@@ -4,10 +4,10 @@ Release notes come from this file: the release job publishes the section whose h
 
 ## 0.5.14 (2026-12-16)
 
-A listing release: no change to the binary's behavior.
+Don't rent intelligence. Own the swarm. A listing release: no change to the binary's behavior.
 
-- **Open VSX listing.** New title and description ("Your agent said done. Did your tests?"), the website as the homepage, the Machine Learning category, sharper search keywords (agentic coding, autonomous agents, swarm intelligence), and the benchmark proof line at the top of the extension page.
-- **Install from source gets the current version.** `cargo install --git https://github.com/Mattbusel/throng throng --locked --no-default-features`; crates.io still has 0.4.0.
+- **New public identity** across the Open VSX listing, the README and the crate pages: title, description, the website as the homepage, the Machine Learning category, sharper search keywords (agentic coding, autonomous agents, swarm intelligence), and what throng has already done at the top of each page.
+- **crates.io is current again.** Release tags now publish every workspace crate (throng, engine, harness, arena, swarmnet, economy, router); crates.io had stopped at 0.4.0.
 
 ## 0.5.13 (2026-12-16)
 

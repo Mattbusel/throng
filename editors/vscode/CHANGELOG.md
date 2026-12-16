@@ -4,7 +4,7 @@ Each version ships the throng binary of the same version inside the extension. T
 
 ## 0.5.14 (2026-12-16)
 
-- New listing title, description, homepage and keywords; benchmark proof line on this page. Same binary behavior as 0.5.13.
+- Own the swarm: new listing title, description, homepage and keywords, and what throng has already done at the top of this page. Same binary behavior as 0.5.13.
 
 ## 0.5.13 (2026-12-16)
 

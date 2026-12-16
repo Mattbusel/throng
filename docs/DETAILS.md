@@ -1,6 +1,8 @@
 # throng: details
 
-**A swarm of coding agents, one verification engine underneath.**
+**Intelligence infrastructure you own: a swarm of agents, one verification engine underneath.**
+
+The labs build minds; throng builds the organization around them. Every model is a worker, your hardware is the lab, and your tests are the judge.
 
 Point throng at a repository and give it a goal. Dozens or thousands of agents work on it in parallel, each in its own isolated copy. Every build and test they ask for goes through one shared engine that runs on all your cores. The swarm hands back only a change that the real test suite passed.
 

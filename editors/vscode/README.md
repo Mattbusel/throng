@@ -1,10 +1,10 @@
 # throng for VS Code
 
-**Your agent said done. Did your tests?**
+**Don't rent intelligence. Own the swarm.**
 
-Chat with an AI coding agent, or send the job to a swarm. Only changes that pass your build and tests come back.
+A swarm of AI coding agents in your editor, on any lab's model or the GPU under your desk. It researches, builds and checks its own work. Only changes your build and tests passed come back.
 
-**99.995% of DeepMind's AlphaEvolve for $1.12** · **3x fewer false "done"s than Claude Code on Sonnet, at a third of the cost** · **6x faster parallel builds** · MIT. Every run, including the ones we lose: [benchmarks](https://github.com/Mattbusel/throng/blob/main/docs/benchmarks.md).
+**Already done:** 99.995% of DeepMind's AlphaEvolve for $1.12 · built in 7 days, much of it by its own swarms · real bugs fixed on one consumer GPU for $0 · 3x fewer false "done"s than Claude Code on Sonnet. [Every run, including the ones we lose.](https://github.com/Mattbusel/throng/blob/main/docs/benchmarks.md)
 
 ![The chat: the lead fixes three bugs, the engine verifies them, then a swarm of 3 agents adds a function](https://raw.githubusercontent.com/Mattbusel/throng/main/docs/shots/chat/chat.gif)
 

@@ -1,7 +1,7 @@
 {
   "name": "throng",
-  "displayName": "throng: AI Coding Agent Swarm, Verified by Your Tests",
-  "description": "Your agent said done. Did your tests? A swarm of AI coding agents that hands back only changes your real build and tests passed. Any model, local or cloud, no markup. Open source.",
+  "displayName": "throng: Own the Swarm (AI Agent Swarm, Verified by Your Tests)",
+  "description": "Don't rent intelligence. Own the swarm. AI coding agents that research, build, verify and improve themselves on any model or your own GPU. Only changes your tests passed come back. Open source.",
   "version": "0.5.14",
   "publisher": "tensorust",
   "license": "MIT",
