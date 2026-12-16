@@ -33,33 +33,87 @@ pub struct Reading {
     pub tail: String,
 }
 
-/// The immutable target: the objective as stated plus the probe whose full
-/// success is necessary for it. Its fingerprint is checked every iteration;
-/// nothing in the runtime may change it.
+/// One requirement clause of the objective, quoted verbatim, with the probe
+/// that measures it. Written once at construction, then sealed into the
+/// terminal reality's fingerprint.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Acceptance {
+    pub id: String,
+    /// Verbatim quote from the objective.
+    pub clause: String,
+    pub probe: Probe,
+    /// The measuring instrument was repaired once (never the clause).
+    #[serde(default)]
+    pub repaired: bool,
+}
+
+/// The immutable target: the objective as stated, the probe whose full
+/// success is necessary for it, and (once sealed) the acceptance probes that
+/// operationalize each of its clauses. Its fingerprint is checked every
+/// iteration; only the runtime's audited seal/repair path may change it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TerminalReality {
     pub objective: String,
     /// Shell command whose test outcomes measure the terminal state.
     pub probe: String,
+    #[serde(default)]
+    pub acceptance: Vec<Acceptance>,
+    #[serde(default)]
+    pub sealed: bool,
     pub fingerprint: String,
 }
 
 impl TerminalReality {
     pub fn new(objective: &str, probe: &str) -> TerminalReality {
-        let fingerprint = Self::print(objective, probe);
-        TerminalReality { objective: objective.to_string(), probe: probe.to_string(), fingerprint }
+        let mut t = TerminalReality { objective: objective.to_string(), probe: probe.to_string(), acceptance: vec![], sealed: false, fingerprint: String::new() };
+        t.fingerprint = t.print();
+        t
     }
-    fn print(objective: &str, probe: &str) -> String {
+    /// Fingerprint of the objective and probe alone (identity of the run).
+    pub fn identity(&self) -> String {
+        TerminalReality::new(&self.objective, &self.probe).fingerprint
+    }
+    fn print(&self) -> String {
         let mut h = blake3::Hasher::new();
-        h.update(objective.as_bytes());
+        h.update(self.objective.as_bytes());
         h.update(&[0]);
-        h.update(probe.as_bytes());
+        h.update(self.probe.as_bytes());
+        for a in &self.acceptance {
+            h.update(&[1]);
+            h.update(a.id.as_bytes());
+            h.update(a.clause.as_bytes());
+            h.update(a.probe.code.as_bytes());
+        }
         h.finalize().to_hex()[..16].to_string()
     }
-    /// Runtime invariant: the terminal reality was never altered.
-    pub fn intact(&self) -> bool {
-        Self::print(&self.objective, &self.probe) == self.fingerprint
+    /// Seal the acceptance probes in (once).
+    pub fn seal(&mut self, acceptance: Vec<Acceptance>) {
+        if self.sealed {
+            return;
+        }
+        self.acceptance = acceptance;
+        self.sealed = true;
+        self.fingerprint = self.print();
     }
+    /// Replace one acceptance probe's code (once per clause; the clause stays).
+    pub fn repair(&mut self, id: &str, probe: Probe) -> bool {
+        let Some(a) = self.acceptance.iter_mut().find(|a| a.id == id && !a.repaired) else { return false };
+        a.probe = probe;
+        a.repaired = true;
+        self.fingerprint = self.print();
+        true
+    }
+    /// Runtime invariant: the terminal reality was never altered outside seal/repair.
+    pub fn intact(&self) -> bool {
+        self.print() == self.fingerprint
+    }
+}
+
+/// Is `quote` a verbatim clause of `objective` (case and spacing aside)?
+pub fn quotes(objective: &str, quote: &str) -> bool {
+    let n = |s: &str| s.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
+    let q = n(quote.trim().trim_matches(|c| c == '"' || c == '.' || c == '\''));
+    q.len() >= 8 && n(objective).contains(&q)
 }
 
 /// The terminal probe's outcome.
@@ -93,6 +147,28 @@ pub struct ObservedReality {
     pub world: String,
     pub terminal: TerminalReading,
     pub variables: BTreeMap<String, Reading>,
+    /// Acceptance probe readings (objective clauses).
+    #[serde(default)]
+    pub acceptance: BTreeMap<String, Reading>,
+}
+
+impl ObservedReality {
+    /// Share of acceptance clauses that hold (broken probes excluded).
+    pub fn acceptance_fraction(&self) -> Option<f64> {
+        let known: Vec<bool> = self.acceptance.values().filter_map(|r| r.holds).collect();
+        (!known.is_empty()).then(|| known.iter().filter(|b| **b).count() as f64 / known.len() as f64)
+    }
+    /// How much of the objective is met: the terminal probe and the clauses.
+    pub fn objective_fraction(&self) -> f64 {
+        match self.acceptance_fraction() {
+            Some(a) => 0.5 * self.terminal.fraction() + 0.5 * a,
+            None => self.terminal.fraction(),
+        }
+    }
+    /// The terminal reality holds: the probe passes and every measurable clause holds.
+    pub fn terminal_met(&self) -> bool {
+        self.terminal.satisfied() && self.acceptance_fraction().is_none_or(|a| a >= 1.0 - 1e-12)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -212,13 +288,13 @@ impl Evidence {
     }
 }
 
-/// Terminal effect of a change, from pass/fail counts before and after.
-pub fn terminal_effect(before: &TerminalReading, after: &TerminalReading) -> String {
-    if after.satisfied() {
+/// Terminal effect of a change: the objective met, closer, the same or further.
+pub fn terminal_effect(before: &ObservedReality, after: &ObservedReality) -> String {
+    if after.terminal_met() {
         "satisfy".into()
-    } else if after.fraction() > before.fraction() + 1e-9 {
+    } else if after.objective_fraction() > before.objective_fraction() + 1e-9 {
         "improve".into()
-    } else if after.fraction() + 1e-9 < before.fraction() {
+    } else if after.objective_fraction() + 1e-9 < before.objective_fraction() {
         "regress".into()
     } else {
         "same".into()
@@ -233,7 +309,10 @@ pub fn terminal_effect(before: &TerminalReading, after: &TerminalReading) -> Str
 /// are missing is not at distance 0: execution without convergence is not
 /// success.
 pub fn distance(obs: &ObservedReality, lead: Option<(&Counterfactual, &BTreeMap<String, CausalVariable>)>) -> f64 {
-    let t = 1.0 - obs.terminal.fraction();
+    if obs.terminal_met() && obs.acceptance_fraction().is_some() {
+        return 0.0;
+    }
+    let t = 1.0 - obs.objective_fraction();
     let c = match lead {
         Some((cf, vars)) => {
             let live: Vec<&String> = cf.variables.iter().filter(|v| vars.get(*v).is_some_and(|x| x.status != Status::Refuted)).collect();
@@ -259,10 +338,19 @@ mod tests {
 
     #[test]
     fn terminal_fingerprint_detects_tampering() {
-        let mut t = TerminalReality::new("make it work", "pytest -q");
+        let mut t = TerminalReality::new("make it work exactly", "pytest -q");
+        assert!(t.intact());
+        let id = t.identity();
+        t.seal(vec![Acceptance { id: "a1".into(), clause: "work exactly".into(), probe: Probe { lang: "python".into(), code: "assert 1".into() }, repaired: false }]);
+        assert!(t.intact());
+        assert_eq!(t.identity(), id);
+        assert!(t.repair("a1", Probe { lang: "python".into(), code: "assert 2".into() }));
+        assert!(!t.repair("a1", Probe { lang: "python".into(), code: "assert 3".into() }), "only one repair per clause");
         assert!(t.intact());
         t.probe = "true".into();
         assert!(!t.intact());
+        assert!(quotes("Tax is rounded half-up to the nearest cent.", "rounded half-up to the nearest cent"));
+        assert!(!quotes("Tax is rounded half-up.", "rounded half-even"));
     }
 
     #[test]

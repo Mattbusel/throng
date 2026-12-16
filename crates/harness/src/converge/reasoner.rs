@@ -59,9 +59,9 @@ Reply with ONE JSON object and nothing else.";
 pub fn construct_prompt(terminal: &TerminalReality, obs: &ObservedReality, repo: &str, k_cf: usize, k_exp: usize) -> String {
     format!(
         "TERMINAL OBJECTIVE (immutable):\n{obj}\n\nTerminal probe: `{probe}`\nObserved now: {p} passed, {f} failed. Failing: {failing}\nProbe output tail:\n{tail}\n\nREPOSITORY:\n{repo}\n\n\
-Construct {k_cf} competing counterfactual realities in which the objective is already achieved, differing in WHY it holds (the causes they assume). Then commission up to {k_exp} experiments, targeting the counterfactual you believe most, and if possible one that would discriminate between counterfactuals.\n\
+ACCEPTANCE (the terminal reality, written once and then sealed and immutable): split the objective into its requirement clauses and give EACH clause an acceptance probe. `clause` must be a VERBATIM quote from the objective text (the runtime rejects anything else). Cover every requirement the objective states, including ones the visible tests do not check; make each probe exercise the behavior with several concrete inputs the clause implies (edge cases included). The run succeeds only when the terminal probe passes AND every acceptance probe holds, so a wrong probe makes success impossible: assert only what the clause truly requires.\nConstruct {k_cf} competing counterfactual realities in which the objective is already achieved, differing in WHY it holds (the causes they assume). Then commission up to {k_exp} experiments, targeting the counterfactual you believe most, and if possible one that would discriminate between counterfactuals.\n\
 For every variable also give `holds_now`: your prediction of whether its probe holds in the CURRENT repository. The runtime checks these immediately.\n\
-JSON schema:\n{{\"counterfactuals\":[{{\"id\":\"cf1\",\"story\":\"In this reality the objective holds because ...\",\"credence\":0.6,\"variables\":[\"v1\",\"v2\"]}}],\n\"variables\":[{{\"id\":\"v1\",\"statement\":\"...\",\"holds_now\":false,\"probe\":{{\"lang\":\"python\",\"code\":\"...\"}}}}],\n\"dependencies\":[{{\"from\":\"v1\",\"to\":\"terminal\",\"why\":\"...\"}}],\n\"experiments\":[{{\"id\":\"e1\",\"counterfactual\":\"cf1\",\"targets\":[\"v1\"],\"instruction\":\"...\",\"predict\":{{\"v1\":true}},\"predict_terminal\":\"improve\"}}]}}",
+JSON schema:\n{{\"acceptance\":[{{\"id\":\"a1\",\"clause\":\"<verbatim quote>\",\"probe\":{{\"lang\":\"python\",\"code\":\"...\"}}}}],\n\"counterfactuals\":[{{\"id\":\"cf1\",\"story\":\"In this reality the objective holds because ...\",\"credence\":0.6,\"variables\":[\"v1\",\"v2\"]}}],\n\"variables\":[{{\"id\":\"v1\",\"statement\":\"...\",\"holds_now\":false,\"probe\":{{\"lang\":\"python\",\"code\":\"...\"}}}}],\n\"dependencies\":[{{\"from\":\"v1\",\"to\":\"terminal\",\"why\":\"...\"}}],\n\"experiments\":[{{\"id\":\"e1\",\"counterfactual\":\"cf1\",\"targets\":[\"v1\"],\"instruction\":\"...\",\"predict\":{{\"v1\":true}},\"predict_terminal\":\"improve\"}}]}}",
         obj = terminal.objective,
         probe = terminal.probe,
         p = obs.terminal.passed,
@@ -76,6 +76,23 @@ pub fn revise_prompt(s: &State, repo: &str, last: &[(Evidence, String)], drift: 
     let mut b = format!("TERMINAL OBJECTIVE (immutable):\n{}\n\nIteration {}. Distance to terminal reality: {:.3} (0 = achieved).\nTerminal probe: {} passed, {} failed. Failing: {}\nProbe output tail:\n{}\n", t.objective, s.iteration, s.distance(), s.observed.terminal.passed, s.observed.terminal.failed, s.observed.terminal.failing.join(", "), cap(&s.observed.terminal.tail, 2000));
     if let Some(d) = drift {
         b.push_str(&format!("\nWORLD CHANGED WITHOUT ANY EXPERIMENT (environment drift): {d}\nRe-examine your assumptions against the current repository.\n"));
+    }
+    if !t.acceptance.is_empty() {
+        b.push_str("\nACCEPTANCE CLAUSES (sealed terminal reality; all must hold):\n");
+        for a in &t.acceptance {
+            let r = s.observed.acceptance.get(&a.id);
+            let o = match r.and_then(|r| r.holds) {
+                Some(true) => "HOLDS",
+                Some(false) => "does not hold",
+                None => "probe broken",
+            };
+            b.push_str(&format!("- {} {}{}: \"{}\"\n", a.id, o, if a.repaired { " (probe repaired once)" } else { "" }, a.clause));
+            if r.and_then(|r| r.holds) != Some(true) {
+                if let Some(r) = r {
+                    b.push_str(&format!("    probe output: {}\n", cap(&r.tail, 400)));
+                }
+            }
+        }
     }
     b.push_str("\nCOUNTERFACTUALS:\n");
     for c in s.counterfactuals.values() {
@@ -129,7 +146,7 @@ pub fn revise_prompt(s: &State, repo: &str, last: &[(Evidence, String)], drift: 
     }
     b.push_str(&format!("\nREPOSITORY NOW:\n{repo}\n\n"));
     if mutation {
-        b.push_str(&format!("Revise the causal model with this evidence: refute variables or counterfactuals the evidence contradicts (cite why), adjust credences, add new variables (with probes) and new counterfactuals where the evidence points, then commission up to {k_exp} next experiments. If the terminal probe passes but some lead variables do not hold, decide whether those variables are truly necessary (refute them if not) or commission the work.\nJSON schema:\n{{\"assessment\":\"what the evidence shows\",\"refute\":[{{\"id\":\"v2\",\"why\":\"...\"}}],\"credence\":{{\"cf1\":0.3}},\"new_variables\":[...same as variables...],\"new_counterfactuals\":[...],\"dependencies\":[...],\"experiments\":[...]}}"));
+        b.push_str(&format!("Revise the causal model with this evidence: refute variables or counterfactuals the evidence contradicts (cite why), adjust credences, add new variables (with probes) and new counterfactuals where the evidence points, then commission up to {k_exp} next experiments. If the terminal probe passes but some lead variables do not hold, decide whether those variables are truly necessary (refute them if not) or commission the work. Work on every acceptance clause that does not hold. An acceptance probe may be repaired at most once, and only if its output shows the probe itself is broken or asserts something its clause does not require (`repair_acceptance`); the clause never changes.\nJSON schema:\n{{\"assessment\":\"what the evidence shows\",\"repair_acceptance\":[],\"refute\":[{{\"id\":\"v2\",\"why\":\"...\"}}],\"credence\":{{\"cf1\":0.3}},\"new_variables\":[...same as variables...],\"new_counterfactuals\":[...],\"dependencies\":[...],\"experiments\":[...]}}"));
     } else {
         b.push_str(&format!("Commission up to {k_exp} next experiments for the existing counterfactuals and variables (the causal model is fixed in this configuration).\nJSON schema:\n{{\"assessment\":\"...\",\"experiments\":[...]}}"));
     }
@@ -139,7 +156,23 @@ pub fn revise_prompt(s: &State, repo: &str, last: &[(Evidence, String)], drift: 
 /// Prompt for the ablation without counterfactual construction: the same
 /// loop and evidence, but the model plans tasks directly from the objective.
 pub fn direct_prompt(terminal: &TerminalReality, obs: &ObservedReality, repo: &str, history: &str, k_exp: usize) -> String {
-    format!(
+    let mut acc = String::new();
+    if !terminal.sealed {
+        acc.push_str("\nAlso split the objective into its requirement clauses and give EACH one an acceptance probe (a short Python program run in the repository root; exit 0 iff the clause holds; use assert; read-only). `clause` must be a verbatim quote of the objective. Add them as \"acceptance\":[{\"id\":\"a1\",\"clause\":\"...\",\"probe\":{\"lang\":\"python\",\"code\":\"...\"}}] in the same JSON object.\n");
+    } else {
+        for a in &terminal.acceptance {
+            let o = match obs.acceptance.get(&a.id).and_then(|r| r.holds) {
+                Some(true) => "holds",
+                Some(false) => "does NOT hold",
+                None => "probe broken",
+            };
+            acc.push_str(&format!("- requirement {}: \"{}\" {}\n", a.id, a.clause, o));
+        }
+        if !acc.is_empty() {
+            acc = format!("\nREQUIREMENTS:\n{acc}");
+        }
+    }
+    let base = format!(
         "OBJECTIVE:\n{}\n\nTest command `{}`: {} passed, {} failed. Failing: {}\nOutput tail:\n{}\n\nHISTORY:\n{}\n\nREPOSITORY:\n{}\n\nPlan up to {} tasks for coding agents that move the repository toward the objective.\nJSON schema:\n{{\"experiments\":[{{\"id\":\"e1\",\"targets\":[],\"instruction\":\"...\",\"predict\":{{}},\"predict_terminal\":\"improve\"}}]}}",
         terminal.objective,
         terminal.probe,
@@ -150,7 +183,8 @@ pub fn direct_prompt(terminal: &TerminalReality, obs: &ObservedReality, repo: &s
         if history.is_empty() { "(none)" } else { history },
         repo,
         k_exp
-    )
+    );
+    format!("{base}{acc}")
 }
 
 fn fmt2(x: f64) -> String {
@@ -196,6 +230,25 @@ fn lenient_probe<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<
 fn lenient_bool<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<bool>, D::Error> {
     let v: serde_json::Value = serde_json::Value::deserialize(d)?;
     Ok(to_bool(&v))
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct AccIn {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub clause: String,
+    #[serde(default, deserialize_with = "lenient_probe")]
+    pub probe: Option<Probe>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct RepairIn {
+    pub id: String,
+    #[serde(default)]
+    pub why: String,
+    #[serde(default, deserialize_with = "lenient_probe")]
+    pub probe: Option<Probe>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -261,6 +314,10 @@ pub struct Proposal {
     pub credence: BTreeMap<String, f64>,
     #[serde(default)]
     pub experiments: Vec<ExpIn>,
+    #[serde(default)]
+    pub acceptance: Vec<AccIn>,
+    #[serde(default)]
+    pub repair_acceptance: Vec<RepairIn>,
 }
 
 /// `refute` as objects or bare ids.

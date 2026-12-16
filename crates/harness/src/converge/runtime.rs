@@ -111,6 +111,7 @@ struct Outcome {
     report: Report,
     terminal: TerminalReading,
     vars: BTreeMap<String, Reading>,
+    acc: BTreeMap<String, Reading>,
 }
 
 impl Converger {
@@ -126,7 +127,13 @@ impl Converger {
     fn observe(&self, ws: &Path, s: &State) -> ObservedReality {
         let terminal = world::read_terminal(&self.cfg.probe, ws, self.cfg.terminal_timeout);
         let vars = self.read_vars(ws, s);
-        ObservedReality { iteration: s.iteration, world: world::fingerprint(ws), terminal, variables: vars }
+        let acceptance = self.read_acc(ws, s);
+        ObservedReality { iteration: s.iteration, world: world::fingerprint(ws), terminal, variables: vars, acceptance }
+    }
+
+    fn read_acc(&self, ws: &Path, s: &State) -> BTreeMap<String, Reading> {
+        let scratch = self.cfg.state_dir.join("probes");
+        s.terminal.as_ref().map(|t| t.acceptance.iter().map(|a| (a.id.clone(), world::read_probe(&a.probe, &format!("acc-{}", a.id), ws, &scratch, &self.cfg.python, self.cfg.probe_timeout))).collect()).unwrap_or_default()
     }
 
     fn read_vars(&self, ws: &Path, s: &State) -> BTreeMap<String, Reading> {
@@ -153,10 +160,12 @@ impl Converger {
     /// Converged: the terminal probe is satisfied and (when the Converger has
     /// a causal model) every live condition of the leading counterfactual holds.
     fn converged(&self, s: &State) -> bool {
-        if !s.observed.terminal.satisfied() {
+        if !s.observed.terminal_met() {
             return false;
         }
-        if self.cfg.ablate_counterfactuals {
+        // With sealed acceptance clauses the objective itself is measured;
+        // without them, the causal model must also agree.
+        if self.cfg.ablate_counterfactuals || s.observed.acceptance_fraction().is_some() {
             return true;
         }
         s.distance() == 0.0
@@ -183,6 +192,31 @@ impl Converger {
     /// Returns the experiments to run.
     fn integrate(&self, s: &mut State, p: Proposal, ledger: &Ledger, ws: &Path) -> Vec<Experiment> {
         let gen = s.iteration;
+        // Seal the terminal reality's acceptance clauses (once, audited).
+        if let Some(t) = s.terminal.as_mut() {
+            if !t.sealed {
+                let mut acc = vec![];
+                for (i, a) in p.acceptance.iter().enumerate() {
+                    let Some(probe) = a.probe.clone().filter(|p| !p.code.trim().is_empty()) else { continue };
+                    if !quotes(&t.objective, &a.clause) {
+                        ledger.event("rejected", json!({"acceptance": a.id, "why": "clause is not a verbatim quote of the objective", "clause": a.clause}));
+                        continue;
+                    }
+                    let id = if a.id.is_empty() || acc.iter().any(|x: &Acceptance| x.id == a.id) { format!("a{}", i + 1) } else { world::sanitize(&a.id) };
+                    acc.push(Acceptance { id, clause: a.clause.clone(), probe, repaired: false });
+                }
+                ledger.event("seal", json!({"acceptance": acc}));
+                t.seal(acc);
+            } else if !self.cfg.ablate_mutation {
+                for r in &p.repair_acceptance {
+                    let Some(probe) = r.probe.clone().filter(|p| !p.code.trim().is_empty()) else { continue };
+                    if t.repair(&r.id, probe.clone()) {
+                        ledger.event("acceptance-repaired", json!({"id": r.id, "why": r.why, "probe": probe}));
+                    }
+                }
+            }
+        }
+        s.observed.acceptance = self.read_acc(ws, s);
         let allow_model_change = s.iteration == 0 || !self.cfg.ablate_mutation;
         if allow_model_change && !self.cfg.ablate_counterfactuals {
             // Variables first (counterfactuals reference them).
@@ -317,6 +351,7 @@ impl Converger {
                 self.cfg.objective, exp.instruction
             );
             let vars: Vec<CausalVariable> = s.variables.values().filter(|v| v.status != Status::Refuted).cloned().collect();
+            let accs: Vec<Acceptance> = s.terminal.as_ref().map(|t| t.acceptance.clone()).unwrap_or_default();
             let (protect, origin) = (self.cfg.protect.clone(), self.cfg.workspace.clone());
             let (probe, python, pt, tt, scratch) = (self.cfg.probe.clone(), self.cfg.python.clone(), self.cfg.probe_timeout, self.cfg.terminal_timeout, self.cfg.state_dir.join("probes").join(&exp.id));
             handles.push(tokio::task::spawn_blocking(move || {
@@ -327,7 +362,8 @@ impl Converger {
                 }
                 let terminal = world::read_terminal(&probe, &fork, tt);
                 let readings = vars.iter().map(|v| (v.id.clone(), world::read_probe(&v.probe, &v.id, &fork, &scratch, &python, pt))).collect();
-                Outcome { exp, fork, report, terminal, vars: readings }
+                let acc = accs.iter().map(|a| (a.id.clone(), world::read_probe(&a.probe, &format!("acc-{}", a.id), &fork, &scratch, &python, pt))).collect();
+                Outcome { exp, fork, report, terminal, vars: readings, acc }
             }));
         }
         let mut out = vec![];
@@ -340,7 +376,7 @@ impl Converger {
     }
 
     fn evidence_of(&self, s: &State, o: &Outcome, adopted: bool) -> Evidence {
-        let after = ObservedReality { iteration: s.iteration, world: String::new(), terminal: o.terminal.clone(), variables: o.vars.clone() };
+        let after = ObservedReality { iteration: s.iteration, world: String::new(), terminal: o.terminal.clone(), variables: o.vars.clone(), acceptance: o.acc.clone() };
         let checks = o.exp.predict.iter().map(|(k, p)| (k.clone(), (*p, o.vars.get(k).and_then(|r| r.holds)))).collect();
         Evidence {
             id: format!("ev-{}", o.exp.id),
@@ -352,7 +388,7 @@ impl Converger {
             after_terminal: (o.terminal.passed, o.terminal.failed),
             checks,
             terminal_predicted: o.exp.predict_terminal.clone(),
-            terminal_observed: terminal_effect(&s.observed.terminal, &o.terminal),
+            terminal_observed: terminal_effect(&s.observed, &after),
             distance_before: s.distance(),
             distance_after: distance(&after, s.lead().map(|c| (c, &s.variables))),
             adopted,
@@ -401,10 +437,11 @@ impl Converger {
 
     pub async fn run(&self) -> Result<State> {
         let ledger = Ledger::open(&self.cfg.state_dir)?;
-        let terminal = TerminalReality::new(&self.cfg.objective, &self.cfg.probe);
+        let mut terminal = TerminalReality::new(&self.cfg.objective, &self.cfg.probe);
+        let identity = terminal.identity();
         let t0 = Instant::now();
         let mut s = match ledger.load() {
-            Some(old) if self.cfg.resume && old.terminal.as_ref().map(|t| &t.fingerprint) == Some(&terminal.fingerprint) => {
+            Some(old) if self.cfg.resume && old.terminal.as_ref().map(|t| t.identity()) == Some(identity.clone()) => {
                 self.say(&format!("resuming run {} at iteration {}", old.run_id, old.iteration));
                 old
             }
@@ -420,9 +457,10 @@ impl Converger {
         let mut reasoner_failures = 0u32;
         loop {
             // Invariant: the terminal reality is immutable.
-            if !s.terminal.as_ref().is_some_and(|t| t.intact() && t.fingerprint == terminal.fingerprint) {
+            if !s.terminal.as_ref().is_some_and(|t| t.intact() && t.identity() == identity) {
                 bail!("terminal reality was altered: runtime invariant violated");
             }
+            terminal = s.terminal.clone().unwrap();
             // Re-measure reality; detect change nobody commissioned.
             let fp = world::fingerprint(&self.cfg.workspace);
             let mut drift = None;
@@ -501,7 +539,12 @@ impl Converger {
             let current = s.distance();
             let mut ranked: Vec<(usize, f64)> = outcomes.iter().enumerate().map(|(i, o)| (i, self.evidence_of(&s, o, false).distance_after)).collect();
             ranked.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
-            let breaks = |o: &Outcome| -> bool { !o.terminal.ran || o.terminal.passed < s.observed.terminal.passed || o.terminal.failing.iter().any(|f| !s.observed.terminal.failing.contains(f)) };
+            let breaks = |o: &Outcome| -> bool {
+                !o.terminal.ran
+                    || o.terminal.passed < s.observed.terminal.passed
+                    || o.terminal.failing.iter().any(|f| !s.observed.terminal.failing.contains(f))
+                    || s.observed.acceptance.iter().any(|(k, r)| r.holds == Some(true) && o.acc.get(k).and_then(|x| x.holds) == Some(false))
+            };
             let changed = |o: &Outcome| world::fingerprint(&o.fork) != s.observed.world;
             let adopt: Option<usize> = if self.cfg.ablate_feedback {
                 outcomes.iter().position(changed)
