@@ -883,6 +883,30 @@ impl<'a> Executor<'a> {
         o
     }
 
+    /// How this node runs a strategy's service, for a build on its workspace
+    /// when the runner is on: the facts of the machinery (entry file, port,
+    /// the gateway's path and payment handling), never what to build.
+    fn deploy_contract(&self, rec: &JobRec) -> String {
+        if !self.cfg.runner.enabled {
+            return String::new();
+        }
+        let route = rec.job.strategy.as_ref().and_then(|s| route_owners(&self.home).into_iter().find(|(_, o)| o == s).map(|(r, _)| r)).or_else(|| {
+            let v: Value = serde_json::from_slice(&std::fs::read(&self.cfg.services_file).ok()?).ok()?;
+            let st = rec.job.strategy.as_deref()?;
+            v["services"].as_object()?.iter().find(|(_, r)| r["strategy"] == st).map(|(n, _)| n.clone())
+        });
+        let at = match (&route, self.cfg.public_base_url.trim().trim_end_matches('/')) {
+            (Some(r), b) if !b.is_empty() => format!("{b}/{r}/"),
+            (Some(r), _) => format!("/{r}/ on the node's gateway"),
+            (None, _) => "the route the node exposes for this strategy".into(),
+        };
+        let entry = &self.cfg.runner.entry;
+        format!(
+            "\n\nHow this node runs the service (machinery facts, not what to build): the service runner starts it from this repository only when a committed executable `{entry}` is at its root and `sh ./checks.sh` passes on that revision; without `{entry}` nothing starts and the public URL answers 503. `{entry}` starts the HTTP service in the foreground, listening on 127.0.0.1 at the port in the environment variable PORT (HOST is 127.0.0.1), as an unprivileged user{}. It is published at {at}: a request for <route>/<path> reaches the service as /<path> (header X-Forwarded-Prefix). Payment is done by the gateway, not the service: on a priced route the gateway answers unpaid requests with the x402 402 terms, verifies and settles the payment, and only then forwards the request without the payment headers, so the service answers every request it receives with the paid result and never returns its own 402. A test in tests/ that starts the service with `{entry}` on a free port and makes a real request to it keeps a revision that does not start or answer from being accepted.",
+            if self.cfg.runner.container { " in the toolbox container (Python 3, Node.js, Rust, git; install dependencies in the script or vendor them)" } else { "" }
+        )
+    }
+
     fn constraints(&self, rec: &JobRec) -> String {
         let mut c = String::from("Standing constraints (binding; set by the node's policy, not negotiable):\n- Work only on this node's own machines. Take no outward action: no messages, accounts, terms, listings, prices, public endpoints, deliveries, payments or transfers. Outward steps are separate actions that the node's policy gate executes after checking them.\n- Do not spend money. Model spend is metered against this job's budget.\n");
         c.push_str(&format!("- Limits this action was cleared under: {}\n", rec.job.limits));
@@ -1039,6 +1063,7 @@ impl<'a> Executor<'a> {
                 };
                 match code {
                     Some((_, url)) => {
+                        let head = format!("{head}{}", self.deploy_contract(&rec));
                         json!({"kind": "code", "repo": {"url": url, "rev": ""}, "goal": self.goal(head, &rec), "budget_usd": (rec.job.budget_usd > 0.0).then_some(rec.job.budget_usd), "needs": self.cfg.needs, "origin": format!("economy:{}", rec.job.id)})
                     }
                     None => {
@@ -1607,6 +1632,22 @@ mod tests {
         assert!(r.artifacts.iter().any(|a| a.ends_with("report.md")));
         assert_eq!(std::fs::read_to_string(e.home.join("artifacts").join(&id).join("report.md")).unwrap(), "# report\nbuilt it");
         assert_eq!(r.outcome()["state"], "done");
+    }
+
+    #[test]
+    fn a_build_on_a_workspace_is_told_how_the_runner_serves_it() {
+        let mut e = env(0.0, &[]);
+        e.cfg.workspace_dir = Some(e.home.join("ws"));
+        e.cfg.runner.enabled = true;
+        e.act(Action::LocalWork { description: "build it".into() });
+        e.tick();
+        let goal = e.router.0.borrow().submitted[0]["goal"].as_str().unwrap().to_string();
+        assert!(goal.contains("executable `serve.sh`") && goal.contains("PORT") && goal.contains("never returns its own 402"), "{goal}");
+        let mut e = env(0.0, &[]);
+        e.cfg.workspace_dir = Some(e.home.join("ws"));
+        e.act(Action::LocalWork { description: "build it".into() });
+        e.tick();
+        assert!(!e.router.0.borrow().submitted[0]["goal"].as_str().unwrap().contains("serve.sh"), "runner off: no contract");
     }
 
     #[test]
