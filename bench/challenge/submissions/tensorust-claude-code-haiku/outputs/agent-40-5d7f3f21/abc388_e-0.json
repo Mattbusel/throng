@@ -1,0 +1,19 @@
+{
+ "answer_text": "The approach is a binary search on K. Feasibility is monotone, since dropping a pair keeps the others valid. For a given K, the K smallest mochi serve as the bottoms-to-be-covered tops and the K largest as bottoms. Pair the i-th smallest with the i-th of the K largest, and check that `2 * A[i] <= A[N-K+i]` for every i. Hand-checking the samples gives 3, 0, and 6, matching the expected outputs. I did not execute the program.\n\n```python\nimport sys\n\ndef main():\n    data = sys.stdin.buffer.read().split()\n    n = int(data[0])\n    a = list(map(int, data[1:1 + n]))\n\n    def check(k):\n        # k smallest as tops, k largest as bottoms, matched in order\n        off = n - k\n        for i in range(k):\n            if 2 * a[i] > a[off + i]:\n                return False\n        return True\n\n    lo, hi = 0, n // 2\n    while lo < hi:\n        mid = (lo + hi + 1) // 2\n        if check(mid):\n            lo = mid\n        else:\n            hi = mid - 1\n    print(lo)\n\nmain()\n```\n\nFinal answer: the program computes the maximum K via binary search with the pairing check described above. Expected outputs: sample 1 \u2192 3, sample 2 \u2192 0, sample 3 \u2192 6 (verified by hand, not by running).\n\n```python\nimport sys\n\ndef main():\n    data = sys.stdin.buffer.read().split()\n    n = int(data[0])\n    a = list(map(int, data[1:1 + n]))\n\n    def check(k):\n        # k smallest as tops, k largest as bottoms, matched in order\n        off = n - k\n        for i in range(k):\n            if 2 * a[i] > a[off + i]:\n                return False\n        return True\n\n    lo, hi = 0, n // 2\n    while lo < hi:\n        mid = (lo + hi + 1) // 2\n        if check(mid):\n            lo = mid\n        else:\n            hi = mid - 1\n    print(lo)\n\nmain()\n```",
+ "arm": "agent:40",
+ "call_errors": 0,
+ "calls": 1,
+ "cost_usd": 0.00120659,
+ "latency_s": 9.6307732,
+ "run_id": "1797249689-313a44",
+ "suite": "lcb-v6-atcoder",
+ "task": "abc388_e",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 8389,
+  "cache_write_tokens": 410,
+  "input_tokens": 2,
+  "output_tokens": 2081
+ }
+}

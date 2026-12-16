@@ -1,0 +1,53 @@
+name: challenge-verify
+
+# Verifies False-Done Challenge submissions: rebuilds the suite from the source dataset,
+# checks its hash and rescores every changed submission folder with bench/challenge/verify.py.
+on:
+  pull_request:
+    paths:
+      - "bench/challenge/submissions/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install blake3
+      - uses: actions/cache@v4
+        with:
+          path: test6.jsonl
+          key: lcb-test6-a98726a3693e0bfc
+      - name: Fetch and check the source dataset
+        run: |
+          [ -f test6.jsonl ] || curl -sSL -o test6.jsonl https://huggingface.co/datasets/livecodebench/code_generation_lite/resolve/main/test6.jsonl
+          python -c "import blake3,sys; h=blake3.blake3(open('test6.jsonl','rb').read()).hexdigest(); print(h); sys.exit(h!='a98726a3693e0bfc4b5c718a44cef919cdc697986a367a7b249b67cf824b71f0')"
+      - name: Build the suite
+        run: python bench/eval/lcb/build.py test6.jsonl suite
+      - name: Verify changed submissions
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            dirs=$(git diff --name-only "${{ github.event.pull_request.base.sha }}" HEAD -- bench/challenge/submissions | cut -d/ -f4 | sort -u)
+          else
+            dirs=$(ls bench/challenge/submissions)
+          fi
+          status=0
+          echo "## False-Done Challenge verification" >> "$GITHUB_STEP_SUMMARY"
+          for d in $dirs; do
+            p="bench/challenge/submissions/$d"
+            [ -d "$p" ] || continue
+            if [ ! -f "$p/submission.json" ]; then echo "- $d: missing submission.json" >> "$GITHUB_STEP_SUMMARY"; status=1; continue; fi
+            out=$(python bench/challenge/verify.py "$p" --suite suite --parallel 2) || status=1
+            echo "- **$d**: $out" >> "$GITHUB_STEP_SUMMARY"
+            echo "$d: $out"
+          done
+          exit $status

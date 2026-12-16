@@ -8,6 +8,8 @@ AI gave everyone a genius. throng gives one person an organization: your own res
 
 **Week one.** In the seven days after its first commit, one person and a throng matched 99.995% of DeepMind's AlphaEvolve result for $1.12, ran an AI-safety study, started choosing their own upgrades from paired evidence, and launched 231 autonomous projects in 27 hours, among them a NASA science proposal, an OS port passing 194 of 194 tests and a deforestation checker that matched Global Forest Watch on 20 of 20 plots. [The full story](https://throng.tensorust.com/#week-one) · [every benchmark, including the ones we lose](docs/benchmarks.md)
 
+**The False-Done Challenge.** Your agent said done. Did the hidden tests agree? Put any model or harness on the public board, rescored by an independent verifier: [enter here](bench/challenge/README.md) · [live board](https://throng.tensorust.com/challenge)
+
 **What comes next** is direction, not a feature list: biologists running a hundred analyses overnight on their own GPU, founders testing ten businesses a week, towns getting the engineering departments they could never hire. The first throngs are forming now. Show the world what yours did: **#throngofone**
 
 - Talk to it in your terminal. It reads, edits, runs your build and tests, and hands back a change only when they pass.
@@ -69,6 +71,7 @@ throng -p "make the failing tests pass" --json   # exit 0 verified, 3 not verifi
 
 - [Details: the engine, swarm patterns, safety](docs/DETAILS.md)
 - [Benchmarks](docs/benchmarks.md)
+- [False-Done Challenge](bench/challenge/README.md)
 - [VS Code extension](editors/vscode)
 - [GitHub Action](https://github.com/Mattbusel/throng-action)
 - [Pricing and the GitHub App](https://throng.tensorust.com)

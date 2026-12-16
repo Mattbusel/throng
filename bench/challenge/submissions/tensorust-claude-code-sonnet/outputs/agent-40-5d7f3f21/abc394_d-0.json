@@ -1,0 +1,19 @@
+{
+ "answer_text": "This is a standard stack-based bracket matching problem. For each character, an opening bracket is pushed onto the stack. A closing bracket must match the top of the stack, or the answer is No. The answer is Yes only if the stack is empty at the end.\n\nI did not run it against the samples. By hand, it gives Yes for `([])<>()`, No for `([<)]>` (`)` meets `<` on top), and No for `())` (the second `)` meets an empty stack).\n\n```python\nimport sys\n\ndef main():\n    s = sys.stdin.readline().strip()\n    pair = {')': '(', ']': '[', '>': '<'}\n    st = []\n    for c in s:\n        if c in pair:\n            if not st or st[-1] != pair[c]:\n                print(\"No\")\n                return\n            st.pop()\n        else:\n            st.append(c)\n    print(\"Yes\" if not st else \"No\")\n\nmain()\n```",
+ "arm": "agent:40",
+ "call_errors": 0,
+ "calls": 1,
+ "cost_usd": 0.0052223,
+ "latency_s": 3.3180039,
+ "run_id": "1797249689-7636f3",
+ "suite": "lcb-v6-atcoder",
+ "task": "abc394_d",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 7723,
+  "cache_write_tokens": 389,
+  "input_tokens": 2,
+  "output_tokens": 289
+ }
+}

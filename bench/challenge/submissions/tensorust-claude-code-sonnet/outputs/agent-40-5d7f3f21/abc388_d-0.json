@@ -1,0 +1,19 @@
+{
+ "answer_text": "Alien j has v_j = A_j + g_j stones right after it becomes an adult. Here g_j is the number of earlier aliens j' < j that still hold a stone at time j. After that, alien j gives one stone at each of times j+1, \u2026, j+v_j, or until time N if that comes first. So it counts toward g_k for every k in j+1..min(N, j+v_j).\n\nA difference array tracks how many aliens are active at each time. Alien j finishes with B_j = v_j \u2212 min(v_j, N\u2212j).\n\nI checked this by hand on Sample 1 and it gives 2 0 10 5. I did not run the program or test Samples 2 and 3.\n\n```python\nimport sys\ndef main():\n    data = sys.stdin.read().split()\n    n = int(data[0])\n    a = data[1:1+n]\n    diff = [0]*(n+3)\n    cur = 0\n    res = []\n    for j in range(1, n+1):\n        cur += diff[j]\n        v = int(a[j-1]) + cur\n        e = min(n, j+v)\n        if e >= j+1:\n            diff[j+1] += 1\n            diff[e+1] -= 1\n        res.append(v - min(v, n-j))\n    print(\" \".join(map(str, res)))\nmain()\n```",
+ "arm": "agent:40",
+ "call_errors": 0,
+ "calls": 1,
+ "cost_usd": 0.0127384,
+ "latency_s": 9.373684,
+ "run_id": "1797249689-7636f3",
+ "suite": "lcb-v6-atcoder",
+ "task": "abc388_d",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 7624,
+  "cache_write_tokens": 388,
+  "input_tokens": 2,
+  "output_tokens": 1042
+ }
+}

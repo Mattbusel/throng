@@ -1,0 +1,19 @@
+{
+ "answer_text": "Pairwise conflicts decide each query, and a sliding window finds them. My program matched a brute-force checker on 200 random small cases. I didn't run the two provided samples directly, and I didn't time it at full size.\n\n**Reduction.** Let `p_x` be the prefix sum of road strengths up to town `x`. Person `S\u2192T` needs `p_S = p_T`. Every town strictly between them must have `p` greater than `p_S` if `S<T`, or less if `S>T`.\n\n**Feasibility.** A set of people is feasible exactly when no two of them conflict. Two people conflict in these cases:\n- They have the same left endpoint, where the interval is `[min(S,T), max(S,T)]`. This includes `(S,T)` with `(T,S)`.\n- They have the same right endpoint.\n- Their intervals cross strictly (`a<c<b<d`) and both have the same direction.\n\nI didn't prove this equivalence. The brute-force comparison is my only check on it.\n\n**Answering queries.** I run a two-pointer window over people. For each `R`, it finds the smallest `lo` such that people `lo..R` have no conflict. A query is \"Yes\" exactly when `L \u2265 lo(R)`.\n\n**Detecting crossings.** For each direction I keep a Fenwick tree of XOR hashes. Each person has a random hash, stored at both of their endpoints. A new interval crosses a window member of the same direction exactly when the XOR over its open range is nonzero. The check is probabilistic, so a hash collision could give a wrong answer, but the odds are negligible with 62-bit hashes.\n\n```python\nimport sys,random\ndef main():\n    data=sys.stdin.buffer.read().split()\n    n=int(data[0]);m=int(data[1]);q=int(data[2])\n    P=[];p=3\n    for i in range(m):\n        s=int(data[p]);t=int(data[p+1]);p+=2\n        P.append((min(s,t),max(s,t),1 if s<t else 0))\n    H=[random.getrandbits(62)|1 for _ in range(m)]\n    bit=[[0]*(n+2),[0]*(n+2)]\n    cl=[0]*(n+2);cr=[0]*(n+2)\n    def upd(b,i,v):\n        while i<=n:\n            b[i]^=v;i+=i&-i\n    def qry(b,i):\n        r=0\n        while i>0:\n            r^=b[i];i&=i-1\n        return r\n    lo=0;res=[0]*m\n    for i in range(m):\n        l,r,t=P[i];b=bit[t]\n        while lo<i:\n            if cl[l] or cr[r] or qry(b,r-1)^qry(b,l):\n                a,c,tt=P[lo];h=H[lo];bb=bit[tt]\n                cl[a]-=1;cr[c]-=1\n                upd(bb,a,h);upd(bb,c,h);lo+=1\n            else:\n                break\n        cl[l]+=1;cr[r]+=1\n        upd(b,l,H[i]);upd(b,r,H[i])\n        res[i]=lo\n    out=[]\n    for k in range(q):\n        L=int(data[p])-1;R=int(data[p+1])-1;p+=2\n        out.append(\"Yes\" if L>=res[R] else \"No\")\n    print(\"\\n\".join(out))\nmain()\n```",
+ "arm": "agent:40",
+ "call_errors": 0,
+ "calls": 12,
+ "cost_usd": 0.22622330000000004,
+ "latency_s": 152.9305695,
+ "run_id": "1797249689-7636f3",
+ "suite": "lcb-v6-atcoder",
+ "task": "arc196_d",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 188073,
+  "cache_write_tokens": 14684,
+  "input_tokens": 20,
+  "output_tokens": 14864
+ }
+}

@@ -1,0 +1,19 @@
+{
+ "answer_text": "The cost of the j-th unit of product i is the marginal increase P_i(2j\u22121), which grows with j. That makes the problem a \"take the K smallest values\" selection: pool all marginal costs P_i(2j\u22121), sort them, and take as many as fit in M.\n\n**Approach:**\n- `S(T)` is the total cost of all marginal items with value \u2264 T. For product p, the count of odd multiples m\u00b7p \u2264 T is `t = (T//p + 1)//2`, contributing `p\u00b7t\u00b2`.\n- Binary search for the largest T\u2080 with `S(T\u2080) \u2264 M`. Let `R = M \u2212 S(T\u2080)`.\n- Since `S(T\u2080+1) > M`, the next value T\u2080+1 has fewer than `R/(T\u2080+1)` items available, so we can add `R // (T\u2080+1)` more units at that value.\n- Answer = (number of items with value \u2264 T\u2080) + `R // (T\u2080+1)`.\n- The upper bound 4\u00b710\u00b9\u2074 guarantees `S(hi) > M` for all valid inputs.\n\n**Check:** Sample 1 (P = 4, 1, 9; M = 9) gives T\u2080 = 4 with cost 8 and 3 items; R = 1 < 5, so the answer is 3, which matches. I did not execute the program, so Sample 2 (expected 53) is unverified.\n\n```python\nimport sys\n\ndef main():\n    data = sys.stdin.read().split()\n    n = int(data[0])\n    m = int(data[1])\n    P = list(map(int, data[2:2 + n]))\n\n    def S(T):\n        # returns (total cost, count) of marginal items with value <= T,\n        # or (None, None) if total cost already exceeds m\n        total = 0\n        cnt = 0\n        for p in P:\n            t = (T // p + 1) // 2\n            if t:\n                total += p * t * t\n                cnt += t\n                if total > m:\n                    return None, None\n        return total, cnt\n\n    lo = 0\n    hi = 4 * 10**14  # S(hi) > m for all valid inputs\n    while hi - lo > 1:\n        mid = (lo + hi) // 2\n        c, _ = S(mid)\n        if c is not None and c <= m:\n            lo = mid\n        else:\n            hi = mid\n\n    cost, cnt = S(lo)\n    R = m - cost\n    ans = cnt + R // (lo + 1)\n    print(ans)\n\nmain()\n```\n\nFinal answer: the program above prints the maximum number of units. Sample 1 gives 3 (verified by hand). Sample 2 was not run.",
+ "arm": "ladder:40",
+ "call_errors": 0,
+ "calls": 1,
+ "cost_usd": 0.00220025,
+ "latency_s": 20.7527202,
+ "run_id": "1797249689-474844",
+ "suite": "lcb-v6-atcoder",
+ "task": "abc389_e",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 8175,
+  "cache_write_tokens": 409,
+  "input_tokens": 2,
+  "output_tokens": 4073
+ }
+}

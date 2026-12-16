@@ -1,0 +1,19 @@
+{
+ "answer_text": "The approach tracks which of the last B squares are reachable as a B-bit state. Each good square shifts the state and ORs in the bits for jump distances A..B. Each bad square clears the state. Long good stretches are handled by precomputing powers of the one-step transition (a linear map over OR), so a stretch of length up to 10^12 costs about 40 applications. A bad interval of length at least B wipes out every reachable square, so the answer is No.\n\nI did not execute the program. I traced sample 1 and sample 2 by hand and they match the expected outputs (Yes and No). Sample 3 is untested.\n\n```python\nimport sys\n\ndef main():\n    data = sys.stdin.read().split()\n    N, M, A, B = int(data[0]), int(data[1]), int(data[2]), int(data[3])\n    intervals = []\n    idx = 4\n    for _ in range(M):\n        L = int(data[idx]); R = int(data[idx + 1]); idx += 2\n        intervals.append((L, R))\n    intervals.sort()\n\n    mask = (1 << B) - 1\n    # bit k of state = reach[p - k], where p is the current square\n    J = 0\n    for i in range(A, B + 1):\n        J |= 1 << (i - 1)\n\n    # one-step transition for a good square, as image of each single bit\n    img = []\n    for j in range(B):\n        v = ((1 << j) << 1) & mask\n        if (1 << j) & J:\n            v |= 1\n        img.append(v)\n\n    def apply(Mx, s):\n        r = 0\n        j = 0\n        while s:\n            if s & 1:\n                r |= Mx[j]\n            s >>= 1\n            j += 1\n        return r\n\n    pows = [img]\n    for _ in range(41):\n        prev = pows[-1]\n        pows.append([apply(prev, prev[j]) for j in range(B)])\n\n    def advance_good(s, g):\n        k = 0\n        while g:\n            if g & 1:\n                s = apply(pows[k], s)\n            g >>= 1\n            k += 1\n        return s\n\n    state = 1  # reach[1] = 1\n    cur = 1\n    for L, R in intervals:\n        # good squares cur+1 .. L-1\n        state = advance_good(state, L - 1 - cur)\n        length = R - L + 1\n        if length >= B:\n            print(\"No\")\n            return\n        for _ in range(length):\n            state = (state << 1) & mask\n        cur = R\n        if state == 0:\n            print(\"No\")\n            return\n\n    state = advance_good(state, N - cur)\n    print(\"Yes\" if state & 1 else \"No\")\n\nmain()\n```\n\nYes",
+ "arm": "ladder:40",
+ "call_errors": 0,
+ "calls": 1,
+ "cost_usd": 0.0027118000000000003,
+ "latency_s": 24.6236167,
+ "run_id": "1797249689-474844",
+ "suite": "lcb-v6-atcoder",
+ "task": "abc388_f",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 8380,
+  "cache_write_tokens": 409,
+  "input_tokens": 2,
+  "output_tokens": 5092
+ }
+}

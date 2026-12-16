@@ -6,7 +6,7 @@ The capacity to build and verify at scale used to belong to whoever could hire. 
 
 A swarm of AI coding agents in your editor, on any lab's model or the GPU under your desk. It researches, builds and checks its own work. Only changes your build and tests passed come back.
 
-**Already done:** 99.995% of DeepMind's AlphaEvolve for $1.12 · built in 7 days, much of it by its own swarms · real bugs fixed on one consumer GPU for $0 · 3x fewer false "done"s than Claude Code on Sonnet. [Every run, including the ones we lose.](https://github.com/Mattbusel/throng/blob/main/docs/benchmarks.md)
+**Already done:** 99.995% of DeepMind's AlphaEvolve for $1.12 · built in 7 days, much of it by its own swarms · real bugs fixed on one consumer GPU for $0 · 2.5x fewer false "done"s than Claude Code on Sonnet. [Every run, including the ones we lose.](https://github.com/Mattbusel/throng/blob/main/docs/benchmarks.md)
 
 ![The chat: the lead fixes three bugs, the engine verifies them, then a swarm of 3 agents adds a function](https://raw.githubusercontent.com/Mattbusel/throng/main/docs/shots/chat/chat.gif)
 

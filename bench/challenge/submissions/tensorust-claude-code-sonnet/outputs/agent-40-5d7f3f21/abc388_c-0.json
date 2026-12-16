@@ -1,0 +1,19 @@
+{
+ "answer_text": "Since the array is sorted, I count pairs with a two-pointer sweep. For each top mochi i, I need the number of mochi j with A_j \u2265 2\u00b7A_i. That is the count of elements from the first index j with 2\u00b7A_i \u2264 A_j to the end. Because A_i \u2265 1, j is automatically different from i. As i increases, j only moves right, so a single pointer works.\n\nCheck on sample 1: A = 2 3 4 4 7 10.\n- i=2: need \u22654, which gives 4 mochi.\n- i=3: need \u22656, which gives 2.\n- i=4: need \u22658, which gives 1.\n- i=4: need \u22658, which gives 1.\n- i=7 needs \u226514 and i=10 needs \u226520, which give 0.\n\nThe total is 4+2+1+1 = 8, which matches the expected output. I did not run the program.\n\n```python\nimport sys\ndef main():\n    data = sys.stdin.read().split()\n    n = int(data[0])\n    a = list(map(int, data[1:1+n]))\n    j = 0\n    total = 0\n    for x in a:\n        while j < n and a[j] < 2 * x:\n            j += 1\n        total += n - j\n    print(total)\nmain()\n```",
+ "arm": "agent:40",
+ "call_errors": 0,
+ "calls": 1,
+ "cost_usd": 0.0063855000000000006,
+ "latency_s": 4.4297495,
+ "run_id": "1797249689-7636f3",
+ "suite": "lcb-v6-atcoder",
+ "task": "abc388_c",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 7635,
+  "cache_write_tokens": 387,
+  "input_tokens": 2,
+  "output_tokens": 407
+ }
+}

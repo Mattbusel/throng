@@ -1,0 +1,19 @@
+{
+ "answer_text": "The program passes all three samples, matches a brute-force enumeration on 150 random small cases (p = 3, 5, 7), and runs in under a second on a 100\u00d7100 input with p = 999999937.\n\n**Approach**\n\n- Over F_p, each zero entry x ranges over F_p^*. Summing x^m over F_p^* gives \u22121 when (p\u22121) | m (including m = 0) and 0 otherwise. So each zero entry contributes \u22121 to the total, and only walks where every zero entry is used a multiple of p\u22121 times survive.\n- **p = 2:** there is exactly one B (every zero becomes 1), so the answer is B\u00b2 mod 2.\n- **p \u2265 3:** the surviving walks of length p are either (a) using no zero entries, giving F^p where F keeps only the nonzero entries, or (b) using one zero entry e exactly p\u22121 times plus one fixed step. Case (b) only contributes for zero diagonal entries (u,u), giving ([i\u2208D]+[j\u2208D])\u00b7F[i][j], where D is the set of u with A_{uu}=0. For p = 3 there is an extra term from zero off-diagonal entries (u,v), giving F[v][u] at position (u,v).\n- The final answer is (\u22121)^K times the sum, where K is the number of zeros, reduced mod p.\n- Matrix powers use repeated squaring with an int64-safe split of one operand, so N = 100 and p up to 10^9 are fast.\n\n**Reading taken:** the problem as stated, with p = 1 (not prime, but allowed by the constraint) producing an all-zero output.\n\n```python\nimport sys\nimport numpy as np\n\n\ndef matmul(X, Y, p):\n    # entries < p < 2^30; split Y so int64 sums stay exact\n    Y0 = Y & 32767\n    Y1 = Y >> 15\n    return (((X @ Y1) % p) * 32768 + (X @ Y0)) % p\n\n\ndef matpow(M, e, p):\n    R = np.eye(M.shape[0], dtype=np.int64) % p\n    B = M % p\n    while e > 0:\n        if e & 1:\n            R = matmul(R, B, p)\n        B = matmul(B, B, p)\n        e >>= 1\n    return R\n\n\ndef fmt(M):\n    return \"\\n\".join(\" \".join(str(int(x)) for x in row) for row in M)\n\n\ndef main():\n    data = sys.stdin.read().split()\n    N, p = int(data[0]), int(data[1])\n    vals = list(map(int, data[2:2 + N * N]))\n    A = np.array(vals, dtype=np.int64).reshape(N, N)\n    if p == 1:\n        print(\"\\n\".join(\" \".join([\"0\"] * N) for _ in range(N)))\n        return\n    if p == 2:\n        # only one B exists: every zero replaced by 1\n        B = np.where(A == 0, 1, A).astype(np.int64)\n        print(fmt(matmul(B, B, 2)))\n        return\n    zero = (A == 0)\n    K = int(zero.sum())\n    F = np.where(zero, 0, A).astype(np.int64)  # fixed (nonzero) entries only\n    total = matpow(F, p, p)\n    # zero diagonal entries u contribute ([i in D] + [j in D]) * F[i][j]\n    D = zero.diagonal().astype(np.int64)\n    total = (total + (D[:, None] + D[None, :]) * F) % p\n    if p == 3:\n        offdiag = ~np.eye(N, dtype=bool)\n        total = (total + (zero & offdiag).astype(np.int64) * F.T) % p\n    if K % 2 == 1:\n        total = (-total) % p\n    print(fmt(total))\n\n\nmain()\n```\n\nNOT DONE is not applicable here: the program passes all three samples.",
+ "arm": "ladder-stress:40",
+ "call_errors": 0,
+ "calls": 21,
+ "cost_usd": 0.017850809999999998,
+ "latency_s": 209.0206124,
+ "run_id": "1797253565-05f2cd",
+ "suite": "lcb-v6-atcoder",
+ "task": "arc190_d",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 254851,
+  "cache_write_tokens": 20752,
+  "input_tokens": 24,
+  "output_tokens": 22299
+ }
+}

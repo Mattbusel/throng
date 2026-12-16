@@ -1,0 +1,19 @@
+{
+ "answer_text": "The approach: build a letter mapping `f` from the position-wise pairs `S[i] -> T[i]`. If a letter maps to two different targets, the answer is -1. Otherwise each non-identity edge costs one operation. Each cycle in the mapping costs one extra operation, which needs a free temporary letter. If no such letter exists, the answer is -1. I checked this by hand against all four samples (4, 0, -1, 4) but did not execute the code.\n\n```python\nimport sys\n\ndef main():\n    data = sys.stdin.read().split()\n    n = int(data[0])\n    S = data[1]\n    T = data[2]\n\n    f = {}\n    for s, t in zip(S, T):\n        if s in f and f[s] != t:\n            print(-1)\n            return\n        f[s] = t\n\n    P = set(f.keys())\n    # nxt over 26 letters: edge x -> f[x] when f[x] != x\n    nxt = [None] * 26\n    edges = 0\n    for x in P:\n        if f[x] != x:\n            nxt[ord(x) - 97] = ord(f[x]) - 97\n            edges += 1\n\n    state = [0] * 26\n    on_cycle = [False] * 26\n    cycles = 0\n    for start in range(26):\n        if state[start] or nxt[start] is None:\n            continue\n        path = []\n        x = start\n        while x is not None and state[x] == 0:\n            state[x] = 1\n            path.append(x)\n            x = nxt[x]\n        if x is not None and state[x] == 1:\n            idx = path.index(x)\n            cycles += 1\n            for y in path[idx:]:\n                on_cycle[y] = True\n        for y in path:\n            state[y] = 2\n\n    if cycles == 0:\n        print(edges)\n        return\n\n    # A temporary letter is needed for each cycle.\n    free = False\n    for c in range(26):\n        ch = chr(97 + c)\n        if ch not in P:\n            free = True\n            break\n        if nxt[c] is not None and not on_cycle[c]:\n            free = True\n            break\n\n    if not free:\n        print(-1)\n    else:\n        print(edges + cycles)\n\nmain()\n```\n\nFinal answer: the program above prints the minimum number of operations, or -1 when it is impossible. It matches the four samples when traced by hand (4, 0, -1, 4).",
+ "arm": "ladder-stress:40",
+ "call_errors": 0,
+ "calls": 2,
+ "cost_usd": 0.006602069999999999,
+ "latency_s": 67.1276205,
+ "run_id": "1797253565-05f2cd",
+ "suite": "lcb-v6-atcoder",
+ "task": "abc399_e",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 11727,
+  "cache_write_tokens": 822,
+  "input_tokens": 4,
+  "output_tokens": 12640
+ }
+}

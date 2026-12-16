@@ -1,0 +1,19 @@
+{
+ "answer_text": "The solution counts Snake numbers in [10, N] with a function f(N), then prints f(R) \u2212 f(L\u22121).\n\nFor a number with n digits and top digit t, the other n\u22121 digits must each be below t. That gives t^(n\u22121) numbers.\n\n- **Shorter lengths:** for each length k from 2 to n\u22121, add the sum over d = 1..9 of d^(k\u22121).\n- **Same length, smaller top digit:** for each top digit t below N's top digit, add t^(n\u22121).\n- **Same length, same top digit t:** walk through N's remaining digits.\n  - At each position with digit s, add min(s, t) \u00b7 t^(remaining digits).\n  - If s \u2265 t, stop, because N's own prefix can no longer be matched.\n  - If the walk finishes without stopping, N itself is a Snake number, so add 1.\n\nI checked this by hand on sample 1 and got f(210) \u2212 f(96) = 49 \u2212 43 = 6, which matches. I did not run the program, so samples 2 and 3 are untested.\n\n```python\ndef f(N):\n    s = str(N)\n    n = len(s)\n    if n < 2:\n        return 0\n    total = 0\n    for k in range(2, n):\n        for d in range(1, 10):\n            total += d ** (k - 1)\n    top = int(s[0])\n    for t in range(1, top):\n        total += t ** (n - 1)\n    t = top\n    rest = s[1:]\n    m = len(rest)\n    ok = True\n    for i, ch in enumerate(rest):\n        c = int(ch)\n        total += min(c, t) * t ** (m - i - 1)\n        if c >= t:\n            ok = False\n            break\n    if ok:\n        total += 1\n    return total\n\nL, R = map(int, input().split())\nprint(f(R) - f(L - 1))\n```",
+ "arm": "agent:40",
+ "call_errors": 0,
+ "calls": 1,
+ "cost_usd": 0.0147994,
+ "latency_s": 10.5677383,
+ "run_id": "1797249689-7636f3",
+ "suite": "lcb-v6-atcoder",
+ "task": "abc387_c",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 7294,
+  "cache_write_tokens": 389,
+  "input_tokens": 2,
+  "output_tokens": 1251
+ }
+}

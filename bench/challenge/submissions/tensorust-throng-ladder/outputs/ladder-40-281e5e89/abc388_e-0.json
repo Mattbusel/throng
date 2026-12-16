@@ -1,0 +1,19 @@
+{
+ "answer_text": "This is a bipartite matching problem where a pair (x, y) is valid when 2x \u2264 y. The best K uses the K smallest mochi as tops and the K largest as bottoms. Feasibility is monotone in K, so I binary search on K and check each candidate by pairing the i-th smallest top with the i-th of the K largest bottoms.\n\nI checked the logic by hand on the samples rather than running the code:\n- Sample 1: K=3 pairs (2,4), (3,7), (4,10), all valid. K=4 would need 4 tops and 4 bottoms from the six mochi, which fails the check, so the answer is 3.\n- Sample 3: K=6 pairs (307,669), (321,678), (330,712), (339,723), (349,785), (392,792), all valid. K=7 fails at the last pair, (422, 792), since 844 > 792, so the answer is 6.\n- Sample 2: K=1 needs 2\u00b7387 = 774 \u2264 389, which fails, so the answer is 0.\n\nThe check is O(K) and the search takes O(log N) steps, so the total cost is about N log N in the worst case, which is fine for N = 5\u00d710^5.\n\n```python\nimport sys\n\ndef main():\n    data = sys.stdin.buffer.read().split()\n    n = int(data[0])\n    a = sorted(map(int, data[1:1 + n]))\n\n    def feasible(k):\n        if k == 0:\n            return True\n        tops = a[:k]\n        bottoms = a[n - k:]\n        return all(2 * x <= y for x, y in zip(tops, bottoms))\n\n    lo, hi = 0, n // 2\n    while lo < hi:\n        mid = (lo + hi + 1) // 2\n        if feasible(mid):\n            lo = mid\n        else:\n            hi = mid - 1\n    print(lo)\n\nmain()\n```\n\nFinal answer: the program prints the maximum K. It gives 3, 0, and 6 on the three samples, based on the hand checks above, not on an executed run.",
+ "arm": "ladder:40",
+ "call_errors": 0,
+ "calls": 1,
+ "cost_usd": 0.00124309,
+ "latency_s": 11.6529485,
+ "run_id": "1797249689-474844",
+ "suite": "lcb-v6-atcoder",
+ "task": "abc388_e",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 8389,
+  "cache_write_tokens": 410,
+  "input_tokens": 2,
+  "output_tokens": 2154
+ }
+}

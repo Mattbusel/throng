@@ -1,0 +1,19 @@
+{
+ "answer_text": "The program passes all three samples (outputs 8, -1, and 369).\n\n**Approach:** Each push that is never popped stays in the final S. Mark those as \"kept\" indices. The non-kept indices between consecutive kept ones must be fully paired by pops, so every gap has even length. That means kept positions alternate parity, starting with an odd index, and the last kept index must have the same parity as N. A two-state DP over parity tracks the best sum, running in O(N).\n\n```python\nimport sys\n\n\ndef main():\n    data = sys.stdin.read().split()\n    n = int(data[0])\n    a = list(map(int, data[1:1 + n]))\n    NEG = float('-inf')\n    # dp[e]: best sum so far, where e is the parity the next kept index must have\n    dp = [NEG, 0]\n    for i in range(1, n + 1):\n        p = i & 1\n        v = a[i - 1]\n        if dp[p] != NEG:\n            cand = dp[p] + v\n            if cand > dp[1 - p]:\n                dp[1 - p] = cand\n    print(dp[(n + 1) & 1])\n\n\nmain()\n```\n\nThe answer is 369 for sample 3 (the third sample output), confirmed by running the program.",
+ "arm": "ladder-stress:40",
+ "call_errors": 0,
+ "calls": 5,
+ "cost_usd": 0.004103859999999999,
+ "latency_s": 30.6619979,
+ "run_id": "1797253565-05f2cd",
+ "suite": "lcb-v6-atcoder",
+ "task": "arc194_a",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 32936,
+  "cache_write_tokens": 4866,
+  "input_tokens": 8,
+  "output_tokens": 5601
+ }
+}

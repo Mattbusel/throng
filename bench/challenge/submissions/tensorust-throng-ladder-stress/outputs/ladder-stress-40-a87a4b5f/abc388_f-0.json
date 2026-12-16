@@ -1,0 +1,19 @@
+{
+ "answer_text": "The program passes all three samples (Yes, No, Yes).\n\n**Approach:** Track which of the last B squares are reachable as a B-bit mask. A good square is reachable if some square at distance A to B behind it is reachable. Bad squares are never reachable, so a bad interval clears the bits it covers, and an all-zero mask means No. Each run of good squares applies the same linear step, so I precompute its 2^k-fold powers (as boolean column images) and apply them by the binary digits of the run length. This handles lengths up to 10^12 with about 40 cheap steps per interval.\n\nFinal answer: the program below.\n\n```python\nimport sys\n\n\ndef main():\n    data = sys.stdin.read().split()\n    N, M, A, B = int(data[0]), int(data[1]), int(data[2]), int(data[3])\n    segs = []\n    idx = 4\n    for _ in range(M):\n        L = int(data[idx]); R = int(data[idx + 1]); idx += 2\n        segs.append((L, R))\n    segs.sort()\n\n    full = (1 << B) - 1\n    maskAB = 0\n    for i in range(A, B + 1):\n        maskAB |= 1 << (i - 1)\n\n    # State s: bit k set <=> square (cur - k) is reachable, k = 0..B-1.\n    def T(s):\n        nb = 1 if (s & maskAB) else 0\n        return ((s << 1) | nb) & full\n\n    def apply_cols(cols, s):\n        r = 0\n        j = 0\n        while s:\n            if s & 1:\n                r |= cols[j]\n            s >>= 1\n            j += 1\n        return r\n\n    def compose(F, G):  # F after G, as column images\n        return [apply_cols(F, G[j]) for j in range(B)]\n\n    col = [T(1 << j) for j in range(B)]\n    powers = [col]\n    for _ in range(42):\n        powers.append(compose(powers[-1], powers[-1]))\n\n    def advance(s, g):\n        k = 0\n        while g and s:\n            if g & 1:\n                s = apply_cols(powers[k], s)\n            g >>= 1\n            k += 1\n        return s\n\n    s = 1\n    cur = 1\n    for L, R in segs:\n        s = advance(s, L - 1 - cur)\n        cur = L - 1\n        if s == 0:\n            print(\"No\")\n            return\n        ln = R - L + 1\n        s = (s << ln) & full\n        cur = R\n        if s == 0:\n            print(\"No\")\n            return\n    s = advance(s, N - 1 - cur)\n    print(\"Yes\" if (s & maskAB) else \"No\")\n\n\nmain()\n```",
+ "arm": "ladder-stress:40",
+ "call_errors": 0,
+ "calls": 5,
+ "cost_usd": 0.00609875,
+ "latency_s": 47.7504443,
+ "run_id": "1797253565-05f2cd",
+ "suite": "lcb-v6-atcoder",
+ "task": "abc388_f",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 34035,
+  "cache_write_tokens": 6798,
+  "input_tokens": 8,
+  "output_tokens": 8796
+ }
+}

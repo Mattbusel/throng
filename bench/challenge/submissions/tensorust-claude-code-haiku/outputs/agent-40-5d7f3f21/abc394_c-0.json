@@ -1,0 +1,19 @@
+{
+ "answer_text": "The loop can be done in one right-to-left pass. Each `A` that has a `W` directly to its left swaps with it (`A` becomes `C`, `W` becomes `A`), and the new `A` is then checked against the character further left. I checked this by hand against all three samples and against `WAWA` and `WWAA`, where it matches a direct simulation of the leftmost-first rule. I did not run the program.\n\n```python\nimport sys\n\ndef main():\n    s = sys.stdin.readline().strip()\n    arr = list(s)\n    n = len(arr)\n    # Scan right to left. If arr[i] is 'A' and arr[i-1] is 'W', the pair\n    # becomes \"AC\": arr[i] -> 'C', arr[i-1] -> 'A'. The new 'A' at i-1 is\n    # then checked against arr[i-2] on the next iteration.\n    for i in range(n - 1, 0, -1):\n        if arr[i] == 'A' and arr[i - 1] == 'W':\n            arr[i] = 'C'\n            arr[i - 1] = 'A'\n    sys.stdout.write(''.join(arr) + \"\\n\")\n\nmain()\n```\n\nThe final answer is the program above. It runs in O(n) time.",
+ "arm": "agent:40",
+ "call_errors": 0,
+ "calls": 1,
+ "cost_usd": 0.0018002399999999998,
+ "latency_s": 17.9682175,
+ "run_id": "1797249689-313a44",
+ "suite": "lcb-v6-atcoder",
+ "task": "abc394_c",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 8504,
+  "cache_write_tokens": 410,
+  "input_tokens": 2,
+  "output_tokens": 3266
+ }
+}

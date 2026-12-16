@@ -1,0 +1,19 @@
+{
+ "answer_text": "The key observation is that alien `k` gives one stone to each later adult event while it has stones, so its gifts run over the consecutive years `k+1, ..., k+S_k` (capped at `N`), where `S_k = A_k + G_k` is its stone count on becoming an adult. `G_j` is the number of earlier aliens still in that window at year `j`, which a difference array tracks in O(N). The final count is `B_j = max(0, S_j - (N - j))`.\n\nI traced the recurrence by hand against all three samples (2 0 10 5; 0 4 7 4 9; 0 2 0 0 0 4 7 10 4 10) and it matches each one. I did not execute the program.\n\n```python\nimport sys\n\ndef main():\n    data = sys.stdin.buffer.read().split()\n    n = int(data[0])\n    A = data[1:1 + n]\n    diff = [0] * (n + 3)\n    cur = 0\n    out = []\n    for j in range(1, n + 1):\n        cur += diff[j]                      # number of earlier aliens still giving at year j\n        S = int(A[j - 1]) + cur             # stones alien j has after becoming adult\n        r = j + S                           # alien j gives during years j+1 .. r\n        if r > n:\n            r = n\n        if S > 0 and r > j:\n            diff[j + 1] += 1\n            diff[r + 1] -= 1\n        b = S - (n - j)                     # gave one stone per year for N-j years, if it had them\n        out.append(b if b > 0 else 0)\n    sys.stdout.write(' '.join(map(str, out)) + '\\n')\n\nmain()\n```",
+ "arm": "agent:40",
+ "call_errors": 0,
+ "calls": 1,
+ "cost_usd": 0.00215926,
+ "latency_s": 18.9139268,
+ "run_id": "1797249689-313a44",
+ "suite": "lcb-v6-atcoder",
+ "task": "abc388_d",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 8426,
+  "cache_write_tokens": 409,
+  "input_tokens": 2,
+  "output_tokens": 3986
+ }
+}

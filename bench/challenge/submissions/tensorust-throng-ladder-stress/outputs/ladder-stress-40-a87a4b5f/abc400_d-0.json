@@ -1,0 +1,19 @@
+{
+ "answer_text": "All four sample inputs produce the expected output (1, 1, 1, 3). I did not test the 1000\u00d71000 worst case for speed. The approach is a 0-1 BFS over cells: walking to an adjacent original road costs 0, and a front kick costs 1 and makes the cells 1 and 2 steps away reachable. The grid is padded by 2 on each side so kicks never index out of bounds.\n\n```python\nimport sys\nfrom collections import deque\n\n\ndef main():\n    data = sys.stdin.read().split()\n    H, W = int(data[0]), int(data[1])\n    rows = data[2:2 + H]\n    A, B, C, D = map(int, data[2 + H:6 + H])\n\n    # Pad by 2 on every side so kicks never index out of the array.\n    W2 = W + 4\n    H2 = H + 4\n    N = H2 * W2\n    road = bytearray(N)    # 1 if the cell is originally a road\n    inside = bytearray(N)  # 1 if the cell is inside the town\n    trans = bytes.maketrans(b'.#', b'\\x01\\x00')\n    ones = b'\\x01' * W\n    for i in range(H):\n        base = (i + 2) * W2 + 2\n        road[base:base + W] = rows[i].encode().translate(trans)\n        inside[base:base + W] = ones\n\n    INF = float('inf')\n    dist = [INF] * N\n    done = bytearray(N)\n    s = (A - 1 + 2) * W2 + (B - 1 + 2)\n    t = (C - 1 + 2) * W2 + (D - 1 + 2)\n\n    dq = deque([s])\n    dist[s] = 0\n    offs = (1, -1, W2, -W2)\n    while dq:\n        u = dq.popleft()\n        if done[u]:\n            continue\n        done[u] = 1\n        d = dist[u]\n        if u == t:\n            break\n        # Walking to adjacent original roads costs 0 kicks.\n        for off in offs:\n            v = u + off\n            if road[v] and dist[v] > d:\n                dist[v] = d\n                dq.appendleft(v)\n        # A front kick costs 1 and makes the cells 1 and 2 steps away reachable.\n        nd = d + 1\n        for off in offs:\n            v1 = u + off\n            if inside[v1]:\n                if dist[v1] > nd:\n                    dist[v1] = nd\n                    dq.append(v1)\n                v2 = v1 + off\n                if inside[v2] and dist[v2] > nd:\n                    dist[v2] = nd\n                    dq.append(v2)\n\n    print(dist[t])\n\n\nmain()\n```\n\nFinal answer: the program above solves the problem. It passes all four sample inputs (outputs 1, 1, 1, 3).",
+ "arm": "ladder-stress:40",
+ "call_errors": 0,
+ "calls": 4,
+ "cost_usd": 0.00751493,
+ "latency_s": 74.4222365,
+ "run_id": "1797253565-05f2cd",
+ "suite": "lcb-v6-atcoder",
+ "task": "abc400_d",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 23413,
+  "cache_write_tokens": 8031,
+  "input_tokens": 6,
+  "output_tokens": 11348
+ }
+}

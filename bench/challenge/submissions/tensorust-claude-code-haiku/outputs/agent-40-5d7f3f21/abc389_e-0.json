@@ -1,0 +1,19 @@
+{
+ "answer_text": "The approach is a binary search on a cost threshold, and the program passes both samples (outputs 3 and 53) and 200 random cases checked against a brute-force greedy. I did not time a maximum-size input (the timing command was blocked for approval). The loop is about 49 passes over N \u2264 2\u00d710^5 items, so it should run in a few seconds, but that is unmeasured.\n\n**Approach:** Buying the j-th unit of product i costs P_i(2j\u22121), and these marginal costs increase with j. So the optimal purchase is the cheapest M-yen worth of these marginal costs. For a threshold T, product i has c = \u230a(\u230aT/P_i\u230b+1)/2\u230b units costing \u2264 T, with total cost P_i\u00b7c\u00b2. I find the largest T whose total cost S(T) fits in M. Every unit of marginal cost T+1 is then equal, so the leftover budget buys \u230a(M\u2212S(T))/(T+1)\u230b more units on top of the count at T. Upper bound 3\u00d710^14 always exceeds the budget.\n\nChoices I made: pure Python with early exit once the running cost exceeds M, rather than numpy, to avoid int64 overflow in P\u00b7c\u00b2.\n\nFinal answer: the program below prints 3 for Sample 1 and 53 for Sample 2.\n\n```python\nimport sys\n\n\ndef main():\n    data = sys.stdin.read().split()\n    n, m = int(data[0]), int(data[1])\n    P = list(map(int, data[2:2 + n]))\n\n    def stats(T):\n        # Total cost and count of all units whose marginal cost is <= T.\n        # Product p's j-th unit costs p*(2j-1), so count c = floor((T//p + 1)/2) and cost p*c^2.\n        s = 0\n        cnt = 0\n        for p in P:\n            c = ((T // p) + 1) // 2\n            if c:\n                cnt += c\n                s += p * c * c\n                if s > m:\n                    return None\n        return s, cnt\n\n    lo, hi = 0, 3 * 10 ** 14  # stats(lo) is affordable; stats(hi) is always over budget\n    while hi - lo > 1:\n        mid = (lo + hi) // 2\n        if stats(mid) is None:\n            hi = mid\n        else:\n            lo = mid\n    s, cnt = stats(lo)\n    # Units with marginal cost lo+1 are the next cheapest; buy as many as the leftover allows.\n    ans = cnt + (m - s) // (lo + 1)\n    print(ans)\n\n\nmain()\n```\n\nFinal answer: 3 (Sample 1), 53 (Sample 2)",
+ "arm": "agent:40",
+ "call_errors": 0,
+ "calls": 6,
+ "cost_usd": 0.005232489999999999,
+ "latency_s": 40.5589839,
+ "run_id": "1797249689-313a44",
+ "suite": "lcb-v6-atcoder",
+ "task": "abc389_e",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 44249,
+  "cache_write_tokens": 6636,
+  "input_tokens": 8,
+  "output_tokens": 6924
+ }
+}

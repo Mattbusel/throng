@@ -1,0 +1,19 @@
+{
+ "answer_text": "The minimum number of flips equals the larger of the two root costs, where each cost is the fewest changes needed to force the root to that value. Each node's cost for a target value is the sum of its two cheapest children's costs for that value, since a majority needs two of three children. I checked this by hand against both samples (it gives 1 and 2). I did not run the program.\n\nThe leaves are the input bits, so the work is O(3^N) with numpy. The root's current value is the one with cost 0, so the answer is the other root cost, which is the larger of the two.\n\n```python\nimport sys\nimport numpy as np\n\ndef main():\n    data = sys.stdin.read().split()\n    n = int(data[0])\n    s = ''.join(data[1:])\n    L = 3 ** n\n    a = np.frombuffer(s.encode(), dtype=np.uint8)[:L].astype(np.int64) - 48\n    # cost to force leaf to 0 / to 1\n    c0 = (a != 0).astype(np.int64)\n    c1 = (a != 1).astype(np.int64)\n    for _ in range(n):\n        c0 = np.sort(c0.reshape(-1, 3), axis=1)[:, :2].sum(axis=1)\n        c1 = np.sort(c1.reshape(-1, 3), axis=1)[:, :2].sum(axis=1)\n    # one of c0, c1 at the root is 0 (the current value); the answer is the other\n    print(int(max(c0[0], c1[0])))\n\nmain()\n```\n\nSample 1 gives root costs (c0, c1) = (1, 0), so the answer is 1. Sample 2 gives (0, 2), so the answer is 2.\n\nFinal answer: the program computes the minimum flips as the larger root cost, obtained by bottom-up dynamic programming over the ternary tree.\n\n```python\nimport sys\nimport numpy as np\n\ndef main():\n    data = sys.stdin.read().split()\n    n = int(data[0])\n    s = ''.join(data[1:])\n    L = 3 ** n\n    a = np.frombuffer(s.encode(), dtype=np.uint8)[:L].astype(np.int64) - 48\n    # cost to force leaf to 0 / to 1\n    c0 = (a != 0).astype(np.int64)\n    c1 = (a != 1).astype(np.int64)\n    for _ in range(n):\n        c0 = np.sort(c0.reshape(-1, 3), axis=1)[:, :2].sum(axis=1)\n        c1 = np.sort(c1.reshape(-1, 3), axis=1)[:, :2].sum(axis=1)\n    # one of c0, c1 at the root is 0 (the current value); the answer is the other\n    print(int(max(c0[0], c1[0])))\n\nmain()\n```",
+ "arm": "ladder-stress:40",
+ "call_errors": 0,
+ "calls": 2,
+ "cost_usd": 0.0026616499999999998,
+ "latency_s": 29.1540374,
+ "run_id": "1797253565-05f2cd",
+ "suite": "lcb-v6-atcoder",
+ "task": "abc391_e",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 11985,
+  "cache_write_tokens": 822,
+  "input_tokens": 4,
+  "output_tokens": 4754
+ }
+}

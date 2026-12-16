@@ -1,0 +1,19 @@
+{
+ "answer_text": "The approach: fix the common sum S. Each known B value b must pair with an A value equal to S \u2212 b, which can come from a known A value or a free slot. Known A values that are not matched can pair with free B slots, and the counts work out automatically. So S works if the number of known B values that cannot be matched to an equal known A value is at most the number of free A slots. Known A and B values must also satisfy S \u2265 max(known A, known B, 0).\n\nFor each pair of distinct known values (a, b), I add min(count_A(a), count_B(b)) to a tally at S = a + b. That tally is exactly the matched count for S. The answer is Yes if the required matches (known B count minus free A count) are at most 0, or if some S \u2265 the lower bound reaches the requirement. This is O(distinct A \u00d7 distinct B), about 4\u00b710\u2076 operations at worst.\n\nI checked the three samples by hand and got Yes, No, No, matching the expected outputs. I did not execute the program.\n\n```python\nimport sys\nfrom collections import Counter\n\ndef main():\n    data = sys.stdin.read().split()\n    n = int(data[0])\n    A = list(map(int, data[1:1 + n]))\n    B = list(map(int, data[1 + n:1 + 2 * n]))\n\n    ca = sum(1 for x in A if x == -1)\n    KA = [x for x in A if x != -1]\n    KB = [x for x in B if x != -1]\n\n    # Known B values that need an A-partner equal to S - b.\n    # Free A slots can cover the ones not matched by a known A value.\n    need = len(KB) - ca\n    if need <= 0:\n        print(\"Yes\")\n        return\n\n    M = max(KA + KB + [0])  # S must be >= every known value\n\n    cA = Counter(KA)\n    cB = Counter(KB)\n    d = {}\n    for a, ma in cA.items():\n        for b, mb in cB.items():\n            S = a + b\n            if S >= M:\n                d[S] = d.get(S, 0) + min(ma, mb)\n\n    ok = any(v >= need for v in d.values())\n    print(\"Yes\" if ok else \"No\")\n\nmain()\n```\n\nFinal answer: the program above implements the criterion. It passes the three samples when checked by hand (Yes, No, No); I did not run it.",
+ "arm": "ladder:40",
+ "call_errors": 0,
+ "calls": 1,
+ "cost_usd": 0.00347943,
+ "latency_s": 36.0311116,
+ "run_id": "1797249689-474844",
+ "suite": "lcb-v6-atcoder",
+ "task": "arc195_b",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 8493,
+  "cache_write_tokens": 409,
+  "input_tokens": 2,
+  "output_tokens": 6625
+ }
+}

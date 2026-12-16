@@ -1,0 +1,19 @@
+{
+ "answer_text": "The approach is a best-first search over the sorted grid. I sorted A, B and C in descending order, so the value only decreases as any index increases. I then popped the largest frontier triple from a heap K times, pushing its three successors and skipping duplicates with a visited set. The K-th popped value is the answer. The heap holds at most about 3K entries.\n\nThe program outputs 31, 30000 and 689589940713840351 on the three samples. It also matched a brute-force check on 200 random small cases. A worst-case input (N=2\u00d710^5, K=5\u00d710^5) ran in about 1.4 s here.\n\n```python\nimport sys\nimport heapq\n\n\ndef main():\n    data = sys.stdin.buffer.read().split()\n    n = int(data[0])\n    k = int(data[1])\n    A = sorted(map(int, data[2:2 + n]), reverse=True)\n    B = sorted(map(int, data[2 + n:2 + 2 * n]), reverse=True)\n    C = sorted(map(int, data[2 + 2 * n:2 + 3 * n]), reverse=True)\n\n    # Value is increasing in each index's variable when indices are sorted descending,\n    # so a best-first frontier search over the (i, j, k) grid yields values in non-increasing order.\n    nn = n * n\n    heap = [(-(A[0] * B[0] + B[0] * C[0] + C[0] * A[0]), 0, 0, 0)]\n    visited = {0}\n    ans = 0\n    for _ in range(k):\n        v, i, j, c = heapq.heappop(heap)\n        ans = -v\n        for ni, nj, nk in ((i + 1, j, c), (i, j + 1, c), (i, j, c + 1)):\n            if ni < n and nj < n and nk < n:\n                key = ni * nn + nj * n + nk\n                if key not in visited:\n                    visited.add(key)\n                    a = A[ni]\n                    b = B[nj]\n                    cc = C[nk]\n                    heapq.heappush(heap, (-(a * b + b * cc + cc * a), ni, nj, nk))\n    sys.stdout.write(str(ans) + \"\\n\")\n\n\nmain()\n```",
+ "arm": "ladder-stress:40",
+ "call_errors": 0,
+ "calls": 6,
+ "cost_usd": 0.00390628,
+ "latency_s": 34.2613178,
+ "run_id": "1797253565-05f2cd",
+ "suite": "lcb-v6-atcoder",
+ "task": "abc391_f",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 46678,
+  "cache_write_tokens": 4465,
+  "input_tokens": 10,
+  "output_tokens": 5091
+ }
+}

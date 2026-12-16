@@ -1,0 +1,19 @@
+{
+ "answer_text": "The program passes both samples (14 and 261339902), agrees with an exhaustive orientation brute force on random small cases, and runs in about 0.5 s at N = 10^6.\n\n**Approach**\n\n- By Hakimi's theorem, a vector d is an in-degree sequence iff the total equals |E| and every vertex subset S has d(S) \u2265 e(S).\n- Write d_i = 1 + e_i for the cycle vertices. The constraints reduce to: every cyclic arc W of the periodic extension has e(W) \u2265 \u22121 and \u03a3_W (e_i \u2212 s_i) \u2264 1, with e_i \u2208 [\u22121, 1+s_i]. The total-sum bounds are implied by including all window lengths of the periodic extension.\n- Each constraint is a Kadane-style running extremum with a 2-state automaton: one state tracks the upper-arc condition, one the lower-arc condition. Together they give 4 states.\n- The cyclic wrap is handled by tracking, for each word, the partial function \"start state \u2192 end state\" over the 4 states. A word is valid iff that function has a fixed point (a periodic allowed run).\n- The set of reachable partial functions is small (about 12), so the DP is a vector times a small matrix per character. Blocks of 10 characters are precomputed to cut Python-loop overhead.\n\n**Choices made**\n\n- I used this exact-count method rather than inclusion\u2013exclusion over fixed points, since the DP counts each word once.\n- The input is read as N followed by the string on the next line.\n\n```python\nimport sys\nimport numpy as np\n\nMOD = 998244353\nDEAD = -1\n\ndef main():\n    data = sys.stdin.read().split()\n    N = int(data[0])\n    s = data[1].strip()\n\n    # states (c, d) with c, d in {0,1}\n    ST = [(c, d) for c in (0, 1) for d in (0, 1)]\n    IDX = {st: i for i, st in enumerate(ST)}\n\n    def letter_fn(t, e):\n        x = e - t\n        g = []\n        for (c, d) in ST:\n            if c + x <= 1 and d - e <= 1:\n                g.append(IDX[(max(c + x, 0), max(d - e, 0))])\n            else:\n                g.append(DEAD)\n        return tuple(g)\n\n    funcs = {t: [letter_fn(t, e) for e in range(-1, 2 + t)] for t in (0, 1)}\n\n    def compose(F, g):\n        return tuple(DEAD if f == DEAD else g[f] for f in F)\n\n    ident = (0, 1, 2, 3)\n    elems = [ident]\n    index = {ident: 0}\n    q = [ident]\n    while q:\n        F = q.pop()\n        for t in (0, 1):\n            for g in funcs[t]:\n                G = compose(F, g)\n                if G not in index:\n                    index[G] = len(elems)\n                    elems.append(G)\n                    q.append(G)\n    K = len(elems)\n\n    M = np.zeros((2, K, K), dtype=np.int64)\n    for t in (0, 1):\n        for a, F in enumerate(elems):\n            for g in funcs[t]:\n                G = compose(F, g)\n                M[t, a, index[G]] += 1\n\n    good = [i for i, F in enumerate(elems)\n            if any(F[j] == j for j in range(4))]\n\n    b = 10\n    P = 1 << b\n    blocks = np.zeros((P, K, K), dtype=np.int64)\n    for val in range(P):\n        mat = np.eye(K, dtype=np.int64)\n        for pos in range(b):\n            bit = (val >> (b - 1 - pos)) & 1\n            mat = mat @ M[bit]\n        blocks[val] = mat\n\n    v = np.zeros(K, dtype=np.int64)\n    v[0] = 1\n    full = N // b\n    pos = 0\n    for _ in range(full):\n        val = int(s[pos:pos + b], 2)\n        v = (v @ blocks[val]) % MOD\n        pos += b\n    while pos < len(s):\n        v = (v @ M[int(s[pos])]) % MOD\n        pos += 1\n\n    ans = 0\n    for i in good:\n        ans += int(v[i])\n    print(ans % MOD)\n\nmain()\n```",
+ "arm": "agent:40",
+ "call_errors": 0,
+ "calls": 5,
+ "cost_usd": 0.04410022,
+ "latency_s": 312.0427255,
+ "run_id": "1797249689-313a44",
+ "suite": "lcb-v6-atcoder",
+ "task": "arc193_b",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 208242,
+  "cache_write_tokens": 59469,
+  "input_tokens": 10,
+  "output_tokens": 60246
+ }
+}

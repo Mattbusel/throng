@@ -1,0 +1,19 @@
+{
+ "answer_text": "Let d = x - y. Then N = d(3y\u00b2 + 3yd + d\u00b2), so d must divide N. Also 3y\u00b2 < N, which gives y < 6e8, and d \u2264 N^(1/3) = 1e6. So I only need to try divisors d of N with d\u00b3 \u2264 N.\n\nFor each such d, I need y > 0 with 3y\u00b2 + 3dy + d\u00b2 = N/d. Solve this by integer square root. Write M = N/d. Then 3y\u00b2 + 3dy + (d\u00b2 \u2212 M) = 0, and the discriminant is 9d\u00b2 \u2212 12(d\u00b2 \u2212 M) = 12M \u2212 3d\u00b2. Then y = (\u22123d + sqrt(disc)) / 6.\n\nLooping d from 1 to 1e6 is fast enough.\n\nCheck with N=1: d=1, M=1, disc=12\u22123=9, sqrt=3, y=(\u22123+3)/6=0. y is not positive, so the answer is \u22121. \u2713.\n\nCheck with N=397: d=1, M=397, disc=4764\u22123=4761=69\u00b2, y=(\u22123+69)/6=11. \u2713\n\n```python\nimport sys\nfrom math import isqrt\n\ndef main():\n    N = int(sys.stdin.readline())\n    d = 1\n    while d * d * d <= N:\n        if N % d == 0:\n            M = N // d\n            disc = 12 * M - 3 * d * d\n            if disc >= 0:\n                s = isqrt(disc)\n                if s * s == disc:\n                    t = s - 3 * d\n                    if t > 0 and t % 6 == 0:\n                        y = t // 6\n                        print(y + d, y)\n                        return\n        d += 1\n    print(-1)\n\nmain()\n```",
+ "arm": "agent:40",
+ "call_errors": 0,
+ "calls": 1,
+ "cost_usd": 0.007683799999999999,
+ "latency_s": 5.3605815,
+ "run_id": "1797249689-7636f3",
+ "suite": "lcb-v6-atcoder",
+ "task": "abc397_d",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 7338,
+  "cache_write_tokens": 389,
+  "input_tokens": 2,
+  "output_tokens": 539
+ }
+}

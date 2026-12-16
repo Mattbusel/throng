@@ -1,0 +1,19 @@
+{
+ "answer_text": "The approach is to compare the leftmost and rightmost greedy matches of B in A.\n\n- The leftmost greedy match gives the smallest possible position for every element of B.\n- The rightmost greedy match gives the largest possible position for every element.\n- Any match lies between these two position by position.\n- So B matches exactly once if the two position lists are identical, and at least twice if they differ.\n- If B doesn't match at all, the answer is No.\n\nI checked this by hand on the samples but didn't run the program. Sample 1 gives leftmost [0,1] and rightmost [2,3], which differ, so Yes. Sample 2 gives [0,1] for both, so No. Sample 3 has no match, so No.\n\n```python\nimport sys\ndef main():\n    data = sys.stdin.read().split()\n    n, m = int(data[0]), int(data[1])\n    A = data[2:2+n]\n    B = data[2+n:2+n+m]\n    L = []\n    j = 0\n    for i in range(n):\n        if j < m and A[i] == B[j]:\n            L.append(i)\n            j += 1\n    if j < m:\n        print(\"No\")\n        return\n    R = []\n    j = m - 1\n    for i in range(n - 1, -1, -1):\n        if j >= 0 and A[i] == B[j]:\n            R.append(i)\n            j -= 1\n    R.reverse()\n    print(\"No\" if L == R else \"Yes\")\nmain()\n```",
+ "arm": "agent:40",
+ "call_errors": 0,
+ "calls": 1,
+ "cost_usd": 0.0098874,
+ "latency_s": 6.1920039,
+ "run_id": "1797249689-7636f3",
+ "suite": "lcb-v6-atcoder",
+ "task": "arc195_a",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 7474,
+  "cache_write_tokens": 389,
+  "input_tokens": 2,
+  "output_tokens": 758
+ }
+}

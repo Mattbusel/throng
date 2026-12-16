@@ -1,0 +1,19 @@
+{
+ "answer_text": "The approach is a binary search on K. For a given K, pair the K smallest mochi with the K largest, matching the i-th smallest with the (N-K+i)-th element. K is feasible if `2*A[i] <= A[N-K+i]` for every i in 0..K-1. Feasibility is monotone in K, so binary search works. Checking sample 3 by hand: K=6 passes and K=7 fails at the pair (422, 792), since 844 > 792, so the answer is 6, which matches. I did not run the program.\n\n```python\nimport sys\n\ndef main():\n    data = sys.stdin.buffer.read().split()\n    n = int(data[0])\n    a = list(map(int, data[1:1 + n]))\n    a.sort()  # already sorted per constraints; sorting is a safe no-op\n\n    def feasible(k):\n        off = n - k\n        for i in range(k):\n            if 2 * a[i] > a[off + i]:\n                return False\n        return True\n\n    lo, hi = 0, n // 2\n    while lo < hi:\n        mid = (lo + hi + 1) // 2\n        if feasible(mid):\n            lo = mid\n        else:\n            hi = mid - 1\n    print(lo)\n\nmain()\n```\n\nAnswer: the maximum K is found by binary search, using the pairing of the K smallest with the K largest mochi.",
+ "arm": "ladder-stress:40",
+ "call_errors": 0,
+ "calls": 2,
+ "cost_usd": 0.0011408899999999999,
+ "latency_s": 14.2317664,
+ "run_id": "1797253565-05f2cd",
+ "suite": "lcb-v6-atcoder",
+ "task": "abc388_e",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 11829,
+  "cache_write_tokens": 821,
+  "input_tokens": 4,
+  "output_tokens": 1716
+ }
+}

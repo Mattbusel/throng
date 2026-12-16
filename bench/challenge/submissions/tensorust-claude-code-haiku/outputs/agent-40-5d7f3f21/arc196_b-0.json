@@ -1,0 +1,19 @@
+{
+ "answer_text": "I worked the problem out by hand and checked it against the three sample cases. I did not run the program.\n\n**Approach**\n\n- Each cell's segment uses some subset of its four edges. A Type-A tile uses one horizontal edge (left or right) and one vertical edge (top or bottom). A Type-B tile uses either both horizontal edges or both vertical edges.\n- Let `x` be the horizontal-edge bit between neighbouring cells in a row, and `y` the vertical-edge bit in a column. Type-A cells flip `x` (or `y`) across them, so each row and each column must contain an even number of A cells. Otherwise the answer is 0.\n- With that parity satisfied, each row has one free bit `r_i` and each column one free bit `c_j`. Writing the prefix parities as `P` (along the row) and `Q` (down the column), each Type-B cell `(i,j)` gives the GF(2) equation `r_i \u2295 c_j = 1 \u2295 P_ij \u2295 Q_ij`.\n- The number of valid placements is `2^(components)` over the bipartite graph of rows and columns joined by B cells, provided all these equations are consistent. Consistency is checked with a DSU that tracks parity. If any equation conflicts, the answer is 0.\n\n**Checks against the samples**\n\n- Case 1: all rows and columns have even A counts. The B-edges form one tree on 6 vertices, so the answer is 2 \u2713.\n- Case 2: row 0 (`BBA`) has an odd A count, so the answer is 0 \u2713.\n- Case 3: all rows and columns have even A counts. The B-edges form one tree on 7 vertices, so the answer is 2 \u2713.\n\nThe total work is O(HW\u00b7\u03b1) per test, and the input is read in one pass.\n\n```python\nimport sys\n\nMOD = 998244353\n\ndef find(par, rel, x):\n    path = []\n    while par[x] != x:\n        path.append(x)\n        x = par[x]\n    acc = 0\n    for node in reversed(path):\n        acc ^= rel[node]\n        rel[node] = acc\n        par[node] = x\n    return x, (rel[path[0]] if path else 0)\n\ndef main():\n    data = sys.stdin.buffer.read().split()\n    t = int(data[0])\n    pos = 1\n    out = []\n    for _ in range(t):\n        H = int(data[pos]); W = int(data[pos + 1]); pos += 2\n        rows = data[pos:pos + H]; pos += H\n        n = H + W\n        par = list(range(n))\n        rel = [0] * n\n        colpar = [0] * W\n        comps = n\n        ok = True\n        for i in range(H):\n            s = rows[i]\n            p = 0\n            for j in range(W):\n                if s[j] == 65:  # 'A'\n                    p ^= 1\n                    colpar[j] ^= 1\n                else:\n                    if ok:\n                        w = 1 ^ p ^ colpar[j]\n                        ra, pa = find(par, rel, i)\n                        rb, pb = find(par, rel, H + j)\n                        if ra == rb:\n                            if (pa ^ pb) != w:\n                                ok = False\n                        else:\n                            par[ra] = rb\n                            rel[ra] = w ^ pa ^ pb\n                            comps -= 1\n            if p:\n                ok = False\n        if any(colpar):\n            ok = False\n        if ok:\n            out.append(str(pow(2, comps, MOD)))\n        else:\n            out.append(\"0\")\n    sys.stdout.write(\"\\n\".join(out) + \"\\n\")\n\nmain()\n```\n\nAnswer for the sample input: 2, 0, 2 (by hand; not executed).",
+ "arm": "agent:40",
+ "call_errors": 0,
+ "calls": 1,
+ "cost_usd": 0.004776989999999999,
+ "latency_s": 40.2594596,
+ "run_id": "1797249689-313a44",
+ "suite": "lcb-v6-atcoder",
+ "task": "arc196_b",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 9029,
+  "cache_write_tokens": 410,
+  "input_tokens": 2,
+  "output_tokens": 9209
+ }
+}

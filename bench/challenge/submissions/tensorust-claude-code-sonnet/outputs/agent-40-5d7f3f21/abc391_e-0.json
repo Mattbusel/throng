@@ -1,0 +1,19 @@
+{
+ "answer_text": "Define cost(node) as the minimum number of changes needed to flip that node's value.\n\n- For a leaf, cost = 1.\n- For an internal node with three children, flipping the node means flipping at least 2 children.\n - Take the children whose value equals the node's current value. Those are the ones that must change.\n - Flipping a child costs cost(child).\n - If the node's value is v, at least 2 children have value v. Flipping the node means making at least 2 of the children with value v become not v, because the majority must drop below 2 of v.\n - Cost = the sum of the 2 smallest costs among the children whose value is v.\n\nCheck on sample 1:\n- Groups 010, 011 and 101 have values 0, 1 and 1.\n- Group 010 has value 0. The children with value 0 are two leaves, so cost = 1+1 = 2.\n- Group 011 has value 1, with two 1-leaves, so cost = 2.\n- Group 101 has value 1, so cost = 2.\n- Root value is 1. The children with value 1 are the 2nd and 3rd groups, with costs 2 and 2, so the sum is 4. That doesn't match the expected 1.\n\nThe mistake is that only one child needs to flip, not two. With 2 of v and 1 of other, flipping one v child makes the counts 1 and 2, so the majority changes. Flipping a node therefore needs the number of v children to drop from at least 2 to at most 1.\n\n- If all 3 children have value v, flip 2 of them (the 2 smallest costs).\n- If exactly 2 children have value v, flip 1 of them (the smallest cost).\n\nCheck on sample 1:\n- Group 010 has value 0 with 2 zeros, so cost = 1.\n- Group 011 has value 1 with 2 ones, so cost = 1.\n- Group 101 has cost 1.\n- Root value is 1, with 2 children of value 1 (cost 1 each), so cost = 1. This matches.\n\nSample 2: 000 has all 3 equal, so cost = 1+1 = 2. This matches.\n\n```python\nimport sys\ndef main():\n    data = sys.stdin.read().split()\n    s = data[1]\n    vals = [int(c) for c in s]\n    costs = [1] * len(vals)\n    while len(vals) > 1:\n        nv = []\n        nc = []\n        for i in range(0, len(vals), 3):\n            v = vals[i:i+3]\n            c = costs[i:i+3]\n            m = 1 if sum(v) >= 2 else 0\n            cs = sorted(c[j] for j in range(3) if v[j] == m)\n            if len(cs) == 3:\n                nc.append(cs[0] + cs[1])\n            else:\n                nc.append(cs[0])\n            nv.append(m)\n        vals, costs = nv, nc\n    print(costs[0])\nmain()\n```\n\nThe answer is the root's cost, which the program prints.",
+ "arm": "agent:40",
+ "call_errors": 0,
+ "calls": 1,
+ "cost_usd": 0.0118625,
+ "latency_s": 7.7428792,
+ "run_id": "1797249689-7636f3",
+ "suite": "lcb-v6-atcoder",
+ "task": "abc391_e",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 7665,
+  "cache_write_tokens": 388,
+  "input_tokens": 2,
+  "output_tokens": 954
+ }
+}

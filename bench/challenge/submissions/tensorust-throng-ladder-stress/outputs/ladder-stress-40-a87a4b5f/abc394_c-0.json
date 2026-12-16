@@ -1,0 +1,19 @@
+{
+ "answer_text": "The earlier program paired each W with any later A, even when other characters sat between them. A W only turns into A and C if the A is directly after it, once earlier replacements are done.\n\nThe correct rule is that a run of k W's followed directly by A becomes `A` followed by k `C`s. For example, `WWWA` becomes `WWAC`, then `WACC`, then `ACCC`. A run of W's followed by anything else stays as it is.\n\nI checked this by hand against the failing input `CCAWCWAC`, and it gives `CCAWCACC`, which is the expected output. I didn't run the program.\n\n```python\nimport sys\n\ndef main():\n    s = sys.stdin.readline().strip()\n    out = []\n    w = 0\n    for c in s:\n        if c == 'W':\n            w += 1\n        elif c == 'A' and w:\n            out.append('A' + 'C' * w)\n            w = 0\n        else:\n            out.append('W' * w + c)\n            w = 0\n    out.append('W' * w)\n    print(''.join(out))\n\nmain()\n```",
+ "arm": "ladder-stress:40",
+ "call_errors": 0,
+ "calls": 3,
+ "cost_usd": 0.02224769,
+ "latency_s": 42.6746271,
+ "run_id": "1797253565-05f2cd",
+ "suite": "lcb-v6-atcoder",
+ "task": "abc394_c",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 17462,
+  "cache_write_tokens": 3853,
+  "input_tokens": 6,
+  "output_tokens": 5421
+ }
+}

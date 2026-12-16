@@ -1,0 +1,19 @@
+{
+ "answer_text": "The solution checks that each letter of S maps to a single letter of T, then counts the non-identity mappings and the cycles among them.\n\n1. Each letter x in S must always line up with the same letter in T. If it doesn't, the answer is -1.\n2. If S equals T, the answer is 0.\n3. If T uses all 26 letters and S differs from T, the answer is -1. Operations only merge letters, so reaching 26 distinct letters would require S to already be a permutation of T. Fixing a cycle would then need a spare letter, and none exists.\n4. Otherwise, count the edges x\u2192y with x\u2260y. Each one costs one operation. Each cycle among these edges costs one extra operation, because it needs a temporary letter to break it. The answer is the number of edges plus the number of cycles.\n\nI checked this by hand against samples 1 and 4:\n- **Sample 1:** the mapping is a\u2192b, f\u2192k, b\u2192c, d\u2192b. It has 4 edges and no cycle, so the answer is 4, which matches.\n- **Sample 4:** the mapping is a\u2192b, b\u2192c, c\u2192a. It has 3 edges and one cycle, so the answer is 3+1=4, which matches.\n\nI did not run the program.\n\n```python\nimport sys\ndef main():\n    data = sys.stdin.read().split()\n    n = int(data[0]); s = data[1]; t = data[2]\n    f = {}\n    for a, b in zip(s, t):\n        if f.setdefault(a, b) != b:\n            print(-1)\n            return\n    if s == t:\n        print(0)\n        return\n    if len(set(t)) == 26:\n        print(-1)\n        return\n    nxt = {a: b for a, b in f.items() if a != b}\n    edges = len(nxt)\n    state = {}\n    cycles = 0\n    for start in nxt:\n        if start in state:\n            continue\n        path = []\n        cur = start\n        while cur in nxt and cur not in state:\n            state[cur] = start\n            path.append(cur)\n            cur = nxt[cur]\n        if cur in state and state[cur] == start and cur in nxt:\n            cycles += 1\n    print(edges + cycles)\nmain()\n```",
+ "arm": "agent:40",
+ "call_errors": 0,
+ "calls": 1,
+ "cost_usd": 0.0141896,
+ "latency_s": 10.014333,
+ "run_id": "1797249689-7636f3",
+ "suite": "lcb-v6-atcoder",
+ "task": "abc399_e",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 7536,
+  "cache_write_tokens": 388,
+  "input_tokens": 2,
+  "output_tokens": 1188
+ }
+}

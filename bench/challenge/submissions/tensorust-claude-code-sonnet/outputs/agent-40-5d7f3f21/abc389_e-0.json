@@ -1,0 +1,19 @@
+{
+ "answer_text": "This is a greedy problem. The k-th unit of product i costs k\u00b2P \u2212 (k\u22121)\u00b2P = (2k\u22121)P, and these marginal costs increase with k. So the best purchase takes every unit whose marginal cost is at most some threshold T.\n\nFor a threshold T, product i contributes k_i = (T // P_i + 1) // 2 units, at a total cost of \u03a3 P_i\u00b7k_i\u00b2.\n\n1. Binary search for the largest T whose total cost is at most M. T never needs to exceed about 9\u00b710\u00b9\u00b3, so I use 10\u00b9\u2074 as the upper bound.\n2. Buy all units with marginal cost at most T.\n3. Spend the leftover money on units with marginal cost exactly T+1. This adds (M \u2212 cost) // (T+1) units. The count can't exceed the number of such units, because cost(T+1) > M.\n\nTo avoid int64 overflow in numpy, I first estimate the cost in floats and reject any T whose estimate exceeds 4\u00b710\u00b9\u2078. I only compute the exact integer cost when the estimate is below that.\n\nI did not run this against the samples.\n\n```python\nimport sys\nimport numpy as np\n\ndef main():\n    data = sys.stdin.read().split()\n    n, m = int(data[0]), int(data[1])\n    P = np.array(data[2:2 + n], dtype=np.int64)\n    Pf = P.astype(np.float64)\n\n    def ks(T):\n        return (T // P + 1) // 2\n\n    def cost(T):\n        k = ks(T)\n        kf = k.astype(np.float64)\n        est = float(np.sum(Pf * kf * kf))\n        if est > 4e18:\n            return None\n        return int(np.sum(P * k * k))\n\n    lo, hi = 0, 10**14\n    while lo < hi:\n        mid = (lo + hi + 1) // 2\n        c = cost(mid)\n        if c is not None and c <= m:\n            lo = mid\n        else:\n            hi = mid - 1\n    T = lo\n    c = cost(T)\n    total = int(np.sum(ks(T)))\n    total += (m - c) // (T + 1)\n    print(total)\n\nmain()\n```",
+ "arm": "agent:40",
+ "call_errors": 0,
+ "calls": 1,
+ "cost_usd": 0.017777300000000003,
+ "latency_s": 13.0342729,
+ "run_id": "1797249689-7636f3",
+ "suite": "lcb-v6-atcoder",
+ "task": "abc389_e",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 7373,
+  "cache_write_tokens": 389,
+  "input_tokens": 2,
+  "output_tokens": 1548
+ }
+}

@@ -1,0 +1,19 @@
+{
+ "answer_text": "The approach: each letter of S must map to one fixed letter of T, otherwise the answer is -1. Those mappings form a functional graph on the 26 letters. Each weakly connected component costs one operation per edge if it is a tree (V-1), and V+1 if it contains a cycle, since one extra move to a temporary letter is needed. A cycle needs a temporary letter outside every cycle and not a fixed letter (one with S=T there), otherwise the answer is -1.\n\nI checked this by hand against all four samples (4, 0, -1, 4) but did not execute the program.\n\n```python\nimport sys\n\ndef main():\n    data = sys.stdin.read().split()\n    n = int(data[0])\n    S = data[1]\n    T = data[2]\n\n    f = [-1] * 26\n    for s, t in zip(S, T):\n        c = ord(s) - 97\n        d = ord(t) - 97\n        if f[c] == -1:\n            f[c] = d\n        elif f[c] != d:\n            print(-1)\n            return\n\n    parent = list(range(26))\n\n    def find(x):\n        while parent[x] != x:\n            parent[x] = parent[parent[x]]\n            x = parent[x]\n        return x\n\n    def union(a, b):\n        ra, rb = find(a), find(b)\n        if ra != rb:\n            parent[ra] = rb\n\n    involved = [False] * 26\n    for c in range(26):\n        if f[c] != -1 and f[c] != c:\n            union(c, f[c])\n            involved[c] = True\n            involved[f[c]] = True\n\n    members = {}\n    for v in range(26):\n        if involved[v]:\n            members.setdefault(find(v), []).append(v)\n\n    ans = 0\n    in_cycle = [False] * 26\n    any_cycle = False\n    for mem in members.values():\n        has_root = any(f[v] == -1 or f[v] == v for v in mem)\n        if has_root:\n            ans += len(mem) - 1\n        else:\n            ans += len(mem) + 1\n            any_cycle = True\n            for v in mem:\n                in_cycle[v] = True\n\n    if any_cycle:\n        usable = any((not in_cycle[z]) and f[z] != z for z in range(26))\n        if not usable:\n            print(-1)\n            return\n\n    print(ans)\n\nmain()\n```\n\nFinal answer: the program above implements the method; it matches samples 1\u20134 when traced by hand (4, 0, -1, 4) but I have not run it.",
+ "arm": "ladder:40",
+ "call_errors": 0,
+ "calls": 1,
+ "cost_usd": 0.00641188,
+ "latency_s": 63.6725151,
+ "run_id": "1797249689-474844",
+ "suite": "lcb-v6-atcoder",
+ "task": "abc399_e",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 8338,
+  "cache_write_tokens": 409,
+  "input_tokens": 2,
+  "output_tokens": 12493
+ }
+}

@@ -1,0 +1,19 @@
+{
+ "answer_text": "The key observation is that alien `j` becomes an adult at time `j` and then gives one stone per year, starting the next year, for as long as it has stones. So if it holds `S_j = A_j + (gifts received at time j)` stones, it is giving during years `j+1` through `min(j+S_j, N)`. Alien `i` receives at time `i` one stone from each earlier alien still in its giving window.\n\nProcessing `i` from 1 to N, I keep a running count of active givers using a difference array:\n- `R_i` = number of active givers at time `i`, so `S_i = A_i + R_i`.\n- `end_i = min(i + S_i, N)`. Alien `i` is active for years `i+1..end_i`.\n- `B_i = S_i - (end_i - i)`, since it gives away `min(S_i, N-i)` stones.\n\nI traced this by hand on all three samples and it matches the expected outputs (2 0 10 5; 0 4 7 4 9; 0 2 0 0 0 4 7 10 4 10). I did not execute the code.\n\n```python\nimport sys\n\ndef main():\n    data = sys.stdin.buffer.read().split()\n    n = int(data[0])\n    a = [int(x) for x in data[1:1 + n]]\n\n    diff = [0] * (n + 3)\n    cur = 0\n    out = [0] * n\n    for i in range(1, n + 1):\n        cur += diff[i]\n        s = a[i - 1] + cur\n        end = i + s\n        if end > n:\n            end = n\n        out[i - 1] = s - (end - i)\n        if end > i:\n            diff[i + 1] += 1\n            diff[end + 1] -= 1\n\n    sys.stdout.write(\" \".join(map(str, out)) + \"\\n\")\n\nmain()\n```\n\nFinal answer (sample 1): `2 0 10 5`",
+ "arm": "ladder:40",
+ "call_errors": 0,
+ "calls": 1,
+ "cost_usd": 0.00207146,
+ "latency_s": 18.6591757,
+ "run_id": "1797249689-474844",
+ "suite": "lcb-v6-atcoder",
+ "task": "abc388_d",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 8426,
+  "cache_write_tokens": 410,
+  "input_tokens": 2,
+  "output_tokens": 3810
+ }
+}

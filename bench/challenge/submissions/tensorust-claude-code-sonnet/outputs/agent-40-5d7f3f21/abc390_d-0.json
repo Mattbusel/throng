@@ -1,0 +1,19 @@
+{
+ "answer_text": "Every operation merges whole bags, so the final state is a set partition of the N bags. Each block's total ends up in one bag of the block, and the other bags in the block are empty. The answer is therefore the number of distinct values of the XOR of block sums over all set partitions of the N elements. That is at most Bell(12) \u2248 4.2M partitions.\n\nI compute this with a DP over bitmasks. Let `f[mask]` be the set of achievable XOR values for partitions of `mask`. The block containing the lowest set bit of `mask` is `sub`, so `f[mask]` is the union over such `sub` of `{S[sub] ^ v : v in f[mask ^ sub]}`. Here `S[sub]` is the sum of the elements in `sub`.\n\nI checked sample 1 by hand and got {0, 12, 14}, which is 3 values and matches. I did not run the program, so samples 2 and 3 are untested, and so is its speed at N = 12.\n\n```python\nimport sys\ndef main():\n    data = sys.stdin.read().split()\n    n = int(data[0])\n    a = list(map(int, data[1:1+n]))\n    full = 1 << n\n    S = [0] * full\n    for m in range(1, full):\n        low = m & -m\n        S[m] = S[m ^ low] + a[low.bit_length() - 1]\n    f = [None] * full\n    f[0] = {0}\n    for mask in range(1, full):\n        low = mask & -mask\n        rest = mask ^ low\n        res = set()\n        s = rest\n        while True:\n            sub = s | low\n            x = S[sub]\n            res.update([x ^ v for v in f[mask ^ sub]])\n            if s == 0:\n                break\n            s = (s - 1) & rest\n        f[mask] = res\n    print(len(f[full - 1]))\nmain()\n```",
+ "arm": "agent:40",
+ "call_errors": 0,
+ "calls": 1,
+ "cost_usd": 0.0158871,
+ "latency_s": 12.0019635,
+ "run_id": "1797249689-7636f3",
+ "suite": "lcb-v6-atcoder",
+ "task": "abc390_d",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 7871,
+  "cache_write_tokens": 389,
+  "input_tokens": 2,
+  "output_tokens": 1354
+ }
+}

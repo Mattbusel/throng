@@ -1,0 +1,12 @@
+{
+ "name": "throng ladder (Haiku, then Sonnet)",
+ "entrant": "Tensorust (baseline)",
+ "url": "https://github.com/Mattbusel/throng",
+ "harness": "throng eval ladder:40",
+ "models": [
+  "claude-code/haiku",
+  "claude-code/sonnet"
+ ],
+ "cost_basis": "total_cost_usd reported by Claude Code at list price; run on a Claude subscription",
+ "date": "2026-12-14"
+}

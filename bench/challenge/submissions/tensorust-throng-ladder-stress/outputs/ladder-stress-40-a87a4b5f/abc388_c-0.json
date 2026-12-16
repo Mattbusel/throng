@@ -1,0 +1,19 @@
+{
+ "answer_text": "The program passes all three samples (outputs 8, 0, 388).\n\nFor each mochi B of size b, every mochi A with size a satisfying 2a \u2264 b can go on top of it. Since 2a \u2264 b is the same as a \u2264 \u230ab/2\u230b, I count those with `bisect_right(a, b // 2)` over the sorted array. A mochi can never pair with itself because sizes are at least 1, so 2a \u2264 b forces a < b. The total runs in O(N log N).\n\n```python\nimport sys\nfrom bisect import bisect_right\n\n\ndef main():\n    data = sys.stdin.read().split()\n    n = int(data[0])\n    a = sorted(map(int, data[1:1 + n]))\n    total = 0\n    for b in a:\n        # a_i * 2 <= b  <=>  a_i <= b // 2\n        total += bisect_right(a, b // 2)\n    print(total)\n\n\nmain()\n```\n\nFinal answer: the program reproduces the sample outputs 8, 0, and 388.",
+ "arm": "ladder-stress:40",
+ "call_errors": 0,
+ "calls": 5,
+ "cost_usd": 0.00243068,
+ "latency_s": 19.8285121,
+ "run_id": "1797253565-05f2cd",
+ "suite": "lcb-v6-atcoder",
+ "task": "abc388_c",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 30618,
+  "cache_write_tokens": 2596,
+  "input_tokens": 8,
+  "output_tokens": 3209
+ }
+}

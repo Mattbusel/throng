@@ -1,0 +1,19 @@
+{
+ "answer_text": "The program passes both samples and matches an exact DP on about 1,000 random cases. It runs in about 1.6 s on a max-size input (N = 10^5) locally.\n\n**Approach**\n\n- A pair's price is the max of three sums, so the total is the maximum over assigning each pair a type X, Y or Z. Equivalently, choose 2K cakes, label each with one type, and require every type's label count to be even. Each cake contributes its value for its label.\n- Without the parity rule, the best choice is simply the top 2K cakes by their best value. The parity rule is what forces deviations from that.\n- Process cakes sorted by best value, descending. The DP state is the parity of each type's count (8 states) and how far the number selected so far deviates from the top-2K baseline, limited to \u00b12. The bound of 2 is an empirical assumption, not a proof. Setting it to 1 failed on random tests, and 2 matched the exact DP on every test I ran.\n\n**Verification**\n\n- Exact brute force over pairings for small N agrees with the labeled-DP reference.\n- 1,000 random cases with N up to 30 (including skewed value distributions) match the exact DP at deviation bound 2.\n\n```python\nimport sys\nimport numpy as np\n\nNEG = -(10 ** 18)\n\n\ndef shift(arr, s):\n    if s == 0:\n        return arr\n    out = np.full_like(arr, NEG)\n    if s == 1:\n        out[:, 1:] = arr[:, :-1]\n    else:\n        out[:, :-1] = arr[:, 1:]\n    return out\n\n\ndef solve_case(N, K, X, Y, Z, R=2):\n    M = np.maximum(np.maximum(X, Y), Z)\n    order = np.argsort(-M, kind='stable')\n    V = np.stack([X, Y, Z])[:, order].tolist()\n    W = 2 * R + 1\n    dp = np.full((8, W), NEG, dtype=np.int64)\n    dp[0, R] = 0\n    idx = [np.arange(8) ^ (1 << t) for t in range(3)]\n    K2 = 2 * K\n    for p in range(N):\n        c = np.maximum(np.maximum(dp[idx[0]] + V[0][p], dp[idx[1]] + V[1][p]),\n                       dp[idx[2]] + V[2][p])\n        if p >= K2:\n            sel = shift(c, 1)\n            skip = dp\n        else:\n            sel = c\n            skip = shift(dp, -1)\n        dp = np.maximum(np.maximum(sel, skip), NEG)\n    return int(dp[0, R])\n\n\ndef main():\n    data = sys.stdin.buffer.read().split()\n    pos = 0\n    T = int(data[pos]); pos += 1\n    out = []\n    for _ in range(T):\n        N = int(data[pos]); K = int(data[pos + 1]); pos += 2\n        arr = np.array(data[pos:pos + 3 * N], dtype=np.int64).reshape(N, 3)\n        pos += 3 * N\n        X = arr[:, 0].copy(); Y = arr[:, 1].copy(); Z = arr[:, 2].copy()\n        out.append(str(solve_case(N, K, X, Y, Z)))\n    sys.stdout.write(\"\\n\".join(out) + \"\\n\")\n\n\nif __name__ == '__main__':\n    main()\n```\n\nThe deviation bound of 2 is the part I'd flag as unproven. It holds on all the tests I ran, but I have not shown it holds for every input.\n\nFinal answer: the program above, which outputs 12 for Sample 1 and 209 / 333 for Sample 2.",
+ "arm": "ladder:40",
+ "call_errors": 0,
+ "calls": 18,
+ "cost_usd": 0.022280900000000003,
+ "latency_s": 320.5913152,
+ "run_id": "1797249689-474844",
+ "suite": "lcb-v6-atcoder",
+ "task": "abc400_g",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 512060,
+  "cache_write_tokens": 24946,
+  "input_tokens": 36,
+  "output_tokens": 24335
+ }
+}

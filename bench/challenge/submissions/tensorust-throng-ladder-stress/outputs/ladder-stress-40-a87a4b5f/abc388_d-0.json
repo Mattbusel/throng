@@ -1,0 +1,19 @@
+{
+ "answer_text": "The program passes all three samples (`2 0 10 5`, `0 4 7 4 9`, `0 2 0 0 0 4 7 10 4 10`).\n\nAlien `j` becomes an adult at time `j` and receives one stone from each adult with at least one stone at that moment, so its count at time `j` is `v_j = A_j + c_j`, where `c_j` is the number of earlier adults still giving. An adult with `v_j` stones gives at times `j+1` through `j+v_j`, so each adult adds one to a difference array over that interval. A running prefix sum gives `c_t` in O(N). Alien `i` finally has `v_i - min(v_i, N - i)` stones, since it gives at most once per remaining year.\n\n```python\nimport sys\n\ndef main():\n    data = sys.stdin.buffer.read().split()\n    n = int(data[0])\n    A = data[1:1 + n]\n    diff = [0] * (n + 2)\n    v = [0] * (n + 1)\n    cur = 0\n    for t in range(1, n + 1):\n        cur += diff[t]\n        vt = int(A[t - 1]) + cur\n        v[t] = vt\n        end = min(n, t + vt)\n        if end >= t + 1:\n            diff[t + 1] += 1\n            diff[end + 1] -= 1\n    out = []\n    for i in range(1, n + 1):\n        out.append(v[i] - min(v[i], n - i))\n    sys.stdout.write(' '.join(map(str, out)) + '\\n')\n\nmain()\n```",
+ "arm": "ladder-stress:40",
+ "call_errors": 0,
+ "calls": 6,
+ "cost_usd": 0.00498025,
+ "latency_s": 37.8341852,
+ "run_id": "1797253565-05f2cd",
+ "suite": "lcb-v6-atcoder",
+ "task": "abc388_d",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 45495,
+  "cache_write_tokens": 5504,
+  "input_tokens": 10,
+  "output_tokens": 6847
+ }
+}

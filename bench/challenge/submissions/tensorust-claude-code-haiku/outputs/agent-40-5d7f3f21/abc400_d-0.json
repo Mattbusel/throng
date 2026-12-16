@@ -1,0 +1,19 @@
+{
+ "answer_text": "The solution passes all four samples (outputs 1, 1, 1, 3) and runs in about 0.66 s on a 1000\u00d71000 all-wall grid.\n\n**Approach:** This is a 0-1 BFS on cells.\n- Stepping to an adjacent road cell costs 0.\n- A front kick costs 1 and lets you reach the cell 1 or 2 steps away in any of the four directions, since both intermediate cells become roads. Those targets are reached at cost 1 regardless of whether they are walls, as long as they are inside the town.\n\nThe grid is padded by 2 cells on each side so kick targets outside the town never index out of range, and those padding cells are marked invalid.\n\nI checked the model against the samples by hand and by running the code. I did not prove the model exact in general. It is the standard reduction for this kind of problem, and it matched every sample.\n\n```python\nimport sys\nfrom collections import deque\n\n\ndef main():\n    data = sys.stdin.read().split()\n    H, W = int(data[0]), int(data[1])\n    S = data[2:2 + H]\n    A, B, C, D = map(int, data[2 + H:6 + H])\n\n    P = 2  # padding so that kicks reaching 2 cells outside never index out of range\n    WW = W + 2 * P\n    N = (H + 2 * P) * WW\n    table = bytes.maketrans(b'.#', b'\\x01\\x00')\n\n    road = bytearray(N)   # 1 if the cell is a road (originally, or cleared by a kick)\n    valid = bytearray(N)  # 1 if the cell is inside the town\n    for i in range(H):\n        base = (i + P) * WW + P\n        road[base:base + W] = S[i].encode().translate(table)\n        valid[base:base + W] = b'\\x01' * W\n\n    INF = 1 << 30\n    dist = [INF] * N\n    done = bytearray(N)\n\n    s = (A - 1 + P) * WW + (B - 1 + P)\n    t = (C - 1 + P) * WW + (D - 1 + P)\n\n    # 0-1 BFS:\n    #  - moving to an adjacent road cell costs 0\n    #  - a front kick costs 1 and lets us step to a cell 1 or 2 steps away\n    #    in a straight line (both cells become roads), so those are reached with cost 1\n    dist[s] = 0\n    dq = deque([s])\n    off1 = (1, -1, WW, -WW)\n    off2 = (1, -1, WW, -WW, 2, -2, 2 * WW, -2 * WW)\n    while dq:\n        u = dq.popleft()\n        if done[u]:\n            continue\n        done[u] = 1\n        if u == t:\n            break\n        d = dist[u]\n        for o in off1:\n            v = u + o\n            if road[v] and dist[v] > d:\n                dist[v] = d\n                dq.appendleft(v)\n        nd = d + 1\n        for o in off2:\n            v = u + o\n            if valid[v] and dist[v] > nd:\n                dist[v] = nd\n                dq.append(v)\n\n    print(dist[t])\n\n\nmain()\n```\n\nFinal answer: the program above is complete and matches all four sample outputs (1, 1, 1, 3).",
+ "arm": "agent:40",
+ "call_errors": 0,
+ "calls": 13,
+ "cost_usd": 0.008419040000000001,
+ "latency_s": 48.8254408,
+ "run_id": "1797249689-313a44",
+ "suite": "lcb-v6-atcoder",
+ "task": "abc400_d",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 89334,
+  "cache_write_tokens": 10870,
+  "input_tokens": 12,
+  "output_tokens": 10701
+ }
+}

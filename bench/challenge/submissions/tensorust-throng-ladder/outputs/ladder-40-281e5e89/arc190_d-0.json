@@ -1,0 +1,19 @@
+{
+ "answer_text": "The program passes all three samples and matches a brute-force enumeration on 300 random small cases (p \u2208 {2, 3, 5, 7}, N \u2264 3). A max-size run (N = 100, p = 999999937) finishes in about 0.2 s.\n\n**Approach.** Write B = A + X, where X is supported on the zero positions. Each entry of B^p is a sum over walks of length p, and the sum over the zero-entry values factors edge by edge. For x ranging over F_p^*, the sum of x^k is \u22121 when (p\u22121) | k (including k = 0) and 0 otherwise.\n\n- **p = 2:** only one B exists (zeros become 1), so the answer is that matrix squared mod 2.\n- **p \u2265 3:** every zero entry contributes a factor \u22121, giving an overall sign (\u22121)^K, where K is the number of zeros. A zero edge can be used 0 or p\u22121 times, and the remaining steps use fixed edges. Let F be A with zeros set to 0 and D the set of indices a with A_aa = 0. Then the sum is:\n  - F^p, from walks using only fixed edges;\n  - plus, for each a \u2208 D, the walks that use the self-loop (a,a) p\u22121 times and one fixed step, which gives F\u00b7E_aa + E_aa\u00b7F (the (p\u22122)\u00b7F_aa term vanishes since F_aa = 0 for a \u2208 D);\n  - plus, when p = 3 only, for each zero off-diagonal (a,b), the term F_ba placed at (a,b).\n\nThen the result is reduced mod p, negated if K is odd. Matrix powers use a 15-bit split so int64 products never overflow.\n\n**Choices I made:** p = 1 is not prime, so I print zeros for it. I also did not verify p = 1 against any reference, since no sample covers it.\n\n```python\nimport sys\nimport numpy as np\n\n\ndef matmul(X, Y, p):\n    # entries of X, Y are < p < 2^30; split Y to keep int64 sums exact\n    Yl = Y & 0x7FFF\n    Yh = Y >> 15\n    r = (X @ Yh) % p\n    return (r * 32768 + (X @ Yl)) % p\n\n\ndef matpow(M, e, p):\n    n = M.shape[0]\n    R = np.eye(n, dtype=np.int64) % p\n    B = M % p\n    while e > 0:\n        if e & 1:\n            R = matmul(R, B, p)\n        B = matmul(B, B, p)\n        e >>= 1\n    return R\n\n\ndef main():\n    data = sys.stdin.read().split()\n    N = int(data[0])\n    p = int(data[1])\n    vals = list(map(int, data[2:2 + N * N]))\n    A = np.array(vals, dtype=np.int64).reshape(N, N)\n\n    if p == 1:\n        for _ in range(N):\n            print(\" \".join([\"0\"] * N))\n        return\n\n    if p == 2:\n        # only one B exists: zeros replaced by 1\n        B = np.where(A == 0, 1, A).astype(np.int64)\n        R = matpow(B, 2, 2)\n        for i in range(N):\n            print(\" \".join(str(int(x)) for x in R[i]))\n        return\n\n    # p odd prime (>= 3)\n    K = int(np.count_nonzero(A == 0))\n    F = A.copy()\n    F[A == 0] = 0  # walks using only fixed entries\n\n    total = matpow(F, p, p)\n\n    # Walks using one zero-edge (a,a) exactly p-1 times plus one fixed step\n    d = (np.diag(A) == 0).astype(np.int64)  # d[a] = 1 if A[a][a] is zero\n    M1 = F * d[None, :]  # column a kept if a in D: F E_aa\n    M2 = F * d[:, None]  # row a kept if a in D: E_aa F\n    total = (total + M1 + M2) % p\n\n    if p == 3:\n        # extra term for off-diagonal zero edges (a,b): E F E = F[b][a] E\n        off = (A == 0) & ~np.eye(N, dtype=bool)\n        M3 = np.where(off, F.T, 0)\n        total = (total + M3) % p\n\n    if K % 2 == 1:\n        total = (-total) % p\n\n    out = []\n    for i in range(N):\n        out.append(\" \".join(str(int(x)) for x in total[i]))\n    print(\"\\n\".join(out))\n\n\nif __name__ == \"__main__\":\n    main()\n```",
+ "arm": "ladder:40",
+ "call_errors": 0,
+ "calls": 12,
+ "cost_usd": 0.012237099999999996,
+ "latency_s": 119.8804893,
+ "run_id": "1797249689-474844",
+ "suite": "lcb-v6-atcoder",
+ "task": "arc190_d",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 151170,
+  "cache_write_tokens": 15439,
+  "input_tokens": 16,
+  "output_tokens": 15272
+ }
+}

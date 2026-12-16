@@ -1,0 +1,19 @@
+{
+ "answer_text": "The program passes all three samples and matches a brute-force DP on 400 random small cases.\n\n**Approach:** Track reachability of the last B squares as a B-bit mask. Moving onto a good square sets the new bit 0 if any square at distance A..B back is reachable. Each good square is a boolean-linear map on that mask, so a run of `g` good squares is the map raised to the power `g`. I precompute the maps for powers of two up to 2^40 and apply them by bits of `g`, so a run of up to 10^12 squares costs about 40 lookups. A bad block shifts the mask by its length (capped at B), and if the mask ever becomes zero the answer is No.\n\nFinal answer: the program prints Yes for samples 1 and 3 and No for sample 2.\n\n```python\nimport sys\n\n\ndef main():\n    data = sys.stdin.read().split()\n    N, M, A, B = int(data[0]), int(data[1]), int(data[2]), int(data[3])\n    intervals = []\n    p = 4\n    for _ in range(M):\n        intervals.append((int(data[p]), int(data[p + 1])))\n        p += 2\n\n    # State: bit k = reachable(current square - k), k in 0..B-1.\n    full = (1 << B) - 1\n    # Good square: new bit0 = OR of bits A-1..B-1 of old state.\n    sel = full & ~((1 << (A - 1)) - 1)\n\n    def good_step(v):\n        s = (v << 1) & full\n        if v & sel:\n            s |= 1\n        return s\n\n    h = (B + 1) // 2\n    hb = B - h\n\n    def make_table(cols):\n        lo = [0] * (1 << h)\n        for t in range(1, 1 << h):\n            low = t & -t\n            idx = low.bit_length() - 1\n            lo[t] = lo[t ^ low] | cols[idx]\n        hi = [0] * (1 << hb)\n        for t in range(1, 1 << hb):\n            low = t & -t\n            idx = low.bit_length() - 1\n            hi[t] = hi[t ^ low] | cols[h + idx]\n        return (lo, hi)\n\n    lowmask = (1 << h) - 1\n\n    def apply(tab, v):\n        lo, hi = tab\n        return lo[v & lowmask] | hi[v >> h]\n\n    # Ptabs[k] = (good step)^(2^k), as boolean-linear maps.\n    gcols = [good_step(1 << k) for k in range(B)]\n    Ptabs = []\n    cur_cols = gcols\n    for _ in range(41):\n        tab = make_table(cur_cols)\n        Ptabs.append(tab)\n        cur_cols = [apply(tab, c) for c in cur_cols]\n\n    def good_power(v, g):\n        k = 0\n        while g:\n            if g & 1:\n                v = apply(Ptabs[k], v)\n                if v == 0:\n                    return 0\n            g >>= 1\n            k += 1\n        return v\n\n    v = 1\n    cur = 1\n    for L, R in intervals:\n        v = good_power(v, L - 1 - cur)\n        if v == 0:\n            print(\"No\")\n            return\n        for _ in range(min(R - L + 1, B)):\n            v = (v << 1) & full\n        if v == 0:\n            print(\"No\")\n            return\n        cur = R\n\n    v = good_power(v, N - cur)\n    print(\"Yes\" if v & 1 else \"No\")\n\n\nmain()\n```\n\nFinal answer: the solution is the program above. It reads N, M, A, B and the intervals, and prints Yes if square N is reachable from square 1, otherwise No.",
+ "arm": "agent:40",
+ "call_errors": 0,
+ "calls": 6,
+ "cost_usd": 0.00840134,
+ "latency_s": 62.7853427,
+ "run_id": "1797249689-313a44",
+ "suite": "lcb-v6-atcoder",
+ "task": "abc388_f",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 53084,
+  "cache_write_tokens": 10961,
+  "input_tokens": 8,
+  "output_tokens": 11355
+ }
+}

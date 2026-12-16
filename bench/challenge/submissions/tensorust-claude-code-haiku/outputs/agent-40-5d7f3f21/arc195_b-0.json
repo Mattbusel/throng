@@ -1,0 +1,19 @@
+{
+ "answer_text": "The program passes all three samples and agrees with a brute-force search on 300 random small cases (N \u2264 3, values in {-1, 0..3}), 183 of which were Yes.\n\n**Approach**\n\nFix the common sum S. Split positions by whether B is fixed (set P, size p) or free (B = -1). Let F be the fixed A values and k the number of -1 entries in A.\n\n- Each fixed-B position needs A = S - B_i exactly. Those values must be matched to F, or be supplied by one of the k free A slots.\n- Free-B positions only need A \u2264 S. So every fixed A value greater than S is a problem, which gives S \u2265 max(F).\n- Also S \u2265 max fixed B, and S \u2265 0.\n- If p \u2264 k, every fixed-B position can take a free A slot, so the answer is Yes.\n- Otherwise at least `need = p - k` fixed-B positions must match a fixed A value. Matching value v in F with fixed B value w gives sum S = v + w, contributing min(count of v in F, count of w in B). The program sums these contributions for each candidate S \u2265 L = max(F \u222a fixed B \u222a {0}) and answers Yes if the best total reaches `need`.\n\nThe number of distinct (v, w) pairs is at most 2000 \u00d7 2000 = 4\u00b710\u2076, so the worst case is a few seconds of pure Python. I did not time it at maximum size.\n\nFinal answer: Yes/No is printed by the program below.\n\n```python\nimport sys\nfrom collections import Counter\n\n\ndef solve(N, A, B):\n    F = [a for a in A if a != -1]\n    k = N - len(F)                      # free slots in A\n    Bf = [b for b in B if b != -1]\n    p = len(Bf)                         # fixed B positions\n    need = p - k                        # fixed-B positions that must take a fixed A value\n    if need <= 0:\n        return True\n    L = max([0] + F + Bf)               # S must be >= every fixed value and >= 0\n    cF = Counter(F)\n    cB = Counter(Bf)\n    items_b = list(cB.items())\n    acc = {}\n    for v, cv in cF.items():\n        for w, cw in items_b:\n            s = v + w\n            if s >= L:\n                c = cv if cv < cw else cw\n                acc[s] = acc.get(s, 0) + c\n    if not acc:\n        return False\n    return max(acc.values()) >= need\n\n\ndef main():\n    data = sys.stdin.read().split()\n    N = int(data[0])\n    A = [int(x) for x in data[1:1 + N]]\n    B = [int(x) for x in data[1 + N:1 + 2 * N]]\n    print(\"Yes\" if solve(N, A, B) else \"No\")\n\n\nif __name__ == \"__main__\":\n    main()\n```\n\nYes",
+ "arm": "agent:40",
+ "call_errors": 0,
+ "calls": 7,
+ "cost_usd": 0.00962445,
+ "latency_s": 58.1792858,
+ "run_id": "1797249689-313a44",
+ "suite": "lcb-v6-atcoder",
+ "task": "arc195_b",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 55695,
+  "cache_write_tokens": 12876,
+  "input_tokens": 8,
+  "output_tokens": 12983
+ }
+}

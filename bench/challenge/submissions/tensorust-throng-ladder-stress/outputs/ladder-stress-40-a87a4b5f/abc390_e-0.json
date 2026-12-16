@@ -1,0 +1,19 @@
+{
+ "answer_text": "The approach is to binary search on the target minimum T. For each vitamin, a 0/1 knapsack gives the maximum amount of that vitamin reachable within each calorie budget. The smallest budget that reaches T for vitamin v is then a `searchsorted` lookup. T is feasible when the three budgets sum to at most X.\n\nChecking Sample 1 by hand: T=3 needs 5 + 5 + 10 = 20 \u2264 25, so it is feasible. T=4 needs vitamin 3 at 4+ units, which is unreachable, so it is infeasible. The answer is 3. Sample 2 has no vitamin-3 food, so any T \u2265 1 is infeasible and the answer is 0. I checked these by hand and did not execute the program.\n\n```python\nimport sys\nimport numpy as np\n\ndef main():\n    data = sys.stdin.read().split()\n    n = int(data[0])\n    X = int(data[1])\n    groups = {1: [], 2: [], 3: []}\n    idx = 2\n    total_a = 0\n    for _ in range(n):\n        v = int(data[idx]); a = int(data[idx + 1]); c = int(data[idx + 2])\n        idx += 3\n        groups[v].append((c, a))\n        total_a += a\n\n    # dp[v][c] = max amount of vitamin v obtainable with total calories <= c\n    dps = {}\n    for v in (1, 2, 3):\n        dp = np.zeros(X + 1, dtype=np.int64)\n        for c, a in groups[v]:\n            if c <= X:\n                dp[c:] = np.maximum(dp[c:], dp[:X + 1 - c] + a)\n        dps[v] = dp\n\n    def feasible(T):\n        if T == 0:\n            return True\n        total = 0\n        for v in (1, 2, 3):\n            # smallest calorie budget giving vitamin v at least T; X+1 if impossible\n            pos = int(np.searchsorted(dps[v], T, side='left'))\n            if pos > X:\n                return False\n            total += pos\n            if total > X:\n                return False\n        return total <= X\n\n    lo, hi = 0, total_a + 1  # lo always feasible, hi always infeasible\n    while hi - lo > 1:\n        mid = (lo + hi) // 2\n        if feasible(mid):\n            lo = mid\n        else:\n            hi = mid\n    print(lo)\n\nmain()\n```\n\nFinal answer: Sample 1 \u2192 3, Sample 2 \u2192 0 (per hand-trace; the program was not executed).",
+ "arm": "ladder-stress:40",
+ "call_errors": 0,
+ "calls": 2,
+ "cost_usd": 0.00211141,
+ "latency_s": 23.0039872,
+ "run_id": "1797253565-05f2cd",
+ "suite": "lcb-v6-atcoder",
+ "task": "abc390_e",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 12061,
+  "cache_write_tokens": 822,
+  "input_tokens": 4,
+  "output_tokens": 3652
+ }
+}

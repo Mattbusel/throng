@@ -1,0 +1,19 @@
+{
+ "answer_text": "Both samples pass (3 and 53). I did not test the large-value edge cases, such as N=1 with P=2\u00b710^9 and M=10^18.\n\n**Approach:** Buying the k-th unit of product i costs (2k\u22121)\u00b7P_i more than the (k\u22121)-th, so the marginal costs are P_i, 3P_i, 5P_i, and so on. Taking the cheapest marginals first is optimal. I binary-search the largest threshold T such that the total cost of all marginals \u2264 T stays within M. Then I add as many marginals of value T+1 as the leftover budget allows. A float pre-check guards against int64 overflow.\n\n```python\nimport sys\nimport numpy as np\n\ndef main():\n    data = sys.stdin.read().split()\n    n, m = int(data[0]), int(data[1])\n    P = np.array(data[2:2 + n], dtype=np.int64)\n    Pf = P.astype(np.float64)\n\n    def evaluate(t):\n        k = (np.int64(t) // P + 1) // 2\n        kf = k.astype(np.float64)\n        approx = float(np.sum(Pf * kf * kf))\n        if approx > 2.5e18:\n            return None\n        exact = int(np.sum(P * k * k))\n        if exact > m:\n            return None\n        return exact, k\n\n    lo, hi = 0, m\n    while lo < hi:\n        mid = (lo + hi + 1) // 2\n        if evaluate(mid) is not None:\n            lo = mid\n        else:\n            hi = mid - 1\n    cost, k = evaluate(lo)\n    count = int(k.sum())\n    print(count + (m - cost) // (lo + 1))\n\nmain()\n```\n\nFinal answer: the program above prints 3 for Sample 1 and 53 for Sample 2.",
+ "arm": "ladder-stress:40",
+ "call_errors": 0,
+ "calls": 11,
+ "cost_usd": 0.00698835,
+ "latency_s": 134.4112795,
+ "run_id": "1797253565-05f2cd",
+ "suite": "lcb-v6-atcoder",
+ "task": "abc389_e",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 94055,
+  "cache_write_tokens": 8441,
+  "input_tokens": 16,
+  "output_tokens": 8716
+ }
+}

@@ -1,0 +1,19 @@
+{
+ "answer_text": "Use the standard two-pointer greedy. Match the smallest K mochi, which are the left half, with the largest K mochi, which are the right half. Start the right pointer at index N//2 and move it forward. For each left index i in the left half, advance j until 2\u00b7A[i] \u2264 A[j]. If such a j exists, count the pair and move both pointers on. If j runs past the end, stop.\n\nChecking sample 1: A = 2 3 4 4 7 10, N//2 = 3, so j starts at 3.\n- i=0 (value 2): A[3]=4 \u2265 4, so count 1 and set j=4.\n- i=1 (value 3): A[4]=7 \u2265 6, so count 2 and set j=5.\n- i=2 (value 4): A[5]=10 \u2265 8, so count 3 and set j=6.\n\nThe count is 3, which matches the expected output.\n\nChecking sample 2: A = 387 388 389, N//2 = 1, so j starts at 1.\n- i=0 (value 387): none of A[1]=388 or A[2]=389 reaches 774, so j runs off the end and the count is 0.\n\nThis also matches. I did not run the program, and I did not check sample 3.\n\n```python\nimport sys\ndef main():\n    d = sys.stdin.read().split()\n    n = int(d[0])\n    a = list(map(int, d[1:1+n]))\n    j = n // 2\n    c = 0\n    for i in range(n // 2):\n        while j < n and a[j] < 2 * a[i]:\n            j += 1\n        if j >= n:\n            break\n        c += 1\n        j += 1\n    print(c)\nmain()\n```",
+ "arm": "agent:40",
+ "call_errors": 0,
+ "calls": 1,
+ "cost_usd": 0.007684700000000001,
+ "latency_s": 4.3441136,
+ "run_id": "1797249689-7636f3",
+ "suite": "lcb-v6-atcoder",
+ "task": "abc388_e",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 7587,
+  "cache_write_tokens": 388,
+  "input_tokens": 2,
+  "output_tokens": 537
+ }
+}

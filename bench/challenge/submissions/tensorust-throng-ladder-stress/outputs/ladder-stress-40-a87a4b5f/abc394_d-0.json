@@ -1,0 +1,19 @@
+{
+ "answer_text": "The deletion rule only removes adjacent pairs `()`, `[]`, `<>`. No two such pairs can overlap, because a closing bracket can never also be an opening bracket. So the rewriting is confluent and the final result doesn't depend on the order of deletions. That means the string can be emptied exactly when a standard stack reduction, which cancels any adjacent matching pair, ends with an empty stack.\n\nChecking the samples by hand:\n- `([])<>()`: `[]` cancels, then `()`, `<>`, `()` cancel. Stack empty, so **Yes**.\n- `([<)]>`: the stack ends as `([<)]>` with no matches, so **No**.\n- `())`: the first `()` cancels and one `)` is left, so **No**.\n\nThis is O(n) with a single stack. I did not run the program; I checked it against the samples by hand.\n\n```python\nimport sys\n\ndef main():\n    s = sys.stdin.read().strip()\n    match = {')': '(', ']': '[', '>': '<'}\n    stack = []\n    for c in s:\n        if c in match:\n            if stack and stack[-1] == match[c]:\n                stack.pop()\n            else:\n                print(\"No\")\n                return\n        else:\n            stack.append(c)\n    print(\"Yes\" if not stack else \"No\")\n\nmain()\n```\n\nAnswer: the string is a colorful bracket sequence exactly when the stack reduction empties it, so the program prints Yes or No accordingly.",
+ "arm": "ladder-stress:40",
+ "call_errors": 0,
+ "calls": 2,
+ "cost_usd": 0.00169081,
+ "latency_s": 19.2813384,
+ "run_id": "1797253565-05f2cd",
+ "suite": "lcb-v6-atcoder",
+ "task": "abc394_d",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 12101,
+  "cache_write_tokens": 822,
+  "input_tokens": 4,
+  "output_tokens": 2810
+ }
+}

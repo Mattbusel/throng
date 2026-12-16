@@ -1,0 +1,19 @@
+{
+ "answer_text": "This program matches a brute-force checker on 3,000 random small cases (N up to 10) and reproduces both sample outputs. I haven't timed it on N = 10^5.\n\n**Approach.** A pair's price is the maximum of three coordinate sums. So the total is the best way to choose 2K cakes and give each one a coordinate (X, Y or Z), as long as each coordinate is used an even number of times. Cakes sharing a coordinate can then be paired up.\n\n1. Take the 2K cakes with the largest `max(x,y,z)` and label each with its best coordinate. If every coordinate count is even, that is the answer.\n2. Otherwise two coordinate counts are odd, so I make a few small changes at the least loss. A change can relabel a chosen cake, drop a chosen cake, or add an unused cake.\n3. Only a small pool of candidates is considered for each kind of change. A DP over (parity of each coordinate count, change in the total number of cakes) picks the best combination.\n\nThe small-pool shortcut is validated only by the brute-force tests, not proven. The tests passed even with a pool of 2 candidates per change type, and the final program uses 6.\n\n```python\nimport sys, heapq\ndef solve(n,k,V):\n    M=6\n    m=[max(v) for v in V]\n    order=sorted(range(n),key=lambda i:-m[i])\n    ch=order[:2*k]; un=order[2*k:]\n    lab={}\n    par=[0,0,0]; total=0\n    for i in ch:\n        v=V[i]; c=v.index(m[i]); lab[i]=c; par[c]^=1; total+=m[i]\n    if par==[0,0,0]: return total\n    pool={}\n    def add(i,opt):\n        pool.setdefault(i,[]).append(opt)\n    for c in range(3):\n        cs=[i for i in ch if lab[i]==c]\n        for d in range(3):\n            if d==c: continue\n            for i in heapq.nsmallest(M,cs,key=lambda i:m[i]-V[i][d]):\n                f=[0,0,0]; f[c]=1; f[d]=1\n                add(i,(tuple(f),0,-(m[i]-V[i][d])))\n        for i in heapq.nsmallest(M,cs,key=lambda i:m[i]):\n            f=[0,0,0]; f[c]=1\n            add(i,(tuple(f),-1,-m[i]))\n    for d in range(3):\n        for j in heapq.nlargest(M,un,key=lambda j:V[j][d]):\n            f=[0,0,0]; f[d]=1\n            add(j,(tuple(f),1,V[j][d]))\n    st={(par[0],par[1],par[2],0):0}\n    for i,opts in pool.items():\n        ns=dict(st)\n        for (a,b,c,dl),g in st.items():\n            for f,dd,gg in opts:\n                key=(a^f[0],b^f[1],c^f[2],dl+dd)\n                val=g+gg\n                if key not in ns or ns[key]<val: ns[key]=val\n        st=ns\n    return total+st[(0,0,0,0)]\ndef main():\n    data=sys.stdin.buffer.read().split(); p=0\n    t=int(data[p]); p+=1; out=[]\n    for _ in range(t):\n        n=int(data[p]); k=int(data[p+1]); p+=2\n        V=[]\n        for i in range(n):\n            V.append((int(data[p]),int(data[p+1]),int(data[p+2]))); p+=3\n        out.append(solve(n,k,V))\n    print(\"\\n\".join(map(str,out)))\nif __name__==\"__main__\": main()\n```",
+ "arm": "agent:40",
+ "call_errors": 0,
+ "calls": 10,
+ "cost_usd": 0.19502,
+ "latency_s": 113.1457308,
+ "run_id": "1797249689-7636f3",
+ "suite": "lcb-v6-atcoder",
+ "task": "abc400_g",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 153640,
+  "cache_write_tokens": 12640,
+  "input_tokens": 18,
+  "output_tokens": 12906
+ }
+}

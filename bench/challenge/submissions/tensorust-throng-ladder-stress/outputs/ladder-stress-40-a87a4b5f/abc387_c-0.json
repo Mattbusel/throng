@@ -1,0 +1,19 @@
+{
+ "answer_text": "The counter is a digit DP: count the snake numbers in `[1, N]`, then answer `f(R) - f(L-1)`. It matches all three samples (6, 2025, and 221852052834757). It also agreed with a brute-force count on 300 random ranges up to 5000.\n\n```python\nimport sys\n\ndef f(N):\n    # count snake numbers in [1, N]\n    if N < 10:\n        return 0\n    s = str(N)\n    n = len(s)\n    D = [int(c) for c in s]\n    total = 0\n    # all shorter lengths k (2..n-1): top digit t in 1..9, rest in 0..t-1\n    for k in range(2, n):\n        total += sum(t ** (k - 1) for t in range(1, 10))\n    # length n, top digit strictly below D[0]\n    for t in range(1, D[0]):\n        total += t ** (n - 1)\n    # length n, top digit equal to D[0], follow the tight prefix\n    T = D[0]\n    ok = True\n    for i in range(1, n):\n        rem = n - i - 1\n        lim = min(D[i] - 1, T - 1)\n        if lim >= 0:\n            total += (lim + 1) * T ** rem\n        if D[i] < T:\n            continue\n        ok = False\n        break\n    if ok:\n        total += 1  # N itself is a snake number\n    return total\n\ndef main():\n    L, R = map(int, sys.stdin.read().split())\n    print(f(R) - f(L - 1))\n\nif __name__ == \"__main__\":\n    main()\n```\n\nI used the reading of \"strictly larger than every other digit\" as: the top digit must be greater than each of the remaining digits, with 0 allowed as a lower digit.\n\nFinal answer: the program prints 6 for sample 1, 2025 for sample 2, and 221852052834757 for sample 3.",
+ "arm": "ladder-stress:40",
+ "call_errors": 0,
+ "calls": 7,
+ "cost_usd": 0.00463741,
+ "latency_s": 121.3688079,
+ "run_id": "1797253565-05f2cd",
+ "suite": "lcb-v6-atcoder",
+ "task": "abc387_c",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 67931,
+  "cache_write_tokens": 5306,
+  "input_tokens": 14,
+  "output_tokens": 5791
+ }
+}

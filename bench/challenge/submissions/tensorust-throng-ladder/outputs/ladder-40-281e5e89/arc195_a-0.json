@@ -1,0 +1,19 @@
+{
+ "answer_text": "The approach is to find the leftmost greedy embedding L and the rightmost greedy embedding R of B in A. If either doesn't exist, the answer is No. Otherwise the answer is Yes exactly when L \u2260 R.\n\n**Why this works:** L is componentwise the smallest valid position tuple and R is componentwise the largest. If L = R, every embedding p satisfies L \u2264 p \u2264 R, so p = L and there is only one. If L \u2260 R, those two are distinct embeddings. This runs in O(N + M).\n\nI checked the three samples by hand: L and R are (1,2) and (3,4) for sample 1 (Yes), (1,2) and (1,2) for sample 2 (No), and the leftmost greedy fails for sample 3 (No). I did not run the code.\n\n```python\nimport sys\n\ndef main():\n    data = sys.stdin.read().split()\n    n, m = int(data[0]), int(data[1])\n    A = data[2:2 + n]\n    B = data[2 + n:2 + n + m]\n\n    # Leftmost greedy embedding: positions of B matched earliest.\n    L = []\n    j = 0\n    for i in range(n):\n        if j < m and A[i] == B[j]:\n            L.append(i)\n            j += 1\n    if j < m:\n        print(\"No\")\n        return\n\n    # Rightmost greedy embedding: positions of B matched latest.\n    R = []\n    j = m - 1\n    for i in range(n - 1, -1, -1):\n        if j >= 0 and A[i] == B[j]:\n            R.append(i)\n            j -= 1\n    R.reverse()\n    # R is guaranteed to exist since L exists.\n\n    print(\"Yes\" if L != R else \"No\")\n\nmain()\n```\n\nFinal answer: the program compares the leftmost and rightmost greedy embeddings of B in A and prints Yes if they differ, otherwise No.",
+ "arm": "ladder:40",
+ "call_errors": 0,
+ "calls": 1,
+ "cost_usd": 0.00091966,
+ "latency_s": 7.6346874,
+ "run_id": "1797249689-474844",
+ "suite": "lcb-v6-atcoder",
+ "task": "arc195_a",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 8276,
+  "cache_write_tokens": 411,
+  "input_tokens": 2,
+  "output_tokens": 1509
+ }
+}

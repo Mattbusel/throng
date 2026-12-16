@@ -1,0 +1,19 @@
+{
+ "answer_text": "The program passes all four samples (outputs 1, 1, 1, 3). I did not test timing on a 1000\u00d71000 grid.\n\nThe approach is a layered shortest-path search where the cost is the number of front kicks:\n\n- **Cost 0:** move to an adjacent cell that is an original road. Each level first floods these moves.\n- **Cost 1:** a kick from any reached cell reaches the cells 1 and 2 steps away in each of the four directions, walls included, since those cells become roads.\n- The grid is padded by 2 cells of \"outside\" on every side so kicks never wrap or leave the town.\n\nEach cell is expanded once, so the work is about 12 neighbour checks per cell.\n\n```python\nimport sys\n\n\ndef main():\n    data = sys.stdin.read().split()\n    H, W = int(data[0]), int(data[1])\n    rows = data[2:2 + H]\n    A, B, C, D = map(int, data[2 + H:6 + H])\n\n    # Padded grid: 2 cells of \"outside\" on every side so kicks never wrap.\n    W2 = W + 4\n    N = (H + 4) * W2\n    g = [2] * N  # 0 = road, 1 = wall, 2 = outside town\n    for i in range(H):\n        base = (i + 2) * W2 + 2\n        row = rows[i]\n        for j in range(W):\n            g[base + j] = 0 if row[j] == '.' else 1\n\n    start = (A + 1) * W2 + (B + 1)\n    target = (C + 1) * W2 + (D + 1)\n\n    INF = 1 << 30\n    dist = [INF] * N\n    dist[start] = 0\n    dirs = (1, -1, W2, -W2)\n\n    cur = [start]\n    level = 0\n    while cur:\n        # 0-cost closure: walk over original roads. Walls are only usable\n        # when they were reached by a kick (they are in the frontier).\n        lvl = list(cur)\n        stack = list(cur)\n        while stack:\n            u = stack.pop()\n            for d in dirs:\n                v = u + d\n                if g[v] == 0 and dist[v] > level:\n                    dist[v] = level\n                    stack.append(v)\n                    lvl.append(v)\n\n        if dist[target] <= level:\n            print(level)\n            return\n\n        # 1-cost: a front kick from u reaches the cells 1 and 2 steps away.\n        nl = level + 1\n        nxt = []\n        for u in lvl:\n            for d in dirs:\n                v = u + d\n                if g[v] == 2:\n                    continue\n                if dist[v] > nl:\n                    dist[v] = nl\n                    nxt.append(v)\n                v2 = v + d\n                if g[v2] != 2 and dist[v2] > nl:\n                    dist[v2] = nl\n                    nxt.append(v2)\n        cur = nxt\n        level = nl\n\n    print(dist[target])\n\n\nmain()\n```\n\nFinal answer: the program above prints 1, 1, 1, 3 on samples 1\u20134, matching the expected outputs.",
+ "arm": "ladder:40",
+ "call_errors": 0,
+ "calls": 4,
+ "cost_usd": 0.00950772,
+ "latency_s": 64.8949395,
+ "run_id": "1797249689-474844",
+ "suite": "lcb-v6-atcoder",
+ "task": "abc400_d",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 40222,
+  "cache_write_tokens": 12597,
+  "input_tokens": 6,
+  "output_tokens": 13171
+ }
+}

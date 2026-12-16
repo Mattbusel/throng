@@ -123,6 +123,8 @@ All runs use `throng eval` with 30 AtCoder medium and hard problems (stdin/stdou
 | throng `ladder-stress:40`, first version (60 s kit cap) | 26/30 (86.7%) | 30 | 4/30 (13.3%) | 0.0104 | 0.0120 | 49 |
 | throng `ladder-stress:40` (cases bounded at 40 s) | 28/30 (93.3%) | 30 | 2/30 (6.7%) | 0.0106 | 0.0114 | 67 |
 
+Correction (Dec 16 2026): the independent verifier in `bench/challenge/` rescored every answer. Claude Code + sonnet is 25/30 with 5 false "done"s: its abc390_d answer is correct (about 4 s) but hit the 10 s limit under load in this run. The other rows are unchanged. The live, rescored board is the [False-Done Challenge](../bench/challenge/README.md).
+
 Paired with Claude Code + sonnet on the same 30 tasks: `ladder-stress` won 4 and lost 0 (sign test p = 0.125). It had 2 false "done"s to sonnet's 6, at $0.32 against $0.96 in total. That is 3.5x less per task passed.
 
 What the numbers say:

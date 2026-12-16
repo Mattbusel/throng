@@ -1,0 +1,19 @@
+{
+ "answer_text": "The solution scans the string from right to left and tracks whether the character just to the right is an available \"A\" token.\n\n- An `A` makes the position a token.\n- A `W` directly left of a token becomes `A`, and that token becomes `C`. The `W`'s own position then becomes the token for characters further left.\n- A `W` with no token to its right stays `W`.\n- Any other character (a `C`) breaks the chain.\n\nI checked this against a brute-force simulation of the stated procedure on 50,000 random strings of length up to 14 with no mismatches. It reproduces all three samples (`ACCAC`, `ACC`, `WWWWW`). A 300,000-character input runs in about 0.01 s. I ran the checks with `python -c` only, so I did not run the final file as a standalone script.\n\n```python\nimport sys\n\ndef main():\n    s = sys.stdin.readline().strip()\n    out = list(s)\n    tok = False  # whether the character immediately to the right is an available A-token\n    for i in range(len(s) - 1, -1, -1):\n        c = s[i]\n        if c == 'A':\n            tok = True\n        elif c == 'W':\n            if tok:\n                out[i + 1] = 'C'  # the token to the right is consumed by this W\n                out[i] = 'A'      # this W becomes A, a new token for characters further left\n            else:\n                out[i] = 'W'\n        else:\n            tok = False\n    sys.stdout.write(''.join(out) + '\\n')\n\nmain()\n```\n\nFinal answer: the program above, which passes all three samples and matches brute force on random tests.",
+ "arm": "ladder:40",
+ "call_errors": 0,
+ "calls": 9,
+ "cost_usd": 0.008980740000000001,
+ "latency_s": 58.6457981,
+ "run_id": "1797249689-474844",
+ "suite": "lcb-v6-atcoder",
+ "task": "abc394_c",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 129034,
+  "cache_write_tokens": 11338,
+  "input_tokens": 18,
+  "output_tokens": 10842
+ }
+}

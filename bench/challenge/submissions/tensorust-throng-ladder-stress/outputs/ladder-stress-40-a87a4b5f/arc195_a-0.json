@@ -1,0 +1,19 @@
+{
+ "answer_text": "The count of matching subsequences only needs to be compared against 2, but a direct DP over (position, prefix length) is O(NM), too slow for N = 2\u00d710^5. Instead I use the leftmost and rightmost greedy embeddings of B in A.\n\n**Why this works:** Let L be the greedy leftmost embedding (earliest positions for B_1..B_M) and R the greedy rightmost embedding (latest positions). Every embedding p satisfies L_j \u2264 p_j \u2264 R_j for all j. If L = R, every embedding is forced to equal L, so there is exactly one. If L \u2260 R, then L and R are two distinct embeddings. So the answer is Yes iff a match exists and L \u2260 R. Both greedy passes are O(N + M).\n\n**Checking the samples by hand:**\n- Sample 1: L = (1, 2), R = (3, 4), they differ \u2192 Yes.\n- Sample 2: L = (1, 2), R = (1, 2), equal \u2192 No.\n- Sample 3: the leftmost greedy fails to match B = (2, 1) \u2192 No.\n\n```python\nimport sys\n\ndef main():\n    data = sys.stdin.read().split()\n    n, m = int(data[0]), int(data[1])\n    A = data[2:2 + n]\n    B = data[2 + n:2 + n + m]\n\n    # Leftmost greedy embedding\n    L = []\n    j = 0\n    for i in range(n):\n        if j < m and A[i] == B[j]:\n            L.append(i)\n            j += 1\n    if len(L) < m:\n        print(\"No\")\n        return\n\n    # Rightmost greedy embedding\n    R = []\n    j = m - 1\n    for i in range(n - 1, -1, -1):\n        if j >= 0 and A[i] == B[j]:\n            R.append(i)\n            j -= 1\n    R.reverse()\n\n    print(\"Yes\" if L != R else \"No\")\n\nmain()\n```\n\nI did not run this program; the sample checks above were done by hand.\n\nFinal answer: the program compares the leftmost and rightmost greedy embeddings of B in A and prints Yes exactly when they differ.",
+ "arm": "ladder-stress:40",
+ "call_errors": 0,
+ "calls": 2,
+ "cost_usd": 0.00149883,
+ "latency_s": 17.6581568,
+ "run_id": "1797253565-05f2cd",
+ "suite": "lcb-v6-atcoder",
+ "task": "arc195_a",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 11603,
+  "cache_write_tokens": 822,
+  "input_tokens": 4,
+  "output_tokens": 2436
+ }
+}

@@ -1,0 +1,19 @@
+{
+ "answer_text": "The three vitamins are independent except through the shared calorie budget, so the problem splits into three separate knapsacks.\n\n**Approach**\n\n- For each vitamin `v`, compute `g_v[c]`, the maximum amount of vitamin `v` obtainable with at most `c` calories, using a 0/1 knapsack over only that vitamin's foods. Each `g_v` is non-decreasing in `c`.\n- Binary search on the target `T`. `T` is feasible if, for each vitamin, the minimum calories needed to reach `T` (the first index where `g_v[c] >= T`) sum to at most `X`.\n- Feasibility is monotone in `T`, so binary search finds the maximum. The upper bound is `min_v g_v[X]`.\n- The knapsack is vectorized with numpy: N items, each an O(X) update, about 2.5\u00b710^7 operations in total.\n\n**Checks against the samples**\n\n- Sample 1: for `T=3`, the calorie costs are 5 (vitamin 1), 5 (vitamin 2) and 10 (vitamin 3), totaling 20 \u2264 25, so `T=3` is feasible. For `T=4`, vitamin 3 needs 15 calories (2+3) and vitamin 2 needs 10, so the total is 5+10+15 = 30 > 25, which is infeasible. The answer is 3.\n- Sample 2: vitamin 3 has no foods, so `g_3` is all zeros and the upper bound is 0. The answer is 0.\n\n```python\nimport sys\nimport numpy as np\n\ndef main():\n    data = sys.stdin.read().split()\n    n, X = int(data[0]), int(data[1])\n    groups = {1: [], 2: [], 3: []}\n    for i in range(n):\n        v = int(data[2 + 3 * i])\n        a = int(data[3 + 3 * i])\n        c = int(data[4 + 3 * i])\n        groups[v].append((a, c))\n\n    gs = []\n    for v in (1, 2, 3):\n        dp = np.zeros(X + 1, dtype=np.int64)  # dp[c] = max vitamin v with calories <= c\n        for a, c in groups[v]:\n            new = dp.copy()\n            if c <= X:\n                new[c:] = np.maximum(dp[c:], dp[:X + 1 - c] + a)\n            dp = new\n        gs.append(dp)\n\n    lo = 0\n    hi = min(int(g[X]) for g in gs)\n\n    def feasible(T):\n        tot = 0\n        for g in gs:\n            idx = int(np.searchsorted(g, T, side='left'))\n            if idx > X:\n                return False\n            tot += idx\n            if tot > X:\n                return False\n        return tot <= X\n\n    while lo < hi:\n        mid = (lo + hi + 1) // 2\n        if feasible(mid):\n            lo = mid\n        else:\n            hi = mid - 1\n\n    print(lo)\n\nmain()\n```\n\nI did not execute this program; the sample results above come from working the logic through by hand.\n\nFinal answer: the program prints 3 for Sample 1 and 0 for Sample 2.",
+ "arm": "ladder:40",
+ "call_errors": 0,
+ "calls": 1,
+ "cost_usd": 0.00181755,
+ "latency_s": 16.6605176,
+ "run_id": "1797249689-474844",
+ "suite": "lcb-v6-atcoder",
+ "task": "abc390_e",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 8505,
+  "cache_write_tokens": 409,
+  "input_tokens": 2,
+  "output_tokens": 3301
+ }
+}

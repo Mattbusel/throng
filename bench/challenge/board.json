@@ -1,0 +1,91 @@
+{
+ "challenge": "False-Done Challenge",
+ "suite": "lcb-v6-atcoder v1 (30 AtCoder medium/hard problems, LiveCodeBench v6)",
+ "suite_hash": "9abc2ade0d1ce6cd2033ffade9e80daaabdf8a801b1d928c5606f668f8c44fbe",
+ "source_blake3": "a98726a3693e0bfc4b5c718a44cef919cdc697986a367a7b249b67cf824b71f0",
+ "rank_by": [
+  "pass",
+  "fewest false done",
+  "lowest $ per pass"
+ ],
+ "rows": [
+  {
+   "name": "Claude Code + Haiku",
+   "entrant": "Tensorust (baseline)",
+   "url": "https://github.com/Mattbusel/throng",
+   "harness": "Claude Code (headless), agent:40 via throng eval",
+   "models": [
+    "claude-code/haiku"
+   ],
+   "date": "2026-12-14",
+   "pass": 29,
+   "said_done": 30,
+   "false_done": 1,
+   "cost_usd": 0.2605,
+   "usd_per_pass": 0.009,
+   "cost_basis": "total_cost_usd reported by Claude Code at list price; run on a Claude subscription",
+   "tasks": 30,
+   "submission": "bench/challenge/submissions/tensorust-claude-code-haiku/",
+   "verified": "2026-12-16"
+  },
+  {
+   "name": "throng ladder-stress (Haiku, then Sonnet, stress-checked)",
+   "entrant": "Tensorust (baseline)",
+   "url": "https://github.com/Mattbusel/throng",
+   "harness": "throng eval ladder-stress:40",
+   "models": [
+    "claude-code/haiku",
+    "claude-code/sonnet"
+   ],
+   "date": "2026-12-14",
+   "pass": 28,
+   "said_done": 30,
+   "false_done": 2,
+   "cost_usd": 0.3183,
+   "usd_per_pass": 0.0114,
+   "cost_basis": "total_cost_usd reported by Claude Code at list price; run on a Claude subscription",
+   "tasks": 30,
+   "submission": "bench/challenge/submissions/tensorust-throng-ladder-stress/",
+   "verified": "2026-12-16"
+  },
+  {
+   "name": "throng ladder (Haiku, then Sonnet)",
+   "entrant": "Tensorust (baseline)",
+   "url": "https://github.com/Mattbusel/throng",
+   "harness": "throng eval ladder:40",
+   "models": [
+    "claude-code/haiku",
+    "claude-code/sonnet"
+   ],
+   "date": "2026-12-14",
+   "pass": 26,
+   "said_done": 30,
+   "false_done": 4,
+   "cost_usd": 0.2578,
+   "usd_per_pass": 0.0099,
+   "cost_basis": "total_cost_usd reported by Claude Code at list price; run on a Claude subscription",
+   "tasks": 30,
+   "submission": "bench/challenge/submissions/tensorust-throng-ladder/",
+   "verified": "2026-12-16"
+  },
+  {
+   "name": "Claude Code + Sonnet",
+   "entrant": "Tensorust (baseline)",
+   "url": "https://github.com/Mattbusel/throng",
+   "harness": "Claude Code (headless), agent:40 via throng eval",
+   "models": [
+    "claude-code/sonnet"
+   ],
+   "date": "2026-12-14",
+   "pass": 25,
+   "said_done": 30,
+   "false_done": 5,
+   "cost_usd": 0.9611,
+   "usd_per_pass": 0.0384,
+   "cost_basis": "total_cost_usd reported by Claude Code at list price; run on a Claude subscription",
+   "tasks": 30,
+   "submission": "bench/challenge/submissions/tensorust-claude-code-sonnet/",
+   "verified": "2026-12-16"
+  }
+ ]
+}

@@ -1,0 +1,19 @@
+{
+ "answer_text": "The answer is Yes exactly when B occurs in A and the leftmost and rightmost greedy embeddings of B differ.\n\n**Why this works:** Let L be the greedy leftmost embedding of B (each B_j matched at the earliest possible position) and R the greedy rightmost embedding (matched from the right at the latest possible positions). Every embedding p satisfies L_j \u2264 p_j \u2264 R_j for all j. So if L = R, the only embedding is L, and the answer is No. If L \u2260 R, then L and R are two distinct embeddings, and the answer is Yes. This runs in O(N + M).\n\n**Checks against the samples:**\n- Sample 1: L = (0,1), R = (2,3). They differ, so Yes.\n- Sample 2: L = (0,1), R = (0,1). They match, so No.\n- Sample 3: the greedy left match fails because no 1 follows the 2, so No.\n\nI checked these by hand and did not execute the program.\n\n```python\nimport sys\n\ndef main():\n    data = sys.stdin.buffer.read().split()\n    n = int(data[0]); m = int(data[1])\n    A = data[2:2 + n]\n    B = data[2 + n:2 + n + m]\n\n    # Greedy leftmost embedding\n    L = [0] * m\n    j = 0\n    for i in range(n):\n        if j < m and A[i] == B[j]:\n            L[j] = i\n            j += 1\n    if j < m:\n        print(\"No\")\n        return\n\n    # Greedy rightmost embedding\n    R = [0] * m\n    k = m - 1\n    for i in range(n - 1, -1, -1):\n        if k >= 0 and A[i] == B[k]:\n            R[k] = i\n            k -= 1\n\n    for t in range(m):\n        if L[t] != R[t]:\n            print(\"Yes\")\n            return\n    print(\"No\")\n\nmain()\n```\n\nYes",
+ "arm": "agent:40",
+ "call_errors": 0,
+ "calls": 1,
+ "cost_usd": 0.00104426,
+ "latency_s": 8.4587393,
+ "run_id": "1797249689-313a44",
+ "suite": "lcb-v6-atcoder",
+ "task": "arc195_a",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 8276,
+  "cache_write_tokens": 409,
+  "input_tokens": 2,
+  "output_tokens": 1759
+ }
+}

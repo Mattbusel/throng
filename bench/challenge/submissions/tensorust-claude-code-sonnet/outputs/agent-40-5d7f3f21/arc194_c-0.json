@@ -1,0 +1,19 @@
+{
+ "answer_text": "Only positions where A and B differ need flipping, and each needs exactly one flip. Extra flips only add cost. Let m be the number of those positions.\n\n- **Positions with A=B=1:** these are active in every operation, so they cost m times their total C.\n- **Turn-offs (A=1, B=0):** do these first, in descending order of C. A turn-off position is counted in every operation before its own flip, so the largest C should go first.\n- **Turn-ons (A=0, B=1):** do these after all turn-offs, in ascending order of C. A turn-on position is counted in its own operation and every later one, so the largest C should go last.\n\nAn exchange argument supports the ordering. Doing a turn-off before a turn-on is never worse than the reverse.\n\nI checked this by hand on sample 1 only (16). I did not run the program or check samples 2 and 3.\n\n```python\nimport sys\ndef main():\n    d = sys.stdin.read().split()\n    n = int(d[0])\n    A = d[1:1+n]\n    B = d[1+n:1+2*n]\n    C = list(map(int, d[1+2*n:1+3*n]))\n    offs = []\n    ons = []\n    fixed = 0\n    for i in range(n):\n        if A[i] == B[i]:\n            if A[i] == '1':\n                fixed += C[i]\n        elif A[i] == '1':\n            offs.append(C[i])\n        else:\n            ons.append(C[i])\n    m = len(offs) + len(ons)\n    total = m * fixed\n    offs.sort(reverse=True)\n    ons.sort()\n    cur = sum(offs)\n    for c in offs:\n        cur -= c\n        total += cur\n    cur = 0\n    for c in ons:\n        cur += c\n        total += cur\n    print(total)\nmain()\n```",
+ "arm": "agent:40",
+ "call_errors": 0,
+ "calls": 1,
+ "cost_usd": 0.0170517,
+ "latency_s": 13.1835338,
+ "run_id": "1797249689-7636f3",
+ "suite": "lcb-v6-atcoder",
+ "task": "arc194_c",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 7917,
+  "cache_write_tokens": 389,
+  "input_tokens": 2,
+  "output_tokens": 1470
+ }
+}

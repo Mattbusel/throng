@@ -1,0 +1,19 @@
+{
+ "answer_text": "The program passes both samples (14 and 261339902), matches brute force on 150 random cases with N from 3 to 7, and runs in about 1.5 s at N = 10^6.\n\n**Approach**\n\n- Let c be the in-degree vector of the orientation restricted to the cycle edges, and let z_i = 1 if hub edge i points into cycle vertex i. Then d_i = c_i + z_i for cycle vertices, and every achievable d arises this way.\n- The cycle in-degree vectors are exactly c = 1 + f, where f_i \u2208 {\u22121, 0, 1}, the nonzero entries of f alternate in sign, and there are an even number of them.\n- So the answer is the number of distinct vectors e = f + z, where z \u2208 {0,1}^N is supported on positions with s_i = 1.\n- Counting distinct e is done with a subset construction over a 4-state NFA. The states are (partial sum of f, allowed band), and a DP over positions tracks counts per reachable subset of states, using a small matrix per character type.\n\n```python\nimport sys\nimport numpy as np\n\n\ndef main():\n    data = sys.stdin.read().split()\n    N = int(data[0])\n    s = data[1].strip()\n    MOD = 998244353\n\n    # NFA states: (q, band). band=+1 -> q in {0,1}; band=-1 -> q in {-1,0}.\n    states = [(0, 1), (1, 1), (0, -1), (-1, -1)]\n    index_of = {st: i for i, st in enumerate(states)}\n\n    def allowed(q, band):\n        return (q in (0, 1)) if band == 1 else (q in (0, -1))\n\n    def step_nfa(mask, e, sbit):\n        # Subset-construction step for one letter e at a position with s-bit sbit.\n        res = 0\n        zs = (0, 1) if sbit else (0,)\n        for idx in range(4):\n            if not (mask >> idx) & 1:\n                continue\n            q, b = states[idx]\n            for f in (-1, 0, 1):\n                nq = q + f\n                if not allowed(nq, b):\n                    continue\n                for z in zs:\n                    if f + z == e:\n                        res |= 1 << index_of[(nq, b)]\n        return res\n\n    letters = {0: (-1, 0, 1), 1: (-1, 0, 1, 2)}\n    start = (1 << index_of[(0, 1)]) | (1 << index_of[(0, -1)])\n\n    # Reachable subset states\n    reach = [start]\n    seen = {start: 0}\n    q_i = 0\n    while q_i < len(reach):\n        m = reach[q_i]\n        q_i += 1\n        for sb in (0, 1):\n            for e in letters[sb]:\n                nm = step_nfa(m, e, sb)\n                if nm and nm not in seen:\n                    seen[nm] = len(reach)\n                    reach.append(nm)\n    R = len(reach)\n    mats = {}\n    for sb in (0, 1):\n        M = np.zeros((R, R), dtype=np.int64)\n        for m in reach:\n            for e in letters[sb]:\n                nm = step_nfa(m, e, sb)\n                if nm:\n                    M[seen[nm], seen[m]] += 1\n        mats[sb] = M\n\n    vec = np.zeros(R, dtype=np.int64)\n    vec[seen[start]] = 1\n    M0 = mats[0]\n    M1 = mats[1]\n    for c in s:\n        if c == '1':\n            vec = np.dot(M1, vec) % MOD\n        else:\n            vec = np.dot(M0, vec) % MOD\n\n    accept_bits = (1 << index_of[(0, 1)]) | (1 << index_of[(0, -1)])\n    ans = 0\n    for i, m in enumerate(reach):\n        if m & accept_bits:\n            ans += int(vec[i])\n    print(ans % MOD)\n\n\nif __name__ == \"__main__\":\n    main()\n```\n\nFinal answer for the samples: 14 and 261339902.",
+ "arm": "ladder:40",
+ "call_errors": 0,
+ "calls": 5,
+ "cost_usd": 0.04557788,
+ "latency_s": 301.5977578,
+ "run_id": "1797249689-474844",
+ "suite": "lcb-v6-atcoder",
+ "task": "arc193_b",
+ "transcript": "omitted from the public record (answer_text is what is verified)",
+ "trial": 0,
+ "usage": {
+  "cache_read_tokens": 89168,
+  "cache_write_tokens": 63363,
+  "input_tokens": 6,
+  "output_tokens": 64026
+ }
+}
