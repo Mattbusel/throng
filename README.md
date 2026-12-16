@@ -1,14 +1,14 @@
 # throng
 
-**Don't rent intelligence. Own the swarm.**
+**Be a throng of one.**
 
-throng turns any model, in the cloud or on the GPU under your desk, into a swarm that researches, builds, verifies and improves itself. Built so one person can work like an organization. Nothing ships until your tests agree.
+AI gave everyone a genius. throng gives one person an organization: your own research lab, engineering department and venture studio, running on models you choose and hardware you own. Agent swarms that research, build, verify and improve themselves. Don't rent intelligence. Own the swarm.
 
 [![Open VSX downloads](https://img.shields.io/open-vsx/dt/tensorust/throng?label=Open%20VSX&color=4ee0a0)](https://open-vsx.org/extension/tensorust/throng) [![Release](https://img.shields.io/github/v/release/Mattbusel/throng?color=8fb4ff)](https://github.com/Mattbusel/throng/releases/latest) [![License: MIT](https://img.shields.io/badge/license-MIT-ebe9e4)](LICENSE)
 
-**Already done.** 99.995% of DeepMind's AlphaEvolve result for $1.12 · built in 7 days, much of it by its own swarms and merged by its own gate · real bugs fixed on one consumer GPU for $0 · 3x fewer false "done"s than Claude Code on Sonnet, at a third of the cost. [Every run, including the ones we lose.](docs/benchmarks.md)
+**Week one.** In the seven days after its first commit, one person and a throng matched 99.995% of DeepMind's AlphaEvolve result for $1.12, ran an AI-safety study, started choosing their own upgrades from paired evidence, and launched 231 autonomous projects in 27 hours, among them a NASA science proposal, an OS port passing 194 of 194 tests and a deforestation checker that matched Global Forest Watch on 20 of 20 plots. [The full story](https://throng.tensorust.com/#week-one) · [every benchmark, including the ones we lose](docs/benchmarks.md)
 
-**Where it's going.** Swarms that run their own research programs. Your desk as a research lab. Economic nodes whose only score is money actually earned. Intelligence that compounds with every verified result. [throng.tensorust.com](https://throng.tensorust.com)
+**What comes next** is direction, not a feature list: biologists running a hundred analyses overnight on their own GPU, founders testing ten businesses a week, towns getting the engineering departments they could never hire. The first throngs are forming now. Show the world what yours did: **#throngofone**
 
 - Talk to it in your terminal. It reads, edits, runs your build and tests, and hands back a change only when they pass.
 - Split hard work across parallel agents. One shared engine runs every build and test, so 5 agents finished in 171 s where 5 plain worktrees took 1,037 s.
