@@ -1,0 +1,30 @@
+name: Verify reviewdog annotations
+on:
+  workflow_dispatch:
+  push:
+    paths: ['actions/reviewdog/**', 'review.mjs', '.github/workflows/reviewdog.yml']
+permissions:
+  contents: read
+jobs:
+  annotations:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: node --test actions/reviewdog/convert.test.mjs
+      - uses: ./actions/reviewdog
+        with:
+          report: actions/reviewdog/sample.json
+          head: '0000000000000000000000000000000000000000'
+      - name: Test blocked verdict with no P1
+        run: jq '.verdict="BLOCK" | .test.passed=false' actions/reviewdog/sample.json > blocked.json
+      - uses: ./actions/reviewdog
+        id: blocked
+        continue-on-error: true
+        with:
+          report: blocked.json
+          head: '0000000000000000000000000000000000000000'
+      - if: steps.blocked.outcome != 'failure'
+        run: exit 1

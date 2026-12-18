@@ -1,0 +1,30 @@
+name: Throng reviewdog annotations
+description: Show Throng findings on changed lines and preserve failed tests without granting pull request write access.
+inputs:
+  report:
+    description: Path to review.mjs JSON inside the workspace
+    required: true
+  head:
+    description: Full commit SHA reviewed by Throng, taken from the trusted event
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: reviewdog/action-setup@d8a7baabd7f3e8544ee4dbde3ee41d0011c3a93f
+      with:
+        reviewdog_version: v0.21.3
+    - name: Annotate findings and enforce the original verdict
+      shell: bash
+      env:
+        REVIEW_PATH: ${{ inputs.report }}
+        REVIEW_HEAD: ${{ inputs.head }}
+      run: |
+        set -euo pipefail
+        tmp=$(mktemp "$RUNNER_TEMP/throng-rdjson.XXXXXXXX")
+        trap 'rm -f -- "$tmp"' EXIT
+        status=0
+        node "$GITHUB_ACTION_PATH/convert.mjs" "$REVIEW_PATH" "$REVIEW_HEAD" > "$tmp" || status=$?
+        if [[ "$status" != 0 && "$status" != 3 ]]; then exit "$status"; fi
+        reviewdog -f=rdjson -name=Throng -reporter=github-annotations -filter-mode=nofilter < "$tmp"
+        if [[ "$status" == 3 ]]; then echo 'Throng blocked this revision. Check P1 findings and the test result.'; fi
+        exit "$status"

@@ -1,0 +1,30 @@
+{
+  "head": "0000000000000000000000000000000000000000",
+  "verdict": "PASS",
+  "stable": true,
+  "reviewers": [
+    {
+      "agent": "claude",
+      "role": "logic and boundary conditions",
+      "count": 1
+    },
+    {
+      "agent": "codex",
+      "role": "regressions, error handling and missing validation",
+      "count": 0
+    }
+  ],
+  "test": {
+    "passed": true
+  },
+  "lines": {
+    "src/limit.rs:17": [
+      {
+        "agent": "claude",
+        "role": "logic and boundary conditions",
+        "priority": "P2",
+        "reason": "Review the inclusive upper bound for an empty batch."
+      }
+    ]
+  }
+}

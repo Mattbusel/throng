@@ -24,6 +24,10 @@ Claude Code checks logic and boundary conditions. Codex looks for regressions an
 
 The report groups findings at the same location without assuming they describe the same bug. A report is evidence for one head SHA. Rerun on each push. No automated merge, code edits or posted comments. Review is diff-only. Binary patches, quoted paths, submodule changes, deletion-only changes and patches over 80,000 bytes need manual review. Findings must reference an added line. Ignored files and external services can affect local tests.
 
+## See findings on the lines that changed
+
+Use the [reviewdog action](../actions/reviewdog) to annotate a completed report without granting a bot write access. It preserves failing test verdicts even when no reviewer reports a defect.
+
 ## Automate on GitHub
 
 1. Copy [review.mjs](../review.mjs) to `.github/throng/review.mjs` on your base branch. Copy [the workflow](../examples/pr-verification.yml) to `.github/workflows/throng.yml`. Replace the Rust test command. Pin both CLI packages to your approved versions.
