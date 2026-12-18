@@ -14,7 +14,7 @@ on:
 permissions:
   contents: read
 env:
-  EXPECTED: ${{ inputs.version || '0.5.16' }}
+  EXPECTED: ${{ inputs.version || '0.5.17' }}
 jobs:
   public:
     if: github.ref == 'refs/heads/main'
@@ -46,6 +46,12 @@ jobs:
           for k in targets:
               x=fetch(k)
               if x.get('version')!=version or 'Multi-Agent Code Review' not in x.get('displayName','') or ('/' in k and x.get('targetPlatform')!=k.split('/')[0]): failed.append(k)
+          for delay in (10,20,30,40):
+              if not failed:break
+              time.sleep(delay)
+              for k in list(failed):
+                  x=fetch(k)
+                  if x.get('version')==version and 'Multi-Agent Code Review' in x.get('displayName','') and ('/' not in k or x.get('targetPlatform')==k.split('/')[0]):failed.remove(k)
           if failed:raise SystemExit('Not live: '+','.join(failed))
           PY
   microsoft:
@@ -63,7 +69,7 @@ jobs:
       - name: Check release provenance
         env:
           GH_TOKEN: ${{ github.token }}
-          RUN: ${{ inputs.run || '50319750240' }}
+          RUN: ${{ inputs.run || '50337003314' }}
         run: |
           set -euo pipefail
           [[ "$RUN" =~ ^[0-9]+$ ]]
@@ -73,7 +79,7 @@ jobs:
           name: editor-packages
           path: packages
           github-token: ${{ github.token }}
-          run-id: ${{ inputs.run || '50319750240' }}
+          run-id: ${{ inputs.run || '50337003314' }}
       - name: Verify package identity
         run: |
           set -euo pipefail
