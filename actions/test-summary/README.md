@@ -2,6 +2,8 @@
 
 Run this after Jest, Vitest or Playwright writes a JSON report. A Node 24 action with no npm dependencies, external services or model calls.
 
+This action runs independently on your runner and sends no telemetry. The optional [Throng GitHub App](https://throng.tensorust.com/install#parallel) shows checks and which approvals apply to the latest commit. To run agents in parallel on fixes, configure a model on a trusted repository.
+
 ```yaml
 - name: Test
   id: tests
