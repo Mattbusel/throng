@@ -1,0 +1,8 @@
+- id: throng-review
+  name: Check Throng review against current commit
+  description: Verify local review results, tests and Git base without sending code or running a model.
+  language: script
+  entry: integrations/reviewdog/check.mjs
+  pass_filenames: false
+  always_run: true
+  stages: [manual]

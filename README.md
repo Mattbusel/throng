@@ -12,6 +12,8 @@ Run two independent reviews and your test command in parallel against the same c
 
 [Install the review plugin](plugins/throng-review) to run the demo, verify a branch or check a saved JSON report offline. It catches stale commits, inconsistent finding counts and a passing verdict contradicted by the test record. No provider account is needed for the offline check.
 
+[Use pre-commit, prek or reviewdog](integrations/reviewdog) to catch a stale review after a rebase and annotate changed lines offline. A failing test blocks even when neither reviewer flags a line.
+
 ## Try it in your editor
 
 Install **Throng 0.5.16** from [Open VSX](https://open-vsx.org/extension/tensorust/throng) or use **Extensions → Install from VSIX** with a [verified platform package](https://github.com/Mattbusel/throng/releases/tag/editor-v0.5.16). Open a trusted Git repository with Node 20+ on PATH. Run **Throng: Run PR Verification Demo** in the Command Palette. No provider sign-in is needed for the demo.
