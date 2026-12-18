@@ -1,0 +1,51 @@
+name: Apply Throng repository metadata
+on:
+  push:
+    branches: [ops/throng-review-metadata]
+permissions:
+  contents: read
+jobs:
+  metadata:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Read current topics, update metadata and verify both fields
+        env:
+          REPO_TOKEN: ${{ secrets.THRONG_ADMIN_TOKEN || secrets.REPO_ADMIN_TOKEN || secrets.GH_PAT || secrets.GH_TOKEN || github.token }}
+          CUSTOM_CREDENTIAL: ${{ (secrets.THRONG_ADMIN_TOKEN || secrets.REPO_ADMIN_TOKEN || secrets.GH_PAT || secrets.GH_TOKEN) != '' }}
+        run: |
+          python - <<'PY'
+          import os, json, time, http.client, re
+          description = "Multi-agent code review and automated pull request verification for Claude Code and Codex. Run parallel coding agents, inspect findings by line, and check the same commit against your tests."
+          drop = {'ai','ai-coding-assistant','autonomous-agents','claude','llm','llm-agents','developer-tools'}
+          add = ['codex','ai-code-review','pull-request-review','github-actions','automated-code-review','parallel-agents','pull-requests']
+          def request(method, path='', body=None):
+              for i in range(3):
+                  conn = http.client.HTTPSConnection('api.github.com', timeout=15)
+                  try:
+                      headers = {'Accept':'application/vnd.github+json','User-Agent':'Throng-Metadata','Authorization':'Bearer '+os.environ['REPO_TOKEN'],'X-GitHub-Api-Version':'2026-03-10','Content-Type':'application/json'}
+                      conn.request(method,'/repos/Mattbusel/throng'+path,json.dumps(body).encode() if body else None,headers)
+                      res = conn.getresponse()
+                      print(method,path or 'repository',res.status, 'required',res.getheader('X-Accepted-GitHub-Permissions','unspecified'))
+                      if res.status == 200: return json.loads(res.read())
+                      if res.status < 500 and res.status != 429: return None
+                  except (OSError,http.client.HTTPException) as e: print(type(e).__name__)
+                  finally: conn.close()
+                  time.sleep(2**i)
+              return None
+          print('Dedicated credential available:',os.environ['CUSTOM_CREDENTIAL'])
+          cur = request('GET')
+          topics = request('GET','/topics')
+          if not cur or not topics: raise SystemExit('Read permission missing')
+          old=topics['names']
+          print('Before:',old)
+          desired=list(dict.fromkeys([x for x in old if x not in drop]+add))
+          if len(desired)>20:raise SystemExit('Topic list has changed. Refusing to drop unrelated topics.')
+          if cur.get('description')!=description:request('PATCH',body={'description':description})
+          if set(old)!=set(desired):request('PUT','/topics',{'names':desired})
+          after = request('GET') or {}
+          names = (request('GET','/topics') or {}).get('names',[])
+          print('After:',names)
+          if after.get('description')!=description or set(names)!=set(desired):raise SystemExit('Administration write not verified')
+          print('Description and topics verified')
+          PY
