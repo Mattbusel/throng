@@ -40,6 +40,7 @@ mod forge;
 #[cfg(feature = "desktop")]
 mod gui;
 mod headless;
+mod help;
 mod mcp;
 mod objective_cli;
 mod repl;
@@ -54,8 +55,8 @@ use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
 #[derive(Parser, Debug)]
-#[command(name = "throng", version, about = "A Rust agent harness for swarm scale, with a multi-core verification engine.")]
-#[command(after_help = "Cloud run history and private repository plans: https://throng.tensorust.com/pricing")]
+// `throng --help` hides the non-core subcommands and adds the footer: see help.rs.
+#[command(name = "throng", bin_name = "throng", version, about = help::IDENTITY)]
 struct Cli {
     /// Run the headless self test and exit.
     #[arg(long)]
@@ -456,7 +457,7 @@ impl AppArgs {
 }
 
 fn main() {
-    let cli = Cli::parse();
+    let cli: Cli = help::parse();
     #[cfg(feature = "arena")]
     if let Some(Cmd::Arena { cmd }) = &cli.cmd {
         // The arena's own hidden job desktop, never the one throng shares.
