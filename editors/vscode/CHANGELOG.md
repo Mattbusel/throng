@@ -2,6 +2,10 @@
 
 See the [CLI release notes](https://github.com/Mattbusel/throng/blob/main/CHANGELOG.md) for the engine history.
 
+## 0.5.19 (2026-12-18)
+
+- Play the 47-second Rust demo directly in the Open VSX overview with native controls and optional English captions. The website link remains available for editors that hide embedded media.
+
 ## 0.5.18 (2026-12-18)
 
 - Open the Rust benchmark film and reproduction steps from the listing. The new chat welcome screen uses the same artwork, bundled locally.

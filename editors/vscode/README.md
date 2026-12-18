@@ -1,8 +1,11 @@
 # Throng · 21,534 edits across 1,567 files
 
-[![Watch the 47-second Throng demo on the Rust compiler source tree](https://throng.tensorust.com/swarm/halo.jpg)](https://throng.tensorust.com/#watch)
+<video controls playsinline preload="metadata" width="100%" crossorigin="anonymous" poster="https://throng.tensorust.com/swarm/halo.jpg" src="https://throng.tensorust.com/swarm/throng.mp4" aria-label="Throng edits the Rust compiler source tree in parallel">
+  <track kind="captions" srclang="en" label="English" src="https://throng.tensorust.com/swarm/throng.vtt">
+  <a href="https://throng.tensorust.com/swarm/throng.mp4">Watch the 47-second Rust demo</a>
+</video>
 
-**[▶ Watch the demo · 0:47](https://throng.tensorust.com/#watch)** · [Reproduce the run](https://github.com/Mattbusel/throng/tree/e9fefe6d4afebddc5bd15e58733e67d122e14b00/bench/change) · [Swarm gallery](https://throng.tensorust.com/#gallery)
+**[Watch on the website · 0:47](https://throng.tensorust.com/#watch)** · [Reproduce the run](https://github.com/Mattbusel/throng/tree/e9fefe6d4afebddc5bd15e58733e67d122e14b00/bench/change) · [Swarm gallery](https://throng.tensorust.com/#gallery)
 
 Throng changed 16 names across the Rust 1.90.0 source tree in **152.4 ms** at the median. All four workflows produced the same patch. Throng led the 16-name batch, ripgrep with sed led at four, and fastmod led at one.
 

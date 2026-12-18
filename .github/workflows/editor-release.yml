@@ -111,9 +111,9 @@ jobs:
           set -euo pipefail
           version=$(unzip -p packages/*universal*.vsix extension/package.json | jq -r .version)
           for target in latest "$version" linux-x64/"$version" linux-arm64/"$version" win32-x64/"$version" win32-arm64/"$version" darwin-arm64/"$version"; do
-            for attempt in {1..10}; do
-              if curl -fsS --max-time 25 "https://open-vsx.org/api/tensorust/throng/$target" | jq -ce --arg v "$version" --arg t "$target" 'select((($t | contains("/") | not) or (.targetPlatform == ($t|split("/")[0]))) and .version == $v and (.displayName | contains("Code Review"))) | {targetPlatform,version,displayName,downloadCount}'; then break; fi
-              if [[ "$attempt" == 10 ]]; then echo "::error::Version not confirmed for $target"; exit 1; fi
+            for attempt in {1..32}; do
+              if curl -fsS --max-time 25 -H "Cache-Control: no-cache" "https://open-vsx.org/api/tensorust/throng/$target" | jq -ce --arg v "$version" --arg t "$target" 'select((($t | contains("/") | not) or (.targetPlatform == ($t|split("/")[0]))) and .version == $v and (.displayName | contains("Code Review"))) | {targetPlatform,version,displayName,downloadCount}'; then break; fi
+              if [[ "$attempt" == 32 ]]; then echo "::error::Version not confirmed for $target"; exit 1; fi
               sleep 10
             done
           done
