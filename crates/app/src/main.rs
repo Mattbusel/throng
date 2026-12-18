@@ -55,6 +55,7 @@ use std::path::PathBuf;
 
 #[derive(Parser, Debug)]
 #[command(name = "throng", version, about = "A Rust agent harness for swarm scale, with a multi-core verification engine.")]
+#[command(after_help = "Cloud run history and private repository plans: https://throng.tensorust.com/pricing")]
 struct Cli {
     /// Run the headless self test and exit.
     #[arg(long)]

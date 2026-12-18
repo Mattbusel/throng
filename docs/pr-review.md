@@ -2,6 +2,20 @@
 
 Run `node review.mjs --demo` with Node 20+ and Git. It creates a temporary Git repo, commits a regression, runs a failing test, then commits the fix and reruns the test. No provider is contacted.
 
+## Add Throng as a development dependency
+
+Install the versioned GitHub release with Node 20+ and commit the resulting package manifest and lockfile. The package contains the review runner and no install scripts or transitive dependencies.
+
+```sh
+npm install --save-dev https://github.com/Mattbusel/throng/releases/download/review-npm-v0.1.0/mattbusel-throng-review-0.1.0.tgz
+npx --no-install throng-review --demo
+npx --no-install throng-review --base origin/main -- node --test
+```
+
+Replace `node --test` with your check. Live reviews require authenticated providers. Run `npx --no-install throng-review --upgrade` for [Throng Cloud plans](https://throng.tensorust.com/pricing). Local review stays free and does not send reports to the cloud dashboard.
+
+To rebuild the release from source run `node packaging/review/pack.mjs`. The tarball is written to `dist/`.
+
 ## Local review
 
 Use a trusted checkout. Install and authenticate Claude Code and/or Codex CLI. Fetch the target branch first. From the root of a clean feature branch, run one of these commands with the runner installed outside your checkout.

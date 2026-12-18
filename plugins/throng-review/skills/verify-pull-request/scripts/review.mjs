@@ -122,8 +122,16 @@ async function demo(){
 
 if(process.argv[1] && import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
   try{
-    const {values:v,positionals}=parseArgs({allowPositionals:true,options:{base:{type:'string',default:'origin/main'},agent:{type:'string',default:'both'},demo:{type:'boolean'},help:{type:'boolean'}}})
-    if(v.help) console.log('node review.mjs --demo | [--base origin/main] [--agent claude|codex|both] -- executable [test args...]')
+    const {values:v,positionals}=parseArgs({allowPositionals:true,options:{base:{type:'string',default:'origin/main'},agent:{type:'string',default:'both'},demo:{type:'boolean'},upgrade:{type:'boolean'},help:{type:'boolean'}}})
+    if(v.upgrade) console.log([
+      'Throng Cloud · local reviews stay free',
+      'Pro · more private repositories and cloud run history',
+      'https://throng.tensorust.com/account?plan=pro&interval=month',
+      'Team · shared organization billing',
+      'https://throng.tensorust.com/account?plan=team&interval=month&seats=3',
+      'Compare plans: https://throng.tensorust.com/pricing'
+    ].join('\n'))
+    else if(v.help) console.log('throng-review --demo | [--base origin/main] [--agent claude|codex|both] -- executable [test args...]\nCloud plans and checkout: --upgrade · https://throng.tensorust.com/pricing')
     else if(v.demo) await demo()
     else {
       if(!['claude','codex','both'].includes(v.agent)) throw Error('Choose claude, codex or both')

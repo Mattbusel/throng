@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [review.mjs, review.test.mjs, review-plugin.test.mjs, "plugins/throng-review/**", .github/workflows/review-proof.yml]
+    paths: ["packaging/review/**", review.mjs, review.test.mjs, review-plugin.test.mjs, "plugins/throng-review/**", .github/workflows/review-proof.yml]
   pull_request:
-    paths: [review.mjs, review.test.mjs, review-plugin.test.mjs, "plugins/throng-review/**", .github/workflows/review-proof.yml]
+    paths: ["packaging/review/**", review.mjs, review.test.mjs, review-plugin.test.mjs, "plugins/throng-review/**", .github/workflows/review-proof.yml]
 permissions:
   contents: read
 jobs:
@@ -28,6 +28,17 @@ jobs:
           node-version: ${{ matrix.node }}
       - name: Exercise the review runner and line validation
         run: node --test review.test.mjs review-plugin.test.mjs
+      - name: Verify packaged runner from a clean consumer
+        shell: bash
+        run: |
+          set -euo pipefail
+          node packaging/review/pack.mjs
+          mkdir -p dist/consumer
+          cd dist/consumer
+          echo '{"private":true}' > package.json
+          npm install --ignore-scripts --no-audit --no-fund --save-dev ../mattbusel-throng-review-*.tgz
+          npm exec --offline -- throng-review --upgrade | grep -F 'https://throng.tensorust.com/account?plan=pro'
+          npm exec --offline -- throng-review --demo
       - name: Reproduce a blocked regression and a passing fix
         shell: bash
         run: |

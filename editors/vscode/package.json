@@ -71,6 +71,11 @@
     },
     "commands": [
       {
+        "command": "throng.plans",
+        "title": "Compare Plans and Upgrade",
+        "category": "Throng"
+      },
+      {
         "command": "throng.reviewPR",
         "title": "Review Pull Request",
         "category": "Throng",

@@ -1076,6 +1076,7 @@ fn write_outputs(summary: &Value) {
         BADGE_LINE
     );
     append("GITHUB_STEP_SUMMARY", &md);
+    append("GITHUB_STEP_SUMMARY", "\n[Throng plans for private repositories and cloud run history](https://throng.tensorust.com/pricing)\n");
 }
 
 fn emit(v: &Value) {

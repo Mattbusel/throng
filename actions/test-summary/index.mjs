@@ -41,7 +41,7 @@ export function summary(r, workspace) {
   const lines = [browser ? '### Throng · Playwright results' : '### Throng · Test results', '', n+' total · '+p+(browser ? ' expected · ' : ' passed · ')+f+' failed · '+s+' skipped · '+(browser ? r.flaky+' flaky' : t+' todo')+(pending ? ' · '+pending+' pending' : '')+elapsed]
   let shown = 0
   for (const suite of r.testResults) {
-    const file = safe(String(suite.name || '').replace(workspace+sep,''))
+    const file = safe(String(suite.name || '').replace(workspace+sep,'').replace(workspace+'/',''))
     for (const a of suite.assertionResults ?? []) {
       if (a.status !== 'failed' || shown >= 8) continue
       const error = String(a.failureMessages?.[0] || '').split(/\r?\n/).find(x=>x.trim())
@@ -93,7 +93,7 @@ export async function run(env, request=fetch) {
   } catch {
     text='### Throng · Test results unavailable\n\nCheck the reporter path, JSON output and 16 MiB size limit.'
   }
-  appendFileSync(env.GITHUB_STEP_SUMMARY,text+'\n')
+  appendFileSync(env.GITHUB_STEP_SUMMARY,text+'\n\n[Throng plans for private repositories and cloud run history](https://throng.tensorust.com/pricing)\n')
   try { return await publish(env,JSON.parse(readFileSync(env.GITHUB_EVENT_PATH,'utf8')),text,request) }
   catch { console.log('PR comment unavailable. Results are in the job summary.'); return 'summary' }
 }

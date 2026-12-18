@@ -28,6 +28,7 @@ test('posts then edits the same bot comment and skips replays',async()=>{
   const g=github()
   assert.equal(await publish(env,event,text,g.request),'created')
   const body=JSON.parse(g.calls.at(-1).body).body
+  assert.ok(!body.includes('throng.tensorust.com/pricing'))
   const c={id:88,user:{type:'Bot',login:'github-actions[bot]'},body}
   const h=github([{...c,id:12,user:{type:'User'}},c])
   assert.equal(await publish(env,event,text,h.request),'unchanged')
@@ -53,6 +54,7 @@ test('read-only token preserves a real file summary',async t=>{
   const options={...env,GITHUB_WORKSPACE:d,GITHUB_EVENT_PATH:d+'/event.json',INPUT_REPORT:'report.json',GITHUB_STEP_SUMMARY:d+'/results'}
   assert.equal(await run(options,async()=>new Response(null,{status:403})),'summary')
   assert.match(readFileSync(d+'/results','utf8'),/1 failed/)
+  assert.ok(readFileSync(d+'/results','utf8').includes('https://throng.tensorust.com/pricing'))
 })
 test('Vitest fractional end times',()=>{
   assert.match(summary({...report,testResults:[{endTime:1475.42}]},'/work'),/0.48 s/)

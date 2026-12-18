@@ -39,7 +39,7 @@ export function inspect(cwd, file, base='origin/main') {
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   try {
     const {values:v}=parseArgs({options:{base:{type:'string'},report:{type:'string'},rdjsonl:{type:'boolean'},help:{type:'boolean'}}})
-    if (v.help) console.log('check.mjs [--base origin/main] [--report path] [--rdjsonl]')
+    if (v.help) console.log('check.mjs [--base origin/main] [--report path] [--rdjsonl]\nCloud run history and private repository plans: https://throng.tensorust.com/pricing')
     else {
       const {verdict,diagnostics}=inspect(process.cwd(),v.report,v.base)
       if(v.rdjsonl) for (const d of diagnostics) console.log(JSON.stringify(d))

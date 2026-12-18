@@ -879,6 +879,14 @@ export function activate(context: vscode.ExtensionContext) {
     task.presentationOptions = { reveal: vscode.TaskRevealKind.Always, panel: vscode.TaskPanelKind.Dedicated, clear: true };
     await vscode.tasks.executeTask(task);
   }
+  reg("throng.plans", async () => {
+    const choice = await vscode.window.showQuickPick([
+      { label: "Compare plans", detail: "See pricing for private repositories and cloud run history", path: "/pricing" },
+      { label: "Upgrade to Pro", detail: "Choose a GitHub account and review monthly pricing before paying", path: "/account?plan=pro&interval=month" },
+      { label: "Manage subscription", detail: "View your account and billing", path: "/account" },
+    ], { title: "Throng plans", placeHolder: "Open Throng in your browser" });
+    if (choice) await vscode.env.openExternal(vscode.Uri.parse("https://throng.tensorust.com" + choice.path));
+  });
   reg("throng.inspectReview", () => inspectReview());
   reg("throng.reviewPR", () => reviewPR(false));
   reg("throng.reviewDemo", () => reviewPR(true));

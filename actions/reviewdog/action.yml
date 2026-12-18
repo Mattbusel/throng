@@ -27,4 +27,7 @@ runs:
         if [[ "$status" != 0 && "$status" != 3 ]]; then exit "$status"; fi
         reviewdog -f=rdjson -name=Throng -reporter=github-annotations -filter-mode=nofilter < "$tmp"
         if [[ "$status" == 3 ]]; then echo 'Throng blocked this revision. Check P1 findings and the test result.'; fi
+        if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+          printf '\n%s\n' '[Throng plans for private repositories and cloud run history](https://throng.tensorust.com/pricing)' >> "$GITHUB_STEP_SUMMARY" || true
+        fi
         exit "$status"

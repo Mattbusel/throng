@@ -7,6 +7,11 @@ import {tmpdir} from 'node:os'
 import {review} from './review.mjs'
 import {inspectReport} from './plugins/throng-review/skills/verify-pull-request/scripts/inspect.mjs'
 
+test('help links to cloud plans without changing machine output',()=>{
+  const help=execFileSync(process.execPath,['integrations/reviewdog/check.mjs','--help'],{encoding:'utf8'})
+  assert.ok(help.includes('https://throng.tensorust.com/pricing'))
+})
+
 function fixture(t){
   const cwd=mkdtempSync(join(tmpdir(),'throng-review-test-'))
   t.after(()=>rmSync(cwd,{recursive:true,force:true}))

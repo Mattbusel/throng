@@ -1,0 +1,12 @@
+{
+  "name": "@mattbusel/throng-review",
+  "version": "0.1.0",
+  "description": "Review a committed diff with two independent agents while the project check runs.",
+  "license": "MIT",
+  "homepage": "https://throng.tensorust.com/",
+  "repository": { "type": "git", "url": "git+https://github.com/Mattbusel/throng.git" },
+  "engines": { "node": ">=20" },
+  "bin": { "throng-review": "cli.mjs" },
+  "exports": "./review.mjs",
+  "files": ["cli.mjs", "review.mjs"]
+}
