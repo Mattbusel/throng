@@ -29,12 +29,16 @@ export function summary(r, workspace) {
   const browser = Array.isArray(r.suites) && r.stats
   if (browser) r = playwright(r)
   const {numTotalTests:n,numPassedTests:p,numFailedTests:f,numPendingTests:s=0,numTodoTests:t=0} = r
-  if (![n,p,f,s,t].every(count) || p+f+s+t+(browser ? r.flaky : 0) !== n || !Array.isArray(r.testResults))
+  // In bail mode Vitest includes pending assertions in the total but not the skipped count.
+  const remaining = n-p-f-s-t-(browser ? r.flaky : 0)
+  const pending = remaining > 0 && f > 0 && !browser && Array.isArray(r.testResults)
+    ? r.testResults.reduce((sum,suite)=>sum+(suite.assertionResults ?? []).filter(a=>a.status==='pending').length,0) : 0
+  if (![n,p,f,s,t].every(count) || remaining !== pending || !Array.isArray(r.testResults))
     throw Error('Expected a complete Jest or Vitest JSON report')
   const ends = r.testResults.map(x=>x.endTime).filter(x=>Number.isFinite(x) && x >= 0)
   const elapsed = count(r.startTime) && ends.length && Math.max(...ends)>=r.startTime
     ? ' · '+((Math.max(...ends)-r.startTime)/1000).toFixed(2)+' s' : ''
-  const lines = [browser ? '### Throng · Playwright results' : '### Throng · Test results', '', n+' total · '+p+(browser ? ' expected · ' : ' passed · ')+f+' failed · '+s+' skipped · '+(browser ? r.flaky+' flaky' : t+' todo')+elapsed]
+  const lines = [browser ? '### Throng · Playwright results' : '### Throng · Test results', '', n+' total · '+p+(browser ? ' expected · ' : ' passed · ')+f+' failed · '+s+' skipped · '+(browser ? r.flaky+' flaky' : t+' todo')+(pending ? ' · '+pending+' pending' : '')+elapsed]
   let shown = 0
   for (const suite of r.testResults) {
     const file = safe(String(suite.name || '').replace(workspace+sep,''))

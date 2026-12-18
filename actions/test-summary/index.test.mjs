@@ -65,3 +65,7 @@ test('Playwright nested suites keep flaky tests distinct',()=>{
   assert.match(md,/5 total · 1 expected · 1 failed · 2 skipped · 1 flaky · 2.04 s/)
   assert.match(md,/home.spec.ts.*loads.*title missing/)
 })
+test('Vitest bail keeps unfinished tests separate from skipped tests',()=>{
+  const early={...report,numPassedTests:0,testResults:[{assertionResults:[{status:'pending'},{status:'failed',fullName:'stops here'}]}]}
+  assert.match(summary(early,'/work'),/1 skipped · 1 todo · 1 pending/)
+})
