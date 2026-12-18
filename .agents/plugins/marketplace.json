@@ -1,0 +1,17 @@
+{
+  "name": "throng",
+  "plugins": [
+    {
+      "name": "throng-review",
+      "source": {
+        "source": "local",
+        "path": "./plugins/throng-review"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}

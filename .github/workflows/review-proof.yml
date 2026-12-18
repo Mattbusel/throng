@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [review.mjs, review.test.mjs, .github/workflows/review-proof.yml]
+    paths: [review.mjs, review.test.mjs, review-plugin.test.mjs, "plugins/throng-review/**", .github/workflows/review-proof.yml]
   pull_request:
-    paths: [review.mjs, review.test.mjs, .github/workflows/review-proof.yml]
+    paths: [review.mjs, review.test.mjs, review-plugin.test.mjs, "plugins/throng-review/**", .github/workflows/review-proof.yml]
 permissions:
   contents: read
 jobs:
@@ -27,7 +27,7 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
       - name: Exercise the review runner and line validation
-        run: node --test review.test.mjs
+        run: node --test review.test.mjs review-plugin.test.mjs
       - name: Reproduce a blocked regression and a passing fix
         shell: bash
         run: |

@@ -8,6 +8,10 @@ Run two independent reviews and your test command in parallel against the same c
 
 [Review a pull request](docs/pr-review.md) · [Download for VS Code](https://github.com/Mattbusel/throng/releases/tag/editor-v0.5.16) · [Install from Open VSX](https://open-vsx.org/extension/tensorust/throng) · [Automate verification](examples/pr-verification.yml)
 
+## Review directly in Claude Code or Codex
+
+[Install the review plugin](plugins/throng-review) to run the demo, verify a branch or check a saved JSON report offline. It catches stale commits, inconsistent finding counts and a passing verdict contradicted by the test record. No provider account is needed for the offline check.
+
 ## Try it in your editor
 
 Install **Throng 0.5.16** from [Open VSX](https://open-vsx.org/extension/tensorust/throng) or use **Extensions → Install from VSIX** with a [verified platform package](https://github.com/Mattbusel/throng/releases/tag/editor-v0.5.16). Open a trusted Git repository with Node 20+ on PATH. Run **Throng: Run PR Verification Demo** in the Command Palette. No provider sign-in is needed for the demo.

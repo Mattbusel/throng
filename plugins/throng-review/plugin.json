@@ -1,0 +1,12 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "throng-review",
+  "version": "1.0.0",
+  "description": "Recheck a pull request report against Git HEAD, its merge base, changed lines and test result offline. Run a local regression demo or request parallel Claude Code and Codex reviews.",
+  "author": {
+    "name": "Matthew Busel",
+    "url": "https://github.com/Mattbusel"
+  },
+  "repository": "https://github.com/Mattbusel/throng",
+  "license": "MIT"
+}
