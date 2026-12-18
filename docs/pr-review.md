@@ -1,0 +1,34 @@
+# Pull request verification
+
+Run `node review.mjs --demo` with Node 20+ and Git. It creates a temporary Git repo, commits a regression, runs a failing test, then commits the fix and reruns the test. No provider is contacted.
+
+## Local review
+
+Use a trusted checkout. Install and authenticate Claude Code and/or Codex CLI. Fetch the target branch first. From the root of a clean feature branch, run one of these commands with the runner installed outside your checkout.
+
+```sh
+node ../throng/review.mjs --base origin/main -- cargo test --locked
+node ../throng/review.mjs --agent claude --base origin/main -- node --test
+node ../throng/review.mjs --agent codex --base origin/main -- python -m pytest
+```
+
+With no executable after `--`, the runner uses `throng check`. Supply an executable and separate arguments, without shell operators. The exit status is authoritative, so choose checks that fail when tests are missing. On Windows use an executable rather than a .cmd shim.
+
+Claude Code checks logic and boundary conditions. Codex looks for regressions and missed validation. Single-provider mode makes two independent calls with different instructions. Each receives the committed merge-base diff with context, including any secrets present in that diff. Review it before sending. Local tests execute project code with your account privileges. Use a trusted environment and review your CLI configuration. The temporary reviewer directories are not a security sandbox.
+
+| Exit | Result | Meaning |
+| --- | --- | --- |
+| 0 | PASS | Both reviews completed, no P1, test command succeeded and checkout stayed clean. Read P2 findings. |
+| 3 | BLOCK | A P1 finding or a failed test command requires investigation. |
+| 2 | INCOMPLETE | Missing tooling, invalid response, unsupported input, changed checkout or another review error. |
+
+The report groups findings at the same location without assuming they describe the same bug. A report is evidence for one head SHA. Rerun on each push. No automated merge, code edits or posted comments. Review is diff-only. Binary patches, quoted paths, submodule changes, deletion-only changes and patches over 80,000 bytes need manual review. Findings must reference an added line. Ignored files and external services can affect local tests.
+
+## Automate on GitHub
+
+1. Copy [review.mjs](../review.mjs) to `.github/throng/review.mjs` on your base branch. Copy [the workflow](../examples/pr-verification.yml) to `.github/workflows/throng.yml`. Replace the Rust test command. Pin both CLI packages to your approved versions.
+2. Use the example only for trusted same-repository authors. Protect the `throng-review` environment with required reviewers, store ANTHROPIC_API_KEY and OPENAI_API_KEY there, and inspect workflow edits before approval. Never run untrusted PR code with provider credentials. Forks run only unprivileged tests and cannot pass this review job.
+3. Require the tests and review jobs in branch protection. The tests job runs the PR head. A separate job loads the base branch runner and checks the tests job result instead of executing project tests with keys. It uploads the JSON report as a seven-day artifact. No test logs are forwarded to either model.
+4. Download the artifact in Actions. Reproduce failures locally and push a fix. A new push cancels the prior run. This checks the branch head, not the synthetic merge commit.
+
+For parallel fixes see [Throng's coding workflow](../README.md#use).

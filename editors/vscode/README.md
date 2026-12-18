@@ -1,33 +1,25 @@
-# throng for VS Code
+# Throng · Multi-agent code review for Claude Code and Codex
 
-**Be a throng of one. Don't rent intelligence. Own the swarm.**
+Check a pull request before you merge. Two reviewers inspect the same Git diff while Throng runs your repository checks. See each reviewer's reasoning alongside the test result, grouped by changed line.
 
-The capacity to build and verify at scale used to belong to whoever could hire. Now it belongs to whoever runs a swarm.
+## Try it in the Command Palette
 
-A swarm of AI coding agents in your editor, on any lab's model or the GPU under your desk. It researches, builds and checks its own work. Only changes your build and tests passed come back.
+Open a trusted local repo with Git and Node 20+ on PATH. Run **Throng: Run PR Verification Demo**. Two simulated reviewers miss the same boundary bug. A real test catches it.
 
-**Already done:** 99.995% of DeepMind's AlphaEvolve for $1.12 · built in 7 days, much of it by its own swarms · real bugs fixed on one consumer GPU for $0 · 2.5x fewer false "done"s than Claude Code on Sonnet. [Every run, including the ones we lose.](https://github.com/Mattbusel/throng/blob/main/docs/benchmarks.md)
+| Change | Input | Expected | Gate |
+| --- | --- | --- | --- |
+| `n < 10` | 10 | true | BLOCK |
+| `n <= 10` | 10 | true | PASS |
 
-![The chat: the lead fixes three bugs, the engine verifies them, then a swarm of 3 agents adds a function](https://raw.githubusercontent.com/Mattbusel/throng/main/docs/shots/chat/chat.gif)
+## Review your branch
 
-- Ask in the sidebar. The lead reads your code, edits a private copy and runs your real tests.
-- Review each change with the engine's verdict. Apply or discard. Your files stay untouched until then.
-- Press Shift+Tab to pick how edits land: ask, verified (applied once tests pass) or plan (read-only).
-- Send big jobs to a swarm. Agents work in parallel on one shared build engine. Only the passing change comes back.
-- Use your own key (Anthropic, OpenAI, OpenRouter, Gemini) or a local model (Ollama, LM Studio). No markup on tokens.
+1. Sign in to Claude Code, Codex CLI or both. Commit your changes, fetch your base branch and start with a clean working tree.
+2. Choose **Throng: Review Pull Request** or the pull request icon in the Throng sidebar. Select your reviewers and base ref.
+3. Confirm sending the diff to the selected providers and running repository tests. Inspect the JSON report in the task terminal. A P1 or failing check blocks the change. P2 findings remain visible. An incomplete run never passes.
 
-## vs the others
+The review uses your installed CLIs and their billing. Platform builds bundle Throng. Universal builds require the [CLI](https://throng.tensorust.com/install) on PATH or in `throng.path`. [CI setup and limits](https://github.com/Mattbusel/throng/blob/main/docs/pr-review.md)
 
-| | throng | Claude Code | Codex | Copilot | Cursor | Cline |
-| --- | --- | --- | --- | --- | --- | --- |
-| Only hands back changes your tests passed | Yes | No | No | No | No | No |
-| Parallel agents on one shared build engine | Yes | No | No | No | No | No |
-| Any model, local models, no markup | Yes | No | Partly | No | No | Yes |
-| Open source | MIT | No | Yes | No | No | Yes |
-
-Sources: [compare.md](https://github.com/Mattbusel/throng/blob/main/docs/compare.md).
-
-## Install
+## Fix a finding with parallel coding agents
 
 1. Install this extension. The platform builds include the throng binary.
 2. Open a folder. Click the throng icon in the Activity Bar.

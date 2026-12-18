@@ -1,8 +1,8 @@
 {
   "name": "throng",
-  "displayName": "throng: Be a Throng of One (Agent Swarms Verified by Your Tests)",
-  "description": "One person, the capacity of an organization. Don't rent intelligence, own the swarm: AI coding agents that research, build, verify and improve themselves on any model or your own GPU. Only changes your tests passed come back. Open source.",
-  "version": "0.5.15",
+  "displayName": "Throng: Multi-Agent Code Review for Claude Code & Codex",
+  "description": "Review pull requests with Claude Code and Codex in parallel. Check the same commit against your tests, group findings by line and see what blocks merge.",
+  "version": "0.5.16",
   "publisher": "tensorust",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -10,7 +10,7 @@
     "color": "#0A0B0D",
     "theme": "dark"
   },
-  "homepage": "https://throng.tensorust.com",
+  "homepage": "https://throng.tensorust.com/pr-verification",
   "repository": {
     "type": "git",
     "url": "https://github.com/Mattbusel/throng.git",
@@ -29,36 +29,20 @@
     "Machine Learning"
   ],
   "keywords": [
-    "ai coding agent",
-    "coding agent",
-    "ai agent",
-    "multi-agent",
-    "parallel agents",
-    "agent swarm",
-    "swarm",
-    "agentic",
-    "verified",
-    "verification",
-    "run tests",
-    "autonomous agents",
-    "agentic coding",
-    "ai code review",
+    "code review",
     "pull request",
-    "swarm intelligence",
-    "ci fix",
-    "bring your own key",
-    "byok",
-    "local llm",
-    "ollama",
-    "openai compatible",
     "claude code",
     "codex",
-    "mcp",
-    "rust",
-    "open source",
-    "refactor",
-    "code generation",
-    "pair programming"
+    "multi-agent",
+    "ai code review",
+    "pr review",
+    "parallel agents",
+    "test automation",
+    "github actions",
+    "agent swarm",
+    "verification",
+    "coding agent",
+    "rust"
   ],
   "main": "./dist/extension.js",
   "activationEvents": [
@@ -86,6 +70,17 @@
       ]
     },
     "commands": [
+      {
+        "command": "throng.reviewPR",
+        "title": "Review Pull Request",
+        "category": "Throng",
+        "icon": "$(git-pull-request)"
+      },
+      {
+        "command": "throng.reviewDemo",
+        "title": "Run PR Verification Demo",
+        "category": "Throng"
+      },
       {
         "command": "throng.start",
         "title": "Start a swarm",
@@ -200,6 +195,11 @@
     ],
     "menus": {
       "view/title": [
+        {
+          "command": "throng.reviewPR",
+          "when": "view == throng.sidebar",
+          "group": "navigation@0"
+        },
         {
           "command": "throng.newChat",
           "when": "view == throng.sidebar",

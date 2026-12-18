@@ -34,3 +34,5 @@ const opts = {
 };
 if (watch) await (await context(opts)).watch();
 else await build(opts);
+
+cpSync(join(here, "../../review.mjs"), join(here, "dist/review.mjs"));

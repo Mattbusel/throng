@@ -1,0 +1,60 @@
+name: Throng PR verification
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+permissions:
+  contents: read
+concurrency:
+  group: throng-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: cargo test --locked # Replace with your actual test command
+  review:
+    needs: tests
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: throng-review
+    steps:
+      - name: Require trusted same-repository branch
+        env:
+          SOURCE: ${{ github.event.pull_request.head.repo.full_name }}
+        run: test "$SOURCE" = "$GITHUB_REPOSITORY"
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Load reviewed runner from the base commit
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git show "$BASE:.github/throng/review.mjs" > "$RUNNER_TEMP/review.mjs"
+          cd "$RUNNER_TEMP"
+          npm install --prefix "$RUNNER_TEMP/tools" @anthropic-ai/claude-code @openai/codex
+          echo "$RUNNER_TEMP/tools/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Review the tested SHA
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          TEST_RESULT: ${{ needs.tests.result }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CODEX_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          node "$RUNNER_TEMP/review.mjs" --base "$BASE" -- /usr/bin/test "$TEST_RESULT" = success > "$RUNNER_TEMP/report.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: throng-review
+          path: ${{ runner.temp }}/report.json
+          retention-days: 7

@@ -828,6 +828,34 @@ export function activate(context: vscode.ExtensionContext) {
     void vscode.window.setStatusBarMessage(`throng: making it better (swarm ${r.id})`, 4000);
     openPanel("field");
   });
+  async function reviewPR(demo: boolean) {
+    const cwd = repoFolder();
+    if (!cwd || !vscode.workspace.isTrusted) throw new Error("Open a trusted local repository first.");
+    const args = [join(context.extensionPath, "dist", "review.mjs")];
+    if (demo) args.push("--demo");
+    else {
+      const reviewer = await vscode.window.showQuickPick(["both", "claude", "codex"], {
+        title: "Review pull request · select installed CLIs",
+        placeHolder: "Send the committed diff to both providers or run two reviews with one",
+      });
+      if (!reviewer) return;
+      const base = await vscode.window.showInputBox({ title: "Compare HEAD with the merge base of", value: "origin/main" });
+      if (!base?.trim()) return;
+      const binary = findThrong(cfg().get<string>("path"), context.extensionPath);
+      if (!binary) throw new Error("Install Throng or set throng.path to run the repository checks.");
+      const ok = await vscode.window.showWarningMessage(
+        "Run repository tests and send the committed diff to " + (reviewer === "both" ? "Claude Code and Codex" : reviewer) + "? Provider charges may apply.",
+        { modal: true }, "Review");
+      if (!ok) return;
+      args.push("--base", base.trim(), "--agent", reviewer, "--", binary.path, "check");
+    }
+    const task = new vscode.Task({ type: "throng-review" }, vscode.TaskScope.Workspace,
+      demo ? "Verification demo" : "Review pull request", "Throng", new vscode.ProcessExecution("node", args, { cwd }));
+    task.presentationOptions = { reveal: vscode.TaskRevealKind.Always, panel: vscode.TaskPanelKind.Dedicated, clear: true };
+    await vscode.tasks.executeTask(task);
+  }
+  reg("throng.reviewPR", () => reviewPR(false));
+  reg("throng.reviewDemo", () => reviewPR(true));
   reg("throng.verify", () => verify());
   reg("throng.apply", () => applyChange());
   reg("throng.discard", () => discard());
