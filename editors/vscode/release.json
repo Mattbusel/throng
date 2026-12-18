@@ -1,11 +1,11 @@
 {
-  "extension": "0.5.19",
-  "cli": "v0.5.15",
+  "extension": "0.5.20",
+  "cli": "v0.5.20",
   "sha256": {
-    "throng-aarch64-apple-darwin.tar.gz": "000b6653fcca857273446f63ab03bdee56020c38517d87932f4953098b350d0b",
-    "throng-aarch64-pc-windows-msvc.zip": "5b03784c9a1e2abc3be1da92b5374ae07960d129f820a81199827ad42b43a845",
-    "throng-aarch64-unknown-linux-musl.tar.gz": "576f650a1a9f8716665c6cc837a88ba497dc57b8f1b25a5a0732e724ffb68d66",
-    "throng-x86_64-pc-windows-msvc.zip": "a360fdc22733c77287175add1875306b1669e82b4d9c1258ccc0ad67229127d8",
-    "throng-x86_64-unknown-linux-musl.tar.gz": "30cf9be135d729d201c870272c5feaaa322a1fa1163d9ca851bd11fe2cd9e4b9"
+    "throng-aarch64-apple-darwin.tar.gz": "5c0236f839a0d1860a5bcd65170ca1d209e30e7b937446510678f13b20e4ae3f",
+    "throng-aarch64-pc-windows-msvc.zip": "13de40d258e35b7bd56de5e555b752ebbcd13fa884d6a4eb157f8cb824ac880f",
+    "throng-aarch64-unknown-linux-musl.tar.gz": "d483eb4f53768d85ae6cd11255a2cbda1b4a4958dc7b8d446aedc598d1fc2524",
+    "throng-x86_64-pc-windows-msvc.zip": "196f12fc5f6f15530fe0db4ece896747ebc76146e32d30ae209b60b9e686329f",
+    "throng-x86_64-unknown-linux-musl.tar.gz": "49760e03c7af2337dc33501c04de1205dd113e1378194d31b13203f9c2d3ca09"
   }
 }
