@@ -1,8 +1,8 @@
 {
   "name": "throng",
   "displayName": "Throng: Multi-Agent Code Review for Claude Code & Codex",
-  "description": "Review pull requests with Claude Code and Codex in parallel. Check the same commit against your tests, group findings by line and see what blocks merge.",
-  "version": "0.5.16",
+  "description": "Review pull requests with Claude Code and Codex in parallel. Run tests, group findings by line and recheck saved reports offline against Git.",
+  "version": "0.5.17",
   "publisher": "tensorust",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -75,6 +75,12 @@
         "title": "Review Pull Request",
         "category": "Throng",
         "icon": "$(git-pull-request)"
+      },
+      {
+        "command": "throng.inspectReview",
+        "title": "Verify Saved PR Report",
+        "category": "Throng",
+        "icon": "$(checklist)"
       },
       {
         "command": "throng.reviewDemo",

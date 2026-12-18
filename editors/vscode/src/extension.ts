@@ -854,6 +854,32 @@ export function activate(context: vscode.ExtensionContext) {
     task.presentationOptions = { reveal: vscode.TaskRevealKind.Always, panel: vscode.TaskPanelKind.Dedicated, clear: true };
     await vscode.tasks.executeTask(task);
   }
+  // The report is data only. Never execute test commands or agent instructions from it.
+  async function inspectReview() {
+    const cwd = repoFolder();
+    if (!cwd || !vscode.workspace.isTrusted) throw new Error("Open a trusted local repository first.");
+    const files = await vscode.window.showOpenDialog({
+      title: "Choose a trusted PR report outside the working tree",
+      canSelectFiles: true,
+      canSelectFolders: false,
+      canSelectMany: false,
+      filters: { "Throng report": ["json"] },
+    });
+    if (!files?.length) return;
+    if (files[0].scheme !== "file") throw new Error("Choose a local JSON file.");
+    const base = await vscode.window.showInputBox({
+      title: "Verify the saved report against this Git base",
+      prompt: "Check the current commit, merge base, findings and verdict locally. No model call or test run.",
+      value: "origin/main",
+    });
+    if (!base?.trim()) return;
+    const args = [join(context.extensionPath, "dist", "inspect.mjs"), files[0].fsPath, base.trim()];
+    const task = new vscode.Task({ type: "throng-review" }, vscode.TaskScope.Workspace,
+      "Verify saved PR report", "Throng", new vscode.ProcessExecution("node", args, { cwd }));
+    task.presentationOptions = { reveal: vscode.TaskRevealKind.Always, panel: vscode.TaskPanelKind.Dedicated, clear: true };
+    await vscode.tasks.executeTask(task);
+  }
+  reg("throng.inspectReview", () => inspectReview());
   reg("throng.reviewPR", () => reviewPR(false));
   reg("throng.reviewDemo", () => reviewPR(true));
   reg("throng.verify", () => verify());

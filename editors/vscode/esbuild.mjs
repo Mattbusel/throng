@@ -36,3 +36,4 @@ if (watch) await (await context(opts)).watch();
 else await build(opts);
 
 cpSync(join(here, "../../review.mjs"), join(here, "dist/review.mjs"));
+cpSync(join(here, "../../plugins/throng-review/skills/verify-pull-request/scripts/inspect.mjs"), join(here, "dist/inspect.mjs"));

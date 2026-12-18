@@ -1,6 +1,7 @@
 **
 !dist/extension.js
 !dist/review.mjs
+!dist/inspect.mjs
 !webview/**
 !media/**
 !bin/**

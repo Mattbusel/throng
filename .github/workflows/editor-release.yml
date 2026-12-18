@@ -19,7 +19,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
-      - run: node --test review.test.mjs
+      - run: node --test review.test.mjs review-plugin.test.mjs
       - run: npm ci && npm run build
         working-directory: ui
       - run: npm ci && npm run typecheck && npm run lint && npm run build
@@ -66,6 +66,10 @@ jobs:
           win32-arm64 throng-aarch64-pc-windows-msvc throng.exe zip
           darwin-arm64 throng-aarch64-apple-darwin throng tar.gz
           TARGETS
+          for file in packages/*.vsix; do
+            unzip -p "$file" extension/dist/inspect.mjs | cmp - ../../plugins/throng-review/skills/verify-pull-request/scripts/inspect.mjs
+            unzip -p "$file" extension/package.json | jq -e 'any(.contributes.commands[]; .command == "throng.inspectReview")'
+          done
       - uses: actions/upload-artifact@v7
         with:
           name: editor-packages
@@ -106,9 +110,9 @@ jobs:
         run: |
           set -euo pipefail
           version=$(unzip -p packages/*universal*.vsix extension/package.json | jq -r .version)
-          for target in latest linux-x64 linux-arm64 win32-x64 win32-arm64 darwin-arm64; do
+          for target in latest "$version" linux-x64/"$version" linux-arm64/"$version" win32-x64/"$version" win32-arm64/"$version" darwin-arm64/"$version"; do
             for attempt in {1..10}; do
-              if curl -fsS --max-time 25 "https://open-vsx.org/api/tensorust/throng/$target" | jq -ce --arg v "$version" 'select(.version == $v and (.displayName | contains("Code Review"))) | {targetPlatform,version,displayName,downloadCount}'; then break; fi
+              if curl -fsS --max-time 25 "https://open-vsx.org/api/tensorust/throng/$target" | jq -ce --arg v "$version" --arg t "$target" 'select((($t | contains("/") | not) or (.targetPlatform == ($t|split("/")[0]))) and .version == $v and (.displayName | contains("Code Review"))) | {targetPlatform,version,displayName,downloadCount}'; then break; fi
               if [[ "$attempt" == 10 ]]; then echo "::error::Version not confirmed for $target"; exit 1; fi
               sleep 10
             done
@@ -121,3 +125,41 @@ jobs:
           set -euo pipefail
           test -n "$VSCE_PAT" || { echo "::error::Missing Marketplace publisher credential"; exit 1; }
           npx --yes @vscode/vsce@4.1.1 publish --packagePath packages/*.vsix --skip-duplicate
+
+  direct-downloads:
+    if: github.ref == 'refs/heads/main' && github.repository == 'Mattbusel/throng'
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: editor-packages
+          path: release
+      - name: Publish checksummed VSIX files separately from the CLI
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: Mattbusel/throng
+        run: |
+          set -euo pipefail
+          cd release
+          version=$(unzip -p *universal*.vsix extension/package.json | jq -er '.version')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag="editor-v$version"
+          for target in universal darwin-arm64 linux-arm64 linux-x64 win32-arm64 win32-x64; do
+            test -s "throng-$target-$version.vsix"
+          done
+          sha256sum *.vsix > SHA256SUMS
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" *.vsix SHA256SUMS --target "$GITHUB_SHA" --latest=false --title "Throng for VS Code $version · Verify saved PR reports" --notes "Choose your platform, then use **Extensions → Install from VSIX**. Run **Throng: Verify Saved PR Report** against a trusted JSON report to check the reviewed commit, changed lines and test outcome offline. The demo and local audit require Git and Node 20+. The universal build requires a separate CLI for project tests. [Setup and limits](https://throng.tensorust.com/review-plugin) · [Open VSX](https://open-vsx.org/extension/tensorust/throng)"
+          fi
+          gh api "repos/Mattbusel/throng/releases/tags/$tag" | jq -e --arg sha "$GITHUB_SHA" '(.target_commitish==$sha) and ([.assets[] | select(.name|endswith(".vsix"))] | length == 6)'
+          mkdir verify
+          cd verify
+          for file in ../*.vsix ../SHA256SUMS; do
+            name=$(basename "$file")
+            curl --fail -sSL --retry 3 --retry-all-errors "https://github.com/Mattbusel/throng/releases/download/$tag/$name" -o "$name"
+          done
+          sha256sum -c SHA256SUMS

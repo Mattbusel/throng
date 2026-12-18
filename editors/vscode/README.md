@@ -11,6 +11,16 @@ Open a trusted local repo with Git and Node 20+ on PATH. Run **Throng: Run PR Ve
 | `n < 10` | 10 | true | BLOCK |
 | `n <= 10` | 10 | true | PASS |
 
+## Recheck a passing report after a push
+
+Run **Throng: Verify Saved PR Report**. Choose the JSON from a trusted Throng review outside the working tree, then confirm the base branch. The checker compares the commit, merge base, changed lines, reviewer counts and test result with the saved verdict. It makes no model calls, runs no repository tests and only prints an aggregate result.
+
+- **PASS** means the evidence is consistent with the clean checkout.
+- **BLOCK** means the recorded test failed or a reviewer found a P1.
+- **INCOMPLETE** means evidence is missing, inconsistent or stale.
+
+Use reports from a trusted source. This check cannot authenticate who made a file. [Get the Claude Code and Codex plugin or the standalone scripts](https://throng.tensorust.com/review-plugin).
+
 ## Review your branch
 
 1. Sign in to Claude Code, Codex CLI or both. Commit your changes, fetch your base branch and start with a clean working tree.

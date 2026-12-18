@@ -1,6 +1,15 @@
 # Changelog
 
-Each version ships the throng binary of the same version inside the extension. The full release notes are in the [main changelog](https://github.com/Mattbusel/throng/blob/main/CHANGELOG.md).
+See the [CLI release notes](https://github.com/Mattbusel/throng/blob/main/CHANGELOG.md) for the engine history.
+
+## 0.5.17 (2026-12-18)
+
+- Verify a saved PR report against the working tree without another provider request. Run **Throng: Verify Saved PR Report** with Git and Node 20+.
+- Platform builds bundle CLI v0.5.15. The universal package can run the saved report check and demo without the Rust CLI.
+
+## 0.5.16 (2026-12-18)
+
+- Run a pull request review with Claude Code, Codex or both. Try the verification demo from the Command Palette.
 
 ## 0.5.15 (2026-12-16)
 
