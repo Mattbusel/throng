@@ -1,0 +1,122 @@
+name: Editor release
+on:
+  push:
+    branches: [main]
+    paths: [editors/vscode/release.json]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: throng-editor-release
+jobs:
+  package:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: node --test review.test.mjs
+      - run: npm ci && npm run build
+        working-directory: ui
+      - run: npm ci && npm run typecheck && npm run lint && npm run build
+        working-directory: editors/vscode
+      - name: Package verified binaries from the existing Rust release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: editors/vscode
+        run: |
+          set -euo pipefail
+          tag=$(node -p "require('./release.json').cli")
+          version=$(node -p "require('./package.json').version")
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$version" = "$(node -p "require('./release.json').extension")"
+          mkdir -p downloads packages
+          gh release download "$tag" -p SHA256SUMS -D downloads
+          npx --no-install vsce package --no-dependencies -o "packages/throng-universal-$version.vsix"
+          while read -r platform asset binary suffix; do
+            archive="$asset.$suffix"
+            gh release download "$tag" -p "$archive" -D downloads
+            (cd downloads && awk -v file="$archive" '$2 == file' SHA256SUMS | sha256sum -c -)
+            dest="bin/$platform"
+            mkdir -p "$dest"
+            if [[ "$suffix" == zip ]]; then
+              unzip -p "downloads/$archive" "$asset/$binary" > "$dest/$binary"
+            else
+              tar -xOzf "downloads/$archive" "$asset/$binary" > "$dest/$binary"
+            fi
+            test -s "$dest/$binary"
+            chmod +x "$dest/$binary"
+            if [[ "$platform" == linux-x64 ]]; then
+              THRONG_EXE="$PWD/$dest/$binary" npm test
+            fi
+            out="packages/throng-$platform-$version.vsix"
+            npx --no-install vsce package --no-dependencies --target "$platform" -o "$out"
+            unzip -p "$out" "extension/$dest/$binary" | cmp - "$dest/$binary"
+            unzip -p "$out" extension/dist/review.mjs | cmp - ../../review.mjs
+            mv "$dest" "downloads/$platform"
+          done <<'TARGETS'
+          linux-x64 throng-x86_64-unknown-linux-musl throng tar.gz
+          linux-arm64 throng-aarch64-unknown-linux-musl throng tar.gz
+          win32-x64 throng-x86_64-pc-windows-msvc throng.exe zip
+          win32-arm64 throng-aarch64-pc-windows-msvc throng.exe zip
+          darwin-arm64 throng-aarch64-apple-darwin throng tar.gz
+          TARGETS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: editor-packages
+          path: editors/vscode/packages/*.vsix
+          if-no-files-found: error
+  publish:
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: [open-vsx, marketplace]
+    steps:
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v7
+        with:
+          name: editor-packages
+          path: packages
+      - name: Capture previous Open VSX version and cumulative downloads
+        if: matrix.channel == 'open-vsx'
+        run: |
+          curl -fsS --retry 2 "https://open-vsx.org/api/tensorust/throng/latest" | jq -c '{version,downloadCount,displayName}' || echo "Baseline unavailable"
+      - name: Publish to Open VSX
+        if: matrix.channel == 'open-vsx'
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          set -euo pipefail
+          test -n "$OVSX_PAT" || { echo "::error::Missing Open VSX publisher credential"; exit 1; }
+          for file in packages/*.vsix; do
+            npx --yes ovsx@1.5.0 publish "$file" --skip-duplicate
+          done
+      - name: Verify the public listing and each platform
+        if: matrix.channel == 'open-vsx'
+        run: |
+          set -euo pipefail
+          version=$(unzip -p packages/*universal*.vsix extension/package.json | jq -r .version)
+          for target in latest linux-x64 linux-arm64 win32-x64 win32-arm64 darwin-arm64; do
+            for attempt in {1..10}; do
+              if curl -fsS --max-time 25 "https://open-vsx.org/api/tensorust/throng/$target" | jq -ce --arg v "$version" 'select(.version == $v and (.displayName | contains("Code Review"))) | {targetPlatform,version,displayName,downloadCount}'; then break; fi
+              if [[ "$attempt" == 10 ]]; then echo "::error::Version not confirmed for $target"; exit 1; fi
+              sleep 10
+            done
+          done
+      - name: Publish to Visual Studio Marketplace
+        if: matrix.channel == 'marketplace'
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        run: |
+          set -euo pipefail
+          test -n "$VSCE_PAT" || { echo "::error::Missing Marketplace publisher credential"; exit 1; }
+          npx --yes @vscode/vsce@4.1.1 publish --packagePath packages/*.vsix --skip-duplicate
