@@ -1,0 +1,8 @@
+{
+  "name": "throng-summary-test",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "test": "node --test actions/test-summary/index.test.mjs && node scripts/write-fixture.mjs"
+  }
+}

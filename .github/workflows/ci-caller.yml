@@ -1,0 +1,12 @@
+name: Validate Throng test summary through reusable CI
+on:
+  push:
+    branches: [verify/refokus-ci-summary]
+permissions:
+  contents: read
+jobs:
+  test:
+    uses: Mattbusel/platform/.github/workflows/ci.yml@182dd8fde88d5c49d8b558e2b3c7f9f995f3971d
+    with:
+      test-report: report.json
+      test-summary-comment: true
