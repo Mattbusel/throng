@@ -28,6 +28,7 @@ mod badge;
 mod bench;
 mod bridge;
 mod cache_serve;
+mod change_cli;
 mod ci;
 mod cli;
 mod core;
@@ -151,6 +152,15 @@ pub enum ModelsCmd {
 
 #[derive(Subcommand, Debug)]
 enum Cmd {
+    /// Scan tracked files for references to one or more identifiers. Read only.
+    Impact {
+        #[command(flatten)]
+        scope: change_cli::Scope,
+        #[arg(required = true)]
+        names: Vec<String>,
+    },
+    /// Preview or apply simultaneous whole-identifier text edits across tracked files.
+    Change(change_cli::Change),
     /// The model registry: list models with verified pass rate and $ per
     /// verified pass, and the current pick per task kind. Subcommands sync and
     /// calibrate it.
@@ -522,6 +532,8 @@ fn main() {
                     return tui::run(cli.data_dir.clone(), a).await;
                 }
                 match cli.cmd.expect("subcommand") {
+                    Cmd::Impact { scope, names } => change_cli::run(scope, names, true, false, None),
+                    Cmd::Change(a) => change_cli::run(a.scope, a.edits, false, a.apply, a.expect),
                     Cmd::App(_) => {
                         eprintln!("throng: this build has no desktop app (built without the `desktop` feature). Run `throng serve` and open the URL it prints.");
                         Ok(2)

@@ -8,6 +8,14 @@ Run two independent reviews and your test command in parallel against the same c
 
 [Review a pull request](docs/pr-review.md) · [Download for VS Code](https://github.com/Mattbusel/throng/releases/tag/editor-v0.5.16) · [Install from Open VSX](https://open-vsx.org/extension/tensorust/throng) · [Automate verification](examples/pr-verification.yml)
 
+## Change a name across a large repository
+
+**21,534 whole-word edits across 1,567 files in 152 ms** on the Rust 1.90.0 source tree. Throng had the lowest median of four workflows for 16 simultaneous renames. Fastmod led on one name and parallel sed with ripgrep led on four. The [eight-run comparison](bench/change/README.md) checks every patch against an independent implementation.
+
+Run `throng impact OldName` to find references, then `throng change OldName=NewName --code-only` for a read-only preview. Pass multiple pairs to change them in one search. Add `--apply` to write. Pull request reviewers can also receive related lines from unchanged files with `--context`.
+
+[Build the CLI and inspect a change](docs/change.md) · [Reproduce the benchmark](bench/change/README.md)
+
 ## Review directly in Claude Code or Codex
 
 [Install the review plugin](plugins/throng-review) to run the demo, verify a branch or check a saved JSON report offline. It catches stale commits, inconsistent finding counts and a passing verdict contradicted by the test record. No provider account is needed for the offline check.

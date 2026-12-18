@@ -70,3 +70,32 @@ test('demo exercises both verdicts',()=>{
   const out=execFileSync(process.execPath,['review.mjs','--demo'],{encoding:'utf8'})
   assert.match(out,/BLOCK[\s\S]+PASS/)
 })
+
+test('reference samples exclude the patch and are bounded',async()=>{
+  const {referenceContext}=await import('./review.mjs')
+  const hits=Array.from({length:55},(_,i)=>({path:i?'call'+i+'.rs':'test.rs',line:3,example:'use example;'}))
+  const selected=referenceContext(hits,'diff --git a/test.rs b/test.rs\n')
+  assert.equal(selected.length,32)
+  assert.equal(selected[0].path,'call1.rs')
+  assert.equal(referenceContext([{...hits[0],example:'x'.repeat(12001)}],'').length,0)
+})
+test('reference arguments are not interpreted as command flags',async t=>{
+  await assert.rejects(review({...fixture(t),context:['--apply']}),/Use --context/)
+})
+test('native impact supplies an unchanged caller to both readers',{skip:!process.env.THRONG_TEST_NATIVE},async t=>{
+  const a=fixture(t)
+  const git=(...args)=>execFileSync('git',['-c','user.name=Test','-c','user.email=test@example.invalid',...args],{cwd:a.cwd})
+  writeFileSync(join(a.cwd,'caller.rs'),'fn main() { calculate(5); }\n')
+  writeFileSync(join(a.cwd,'lib.rs'),'fn calculate(x: i32) -> i32 { x }\n')
+  git('add','.');git('commit','-qm','original')
+  writeFileSync(join(a.cwd,'lib.rs'),'fn calculate(x: i32, y: i32) -> i32 { x+y }\n')
+  git('commit','-qam','change signature')
+  let seen=0
+  const result=await review({...a,context:['calculate'],reader:async(_agent,_role,_diff,_lines,related)=>{
+    assert.deepEqual(related,[{path:'caller.rs',line:1,example:'fn main() { calculate(5); }'}])
+    seen++
+    return []
+  }})
+  assert.equal(seen,2)
+  assert.equal(result.referenceFiles,1)
+})

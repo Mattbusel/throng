@@ -16,6 +16,7 @@
 pub mod agent;
 pub mod brief;
 pub mod bus;
+pub mod change;
 pub mod claude_code;
 pub mod compact;
 pub mod contain;

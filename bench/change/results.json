@@ -1,0 +1,377 @@
+{
+  "source": "rust-lang/rust 1.90.0 source archive",
+  "rust_paths": 34249,
+  "tree": "01bb3c42fb61d9c8c6d769e30b262377982fd363",
+  "system": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "cpus": 9,
+  "rounds": 8,
+  "warmups": 1,
+  "method": "wall time, warm filesystem, process launch through completed writes; validation and reset excluded",
+  "versions": {
+    "throng": "throng 0.5.15",
+    "fastmod": "fastmod 0.4.4",
+    "rg": "ripgrep 15.2.0 (rev e89fff89ac)",
+    "sd": "sd 1.0.0",
+    "sed": "sed (GNU sed) 4.9",
+    "git": "git version 2.56.1"
+  },
+  "workloads": [
+    {
+      "files": 1567,
+      "replacements": 21534,
+      "patch_sha256": "eb48adb5b62c1ab8845199e5192ff7a6a8f403fa96e5766aeb779faea6a89ffc",
+      "names": {
+        "TyCtxt": "CompilerTypeContext",
+        "DefId": "DefinitionId",
+        "LocalDefId": "LocalDefinitionId",
+        "HirId": "HirNodeId",
+        "DefPathHash": "DefinitionPathHash",
+        "CrateNum": "CrateNumber",
+        "DefIndex": "DefinitionIndex",
+        "LocalModDefId": "LocalModuleDefinitionId",
+        "ModDefId": "ModuleDefinitionId",
+        "TyVid": "TypeVariableId",
+        "ConstVid": "ConstantVariableId",
+        "ParamEnv": "CompilerParamEnv",
+        "GenericArgsRef": "GenericArgumentsRef",
+        "ExprKind": "CompilerExprKind",
+        "TyKind": "CompilerTypeKind",
+        "FnSig": "CompilerFunctionSig"
+      },
+      "commands": {
+        "Throng": "throng change --ext rs --apply TyCtxt=CompilerTypeContext DefId=DefinitionId LocalDefId=LocalDefinitionId HirId=HirNodeId DefPathHash=DefinitionPathHash CrateNum=CrateNumber DefIndex=DefinitionIndex LocalModDefId=LocalModuleDefinitionId ModDefId=ModuleDefinitionId TyVid=TypeVariableId ConstVid=ConstantVariableId ParamEnv=CompilerParamEnv GenericArgsRef=GenericArgumentsRef ExprKind=CompilerExprKind TyKind=CompilerTypeKind FnSig=CompilerFunctionSig",
+        "fastmod": "fastmod --accept-all --hidden -e rs -- '\\bTyCtxt\\b' CompilerTypeContext . && fastmod --accept-all --hidden -e rs -- '\\bDefId\\b' DefinitionId . && fastmod --accept-all --hidden -e rs -- '\\bLocalDefId\\b' LocalDefinitionId . && fastmod --accept-all --hidden -e rs -- '\\bHirId\\b' HirNodeId . && fastmod --accept-all --hidden -e rs -- '\\bDefPathHash\\b' DefinitionPathHash . && fastmod --accept-all --hidden -e rs -- '\\bCrateNum\\b' CrateNumber . && fastmod --accept-all --hidden -e rs -- '\\bDefIndex\\b' DefinitionIndex . && fastmod --accept-all --hidden -e rs -- '\\bLocalModDefId\\b' LocalModuleDefinitionId . && fastmod --accept-all --hidden -e rs -- '\\bModDefId\\b' ModuleDefinitionId . && fastmod --accept-all --hidden -e rs -- '\\bTyVid\\b' TypeVariableId . && fastmod --accept-all --hidden -e rs -- '\\bConstVid\\b' ConstantVariableId . && fastmod --accept-all --hidden -e rs -- '\\bParamEnv\\b' CompilerParamEnv . && fastmod --accept-all --hidden -e rs -- '\\bGenericArgsRef\\b' GenericArgumentsRef . && fastmod --accept-all --hidden -e rs -- '\\bExprKind\\b' CompilerExprKind . && fastmod --accept-all --hidden -e rs -- '\\bTyKind\\b' CompilerTypeKind . && fastmod --accept-all --hidden -e rs -- '\\bFnSig\\b' CompilerFunctionSig .",
+        "rg + sd": "rg --hidden --no-ignore -g '!.git' -g '*.rs' -l0 '\\bTyCtxt\\b' . | xargs -0 -r sd '\\bTyCtxt\\b' CompilerTypeContext && rg --hidden --no-ignore -g '!.git' -g '*.rs' -l0 '\\bDefId\\b' . | xargs -0 -r sd '\\bDefId\\b' DefinitionId && rg --hidden --no-ignore -g '!.git' -g '*.rs' -l0 '\\bLocalDefId\\b' . | xargs -0 -r sd '\\bLocalDefId\\b' LocalDefinitionId && rg --hidden --no-ignore -g '!.git' -g '*.rs' -l0 '\\bHirId\\b' . | xargs -0 -r sd '\\bHirId\\b' HirNodeId && rg --hidden --no-ignore -g '!.git' -g '*.rs' -l0 '\\bDefPathHash\\b' . | xargs -0 -r sd '\\bDefPathHash\\b' DefinitionPathHash && rg --hidden --no-ignore -g '!.git' -g '*.rs' -l0 '\\bCrateNum\\b' . | xargs -0 -r sd '\\bCrateNum\\b' CrateNumber && rg --hidden --no-ignore -g '!.git' -g '*.rs' -l0 '\\bDefIndex\\b' . | xargs -0 -r sd '\\bDefIndex\\b' DefinitionIndex && rg --hidden --no-ignore -g '!.git' -g '*.rs' -l0 '\\bLocalModDefId\\b' . | xargs -0 -r sd '\\bLocalModDefId\\b' LocalModuleDefinitionId && rg --hidden --no-ignore -g '!.git' -g '*.rs' -l0 '\\bModDefId\\b' . | xargs -0 -r sd '\\bModDefId\\b' ModuleDefinitionId && rg --hidden --no-ignore -g '!.git' -g '*.rs' -l0 '\\bTyVid\\b' . | xargs -0 -r sd '\\bTyVid\\b' TypeVariableId && rg --hidden --no-ignore -g '!.git' -g '*.rs' -l0 '\\bConstVid\\b' . | xargs -0 -r sd '\\bConstVid\\b' ConstantVariableId && rg --hidden --no-ignore -g '!.git' -g '*.rs' -l0 '\\bParamEnv\\b' . | xargs -0 -r sd '\\bParamEnv\\b' CompilerParamEnv && rg --hidden --no-ignore -g '!.git' -g '*.rs' -l0 '\\bGenericArgsRef\\b' . | xargs -0 -r sd '\\bGenericArgsRef\\b' GenericArgumentsRef && rg --hidden --no-ignore -g '!.git' -g '*.rs' -l0 '\\bExprKind\\b' . | xargs -0 -r sd '\\bExprKind\\b' CompilerExprKind && rg --hidden --no-ignore -g '!.git' -g '*.rs' -l0 '\\bTyKind\\b' . | xargs -0 -r sd '\\bTyKind\\b' CompilerTypeKind && rg --hidden --no-ignore -g '!.git' -g '*.rs' -l0 '\\bFnSig\\b' . | xargs -0 -r sd '\\bFnSig\\b' CompilerFunctionSig",
+        "rg + sed": "rg --hidden --no-ignore -g '!.git' -g '*.rs' -l0 '\\b(TyCtxt|DefId|LocalDefId|HirId|DefPathHash|CrateNum|DefIndex|LocalModDefId|ModDefId|TyVid|ConstVid|ParamEnv|GenericArgsRef|ExprKind|TyKind|FnSig)\\b' . | xargs -0 -r -P 8 -n 64 sed -i -e 's/\\bTyCtxt\\b/CompilerTypeContext/g' -e 's/\\bDefId\\b/DefinitionId/g' -e 's/\\bLocalDefId\\b/LocalDefinitionId/g' -e 's/\\bHirId\\b/HirNodeId/g' -e 's/\\bDefPathHash\\b/DefinitionPathHash/g' -e 's/\\bCrateNum\\b/CrateNumber/g' -e 's/\\bDefIndex\\b/DefinitionIndex/g' -e 's/\\bLocalModDefId\\b/LocalModuleDefinitionId/g' -e 's/\\bModDefId\\b/ModuleDefinitionId/g' -e 's/\\bTyVid\\b/TypeVariableId/g' -e 's/\\bConstVid\\b/ConstantVariableId/g' -e 's/\\bParamEnv\\b/CompilerParamEnv/g' -e 's/\\bGenericArgsRef\\b/GenericArgumentsRef/g' -e 's/\\bExprKind\\b/CompilerExprKind/g' -e 's/\\bTyKind\\b/CompilerTypeKind/g' -e 's/\\bFnSig\\b/CompilerFunctionSig/g'"
+      },
+      "results_ms": {
+        "Throng": [
+          150.468,
+          251.797,
+          115.957,
+          169.426,
+          157.975,
+          154.42,
+          143.138,
+          146.537
+        ],
+        "fastmod": [
+          826.594,
+          842.279,
+          852.732,
+          1642.452,
+          973.629,
+          872.418,
+          763.41,
+          813.129
+        ],
+        "rg + sd": [
+          1905.911,
+          1672.934,
+          1760.04,
+          2387.938,
+          2163.102,
+          1975.745,
+          1572.822,
+          1766.946
+        ],
+        "rg + sed": [
+          175.471,
+          160.046,
+          159.248,
+          277.914,
+          175.954,
+          177.766,
+          168.614,
+          182.208
+        ]
+      },
+      "order": [
+        [
+          "fastmod",
+          "rg + sd",
+          "rg + sed",
+          "Throng"
+        ],
+        [
+          "rg + sd",
+          "rg + sed",
+          "Throng",
+          "fastmod"
+        ],
+        [
+          "rg + sed",
+          "Throng",
+          "fastmod",
+          "rg + sd"
+        ],
+        [
+          "Throng",
+          "fastmod",
+          "rg + sd",
+          "rg + sed"
+        ],
+        [
+          "fastmod",
+          "rg + sd",
+          "rg + sed",
+          "Throng"
+        ],
+        [
+          "rg + sd",
+          "rg + sed",
+          "Throng",
+          "fastmod"
+        ],
+        [
+          "rg + sed",
+          "Throng",
+          "fastmod",
+          "rg + sd"
+        ],
+        [
+          "Throng",
+          "fastmod",
+          "rg + sd",
+          "rg + sed"
+        ]
+      ],
+      "example": "APPLIED  34249 paths scanned  |  9 skipped  |  21534 matches in 1567 files  |  256.2 ms\n  compiler/rustc_ast/src/ast.rs:9  (123 hits)\n    - //! - [`Ty`] and [`TyKind`]: A parsed Rust type.\n    + //! - [`Ty`] and [`CompilerTypeKind`]: A parsed Rust type.\n  compiler/rustc_ast/src/attr/mod.rs:13  (4 hits)\n    - Expr, ExprKind, LitKind, MetaItem, MetaItemInner, MetaItemKind, MetaItemLit, NormalAttr, Path,\n    + Expr, CompilerExprKind, LitKind, MetaItem, MetaItemInner, MetaItemKind, MetaItemLit, NormalAttr, Path,\n  compiler/rustc_ast/src/expand/autodiff_attrs.rs:11  (3 hits)\n    - use crate::{Ty, TyKind};\n    + use crate::{Ty, CompilerTypeKind};\n  compiler/rustc_ast/src/node_id.rs:9  (4 hits)\n    - /// This is later turned into [`DefId`] and `HirId` for the HIR.\n    + /// This is later turned into [`DefinitionId`] and `HirNodeId` for the HIR.\n  \u2026 1563 more files. Use --json for all paths.\n",
+      "median_ms": {
+        "Throng": 152.444,
+        "fastmod": 847.505,
+        "rg + sd": 1836.428,
+        "rg + sed": 175.713
+      }
+    },
+    {
+      "files": 1033,
+      "replacements": 10443,
+      "patch_sha256": "2d1875c85688a6a14092df7c61af1b1c8582e5df86aa7b8645a5771aba734105",
+      "names": {
+        "TyCtxt": "CompilerTypeContext",
+        "DefId": "DefinitionId",
+        "LocalDefId": "LocalDefinitionId",
+        "HirId": "HirNodeId"
+      },
+      "commands": {
+        "Throng": "throng change --ext rs --apply TyCtxt=CompilerTypeContext DefId=DefinitionId LocalDefId=LocalDefinitionId HirId=HirNodeId",
+        "fastmod": "fastmod --accept-all --hidden -e rs -- '\\bTyCtxt\\b' CompilerTypeContext . && fastmod --accept-all --hidden -e rs -- '\\bDefId\\b' DefinitionId . && fastmod --accept-all --hidden -e rs -- '\\bLocalDefId\\b' LocalDefinitionId . && fastmod --accept-all --hidden -e rs -- '\\bHirId\\b' HirNodeId .",
+        "rg + sd": "rg --hidden --no-ignore -g '!.git' -g '*.rs' -l0 '\\bTyCtxt\\b' . | xargs -0 -r sd '\\bTyCtxt\\b' CompilerTypeContext && rg --hidden --no-ignore -g '!.git' -g '*.rs' -l0 '\\bDefId\\b' . | xargs -0 -r sd '\\bDefId\\b' DefinitionId && rg --hidden --no-ignore -g '!.git' -g '*.rs' -l0 '\\bLocalDefId\\b' . | xargs -0 -r sd '\\bLocalDefId\\b' LocalDefinitionId && rg --hidden --no-ignore -g '!.git' -g '*.rs' -l0 '\\bHirId\\b' . | xargs -0 -r sd '\\bHirId\\b' HirNodeId",
+        "rg + sed": "rg --hidden --no-ignore -g '!.git' -g '*.rs' -l0 '\\b(TyCtxt|DefId|LocalDefId|HirId)\\b' . | xargs -0 -r -P 8 -n 64 sed -i -e 's/\\bTyCtxt\\b/CompilerTypeContext/g' -e 's/\\bDefId\\b/DefinitionId/g' -e 's/\\bLocalDefId\\b/LocalDefinitionId/g' -e 's/\\bHirId\\b/HirNodeId/g'"
+      },
+      "results_ms": {
+        "Throng": [
+          106.357,
+          115.923,
+          299.216,
+          194.101,
+          93.966,
+          111.949,
+          118.814,
+          112.012
+        ],
+        "fastmod": [
+          202.047,
+          198.044,
+          200.5,
+          211.774,
+          207.805,
+          202.727,
+          219.824,
+          203.61
+        ],
+        "rg + sd": [
+          530.263,
+          835.879,
+          698.314,
+          652.726,
+          525.95,
+          526.05,
+          568.466,
+          535.695
+        ],
+        "rg + sed": [
+          91.203,
+          84.217,
+          93.449,
+          83.662,
+          101.503,
+          73.817,
+          82.431,
+          90.667
+        ]
+      },
+      "order": [
+        [
+          "fastmod",
+          "rg + sd",
+          "rg + sed",
+          "Throng"
+        ],
+        [
+          "rg + sd",
+          "rg + sed",
+          "Throng",
+          "fastmod"
+        ],
+        [
+          "rg + sed",
+          "Throng",
+          "fastmod",
+          "rg + sd"
+        ],
+        [
+          "Throng",
+          "fastmod",
+          "rg + sd",
+          "rg + sed"
+        ],
+        [
+          "fastmod",
+          "rg + sd",
+          "rg + sed",
+          "Throng"
+        ],
+        [
+          "rg + sd",
+          "rg + sed",
+          "Throng",
+          "fastmod"
+        ],
+        [
+          "rg + sed",
+          "Throng",
+          "fastmod",
+          "rg + sd"
+        ],
+        [
+          "Throng",
+          "fastmod",
+          "rg + sd",
+          "rg + sed"
+        ]
+      ],
+      "example": "APPLIED  34249 paths scanned  |  9 skipped  |  10443 matches in 1033 files  |  167.6 ms\n  compiler/rustc_ast/src/ast.rs:1353  (2 hits)\n    - /// but needs its own `DefId` for type-checking, const-eval, etc.\n    + /// but needs its own `DefinitionId` for type-checking, const-eval, etc.\n  compiler/rustc_ast/src/node_id.rs:9  (4 hits)\n    - /// This is later turned into [`DefId`] and `HirId` for the HIR.\n    + /// This is later turned into [`DefinitionId`] and `HirNodeId` for the HIR.\n  compiler/rustc_ast_lowering/src/block.rs:20  (1 hits)\n    - hir_id: hir::HirId,\n    + hir_id: hir::HirNodeId,\n  compiler/rustc_ast_lowering/src/delegation.rs:43  (9 hits)\n    - use hir::{BodyId, HirId};\n    + use hir::{BodyId, HirNodeId};\n  \u2026 1029 more files. Use --json for all paths.\n",
+      "median_ms": {
+        "Throng": 113.968,
+        "fastmod": 203.168,
+        "rg + sd": 552.081,
+        "rg + sed": 87.442
+      }
+    },
+    {
+      "files": 705,
+      "replacements": 4361,
+      "patch_sha256": "b8a29d2586e24310666a74a05ba66b155cdb25bdec467d78f19b2d880988dc74",
+      "names": {
+        "TyCtxt": "CompilerTypeContext"
+      },
+      "commands": {
+        "Throng": "throng change --ext rs --apply TyCtxt=CompilerTypeContext",
+        "fastmod": "fastmod --accept-all --hidden -e rs -- '\\bTyCtxt\\b' CompilerTypeContext .",
+        "rg + sd": "rg --hidden --no-ignore -g '!.git' -g '*.rs' -l0 '\\bTyCtxt\\b' . | xargs -0 -r sd '\\bTyCtxt\\b' CompilerTypeContext",
+        "rg + sed": "rg --hidden --no-ignore -g '!.git' -g '*.rs' -l0 '\\b(TyCtxt)\\b' . | xargs -0 -r -P 8 -n 64 sed -i -e 's/\\bTyCtxt\\b/CompilerTypeContext/g'"
+      },
+      "results_ms": {
+        "Throng": [
+          156.403,
+          174.776,
+          167.385,
+          168.533,
+          103.304,
+          89.156,
+          93.474,
+          110.513
+        ],
+        "fastmod": [
+          61.772,
+          59.294,
+          58.64,
+          64.007,
+          54.55,
+          46.051,
+          51.453,
+          51.354
+        ],
+        "rg + sd": [
+          215.56,
+          250.75,
+          373.683,
+          257.129,
+          235.361,
+          205.767,
+          186.418,
+          193.444
+        ],
+        "rg + sed": [
+          112.416,
+          86.254,
+          77.294,
+          82.612,
+          75.433,
+          77.372,
+          69.746,
+          75.544
+        ]
+      },
+      "order": [
+        [
+          "fastmod",
+          "rg + sd",
+          "rg + sed",
+          "Throng"
+        ],
+        [
+          "rg + sd",
+          "rg + sed",
+          "Throng",
+          "fastmod"
+        ],
+        [
+          "rg + sed",
+          "Throng",
+          "fastmod",
+          "rg + sd"
+        ],
+        [
+          "Throng",
+          "fastmod",
+          "rg + sd",
+          "rg + sed"
+        ],
+        [
+          "fastmod",
+          "rg + sd",
+          "rg + sed",
+          "Throng"
+        ],
+        [
+          "rg + sd",
+          "rg + sed",
+          "Throng",
+          "fastmod"
+        ],
+        [
+          "rg + sed",
+          "Throng",
+          "fastmod",
+          "rg + sd"
+        ],
+        [
+          "Throng",
+          "fastmod",
+          "rg + sd",
+          "rg + sed"
+        ]
+      ],
+      "example": "APPLIED  34249 paths scanned  |  9 skipped  |  4361 matches in 705 files  |  78.4 ms\n  compiler/rustc_ast_lowering/src/expr.rs:13  (2 hits)\n    - use rustc_middle::ty::TyCtxt;\n    + use rustc_middle::ty::CompilerTypeContext;\n  compiler/rustc_ast_lowering/src/index.rs:9  (3 hits)\n    - use rustc_middle::ty::TyCtxt;\n    + use rustc_middle::ty::CompilerTypeContext;\n  compiler/rustc_ast_lowering/src/item.rs:12  (2 hits)\n    - use rustc_middle::ty::{ResolverAstLowering, TyCtxt};\n    + use rustc_middle::ty::{ResolverAstLowering, CompilerTypeContext};\n  compiler/rustc_ast_lowering/src/lib.rs:62  (5 hits)\n    - use rustc_middle::ty::{ResolverAstLowering, TyCtxt};\n    + use rustc_middle::ty::{ResolverAstLowering, CompilerTypeContext};\n  \u2026 701 more files. Use --json for all paths.\n",
+      "median_ms": {
+        "Throng": 133.458,
+        "fastmod": 56.595,
+        "rg + sd": 225.46,
+        "rg + sed": 77.333
+      }
+    }
+  ]
+}
