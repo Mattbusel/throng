@@ -1,0 +1,73 @@
+name: Distribute verified Throng editor packages
+on:
+  push:
+    branches: [ops/editor-0.5.16]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      SOURCE: 02ec40bc6273a281ebef4582ad8ef23fd0233a40
+      RELEASE: editor-v0.5.16
+    steps:
+      - name: Check build provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/Mattbusel/throng/actions/runs/50319750240 | jq -e --arg sha "$SOURCE" '.head_sha == $sha and .path == ".github/workflows/editor-release.yml" and .event == "push" and .head_branch=="main"'
+      - uses: actions/download-artifact@v7
+        with:
+          name: editor-packages
+          path: release
+          github-token: ${{ github.token }}
+          run-id: 50319750240
+      - name: Confirm all six packages, identifiers and demo
+        working-directory: release
+        run: |
+          set -euo pipefail
+          for target in universal darwin-arm64 linux-x64 linux-arm64 win32-x64 win32-arm64; do
+            file="throng-$target-0.5.16.vsix"
+            unzip -p "$file" extension/package.json | jq -e '.publisher == "tensorust" and .name == "throng" and .version == "0.5.16"'
+            unzip -p "$file" extension/dist/review.mjs > "$RUNNER_TEMP/review.mjs"
+            test -s "$RUNNER_TEMP/review.mjs"
+          done
+          node "$RUNNER_TEMP/review.mjs" --demo
+          sha256sum *.vsix > SHA256SUMS
+      - name: Publish editor-only release without replacing the CLI latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: Mattbusel/throng
+        run: |
+          set -euo pipefail
+          cat > notes.md <<'EOF'
+          Multi-agent code review and automated pull request verification for Claude Code and Codex.
+
+          Run two independent reviews while the repository checks run. Read line-level findings and test results for the same commit. A P1 or a failing check blocks the change.
+
+          **Install in VS Code**
+
+          1. Download the VSIX for your platform. The universal package requires Throng on PATH. Platform builds include the v0.5.15 CLI.
+          2. Open **Extensions → Install from VSIX** and select the download.
+          3. With Git and Node 20+ on PATH, open a trusted repo and run **Throng: Run PR Verification Demo**. Two simulated reviewers miss a boundary bug that a real test catches.
+          4. For a live review, authenticate Claude Code or Codex, fetch your base branch and commit your changes. Run **Throng: Review Pull Request**. The selected providers receive the diff and may charge for usage.
+
+          [Review and CI guide](https://github.com/Mattbusel/throng/blob/02ec40bc6273a281ebef4582ad8ef23fd0233a40/docs/pr-review.md) · [Open VSX](https://open-vsx.org/extension/tensorust/throng)
+          EOF
+          if ! gh release view "$RELEASE" >/dev/null 2>&1; then
+            gh release create "$RELEASE" release/*.vsix release/SHA256SUMS --target "$SOURCE" --title "Throng for VS Code 0.5.16 · Multi-agent PR review" --notes-file notes.md --latest=false
+          fi
+          gh api "repos/Mattbusel/throng/releases/tags/$RELEASE" | jq -e '[.assets[]|select(.name|endswith(".vsix"))]|length == 6'
+          gh api repos/Mattbusel/throng/releases/latest --jq .tag_name
+      - name: Verify unauthenticated public downloads
+        run: |
+          set -euo pipefail
+          mkdir public
+          cd public
+          for file in ../release/*.vsix; do
+            curl --fail -sSL --retry 3 --retry-all-errors "https://github.com/Mattbusel/throng/releases/download/$RELEASE/$(basename "$file")" -o "$(basename "$file")"
+          done
+          sha256sum -c ../release/SHA256SUMS
