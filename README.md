@@ -27,7 +27,7 @@ node review.mjs --demo
 | `n < 10` | No findings | Fails | **BLOCK** |
 | `n <= 10` | No findings | Passes | **PASS** |
 
-The demo creates two temporary Git revisions and runs a real assertion. The reviewers are simulated. No API keys or model calls.
+The demo creates two temporary Git revisions and runs a real assertion. The reviewers are simulated. No API keys or model calls. [Inspect the Linux, Windows and macOS runs](https://github.com/Mattbusel/throng/actions/workflows/review-proof.yml) or [read the test cases](review.test.mjs).
 
 ## Review the branch you just built
 

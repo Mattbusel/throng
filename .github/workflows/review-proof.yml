@@ -1,0 +1,44 @@
+name: PR verification evidence
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [review.mjs, review.test.mjs, .github/workflows/review-proof.yml]
+  pull_request:
+    paths: [review.mjs, review.test.mjs, .github/workflows/review-proof.yml]
+permissions:
+  contents: read
+jobs:
+  verdict:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, node: 20 }
+          - { os: windows-latest, node: 22 }
+          - { os: macos-latest, node: 24 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Exercise the review runner and line validation
+        run: node --test review.test.mjs
+      - name: Reproduce a blocked regression and a passing fix
+        shell: bash
+        run: |
+          set -euo pipefail
+          node review.mjs --demo | tee verdicts.txt
+          {
+            echo '### PR verification on ${{ matrix.os }} with Node ${{ matrix.node }}'
+            echo 'Both fixture reviewers report zero findings. The test runs against two real Git revisions in a temporary repository.'
+            echo
+            echo '~~~text'
+            cat verdicts.txt
+            echo '~~~'
+            echo 'This checks the decision rules. It does not measure model accuracy.'
+          } >> "$GITHUB_STEP_SUMMARY"
