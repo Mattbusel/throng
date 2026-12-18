@@ -1,18 +1,25 @@
-# Throng · 21,534 edits across 1,567 files
+# throng
 
-<video controls playsinline preload="metadata" width="100%" crossorigin="anonymous" poster="https://throng.tensorust.com/swarm/halo.jpg" src="https://throng.tensorust.com/swarm/throng.mp4" aria-label="Throng edits the Rust compiler source tree in parallel">
-  <track kind="captions" srclang="en" label="English" src="https://throng.tensorust.com/swarm/throng.vtt">
-  <a href="https://throng.tensorust.com/swarm/throng.mp4">Watch the 47-second Rust demo</a>
-</video>
+**throng is the open-source coding agent that hands back only the changes your tests verified.**
 
-**[Watch on the website · 0:47](https://throng.tensorust.com/#watch)** · [Reproduce the run](https://github.com/Mattbusel/throng/tree/e9fefe6d4afebddc5bd15e58733e67d122e14b00/bench/change) · [Swarm gallery](https://throng.tensorust.com/#gallery)
+Be a throng of one.
 
-Throng changed 16 names across the Rust 1.90.0 source tree in **152.4 ms** at the median. All four workflows produced the same patch. Throng led the 16-name batch, ripgrep with sed led at four, and fastmod led at one.
+Open a repository, ask in the throng sidebar, and the lead agent edits, runs your tests through throng's engine and shows the diff marked "Verified by your tests". You apply it with one click. It also reviews pull requests with Claude Code and Codex in parallel and rechecks saved review reports offline.
 
-The timing covers local whole-word search and writes on a warm Linux checkout. [Build the preview CLI](https://github.com/Mattbusel/throng/tree/e9fefe6d4afebddc5bd15e58733e67d122e14b00/bench/change) for `throng change`. The extension ships the stable CLI for agent workflows and PR review.
+## Get started
+
+1. Install this extension. The platform builds include the throng binary.
+2. Open a folder. Click the throng icon in the Activity Bar.
+
+No model yet? Run **throng: Watch a demo chat**. It replays a recorded chat: the checks, diffs and swarm are real, the model's words are scripted.
+
+## Example
+
+Open a repo with failing tests. Type `The tests fail. Fix the bugs in src/ without touching the tests.` The lead runs the tests, edits, runs them again and shows the diff marked "Verified by your tests". Click Apply.
+
+![The sidebar chat with a verified change set](https://raw.githubusercontent.com/Mattbusel/throng/main/docs/shots/vscode/sidebar-chat-dark.png)
 
 ## Multi-agent code review for Claude Code and Codex
-
 
 Check a pull request before you merge. Two reviewers inspect the same Git diff while Throng runs your repository checks. See each reviewer's reasoning alongside the test result, grouped by changed line.
 
@@ -42,19 +49,6 @@ Use reports from a trusted source. This check cannot authenticate who made a fil
 3. Confirm sending the diff to the selected providers and running repository tests. Inspect the JSON report in the task terminal. A P1 or failing check blocks the change. P2 findings remain visible. An incomplete run never passes.
 
 The review uses your installed CLIs and their billing. Platform builds bundle Throng. Universal builds require the [CLI](https://throng.tensorust.com/install) on PATH or in `throng.path`. [CI setup and limits](https://github.com/Mattbusel/throng/blob/main/docs/pr-review.md)
-
-## Fix a finding with parallel coding agents
-
-1. Install this extension. The platform builds include the throng binary.
-2. Open a folder. Click the throng icon in the Activity Bar.
-
-No model yet? Run **throng: Watch a demo chat**. It replays a recorded chat: the checks, diffs and swarm are real, the model's words are scripted.
-
-## Example
-
-Open a repo with failing tests. Type `The tests fail. Fix the bugs in src/ without touching the tests.` The lead runs the tests, edits, runs them again and shows the diff marked "Verified by your tests". Click Apply.
-
-![The sidebar chat with a verified change set](https://raw.githubusercontent.com/Mattbusel/throng/main/docs/shots/vscode/sidebar-chat-dark.png)
 
 ## Links
 

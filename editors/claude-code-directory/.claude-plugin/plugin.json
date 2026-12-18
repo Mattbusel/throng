@@ -2,7 +2,7 @@
   "name": "throng",
   "displayName": "throng: verified checks and agent swarms",
   "version": "0.5.0",
-  "description": "Stop shipping 'done' on red builds. throng runs your build and tests through a shared, cached engine (instant on unchanged code) and hands hard tasks to a swarm of Claude Code agents that returns only a change your tests passed. Uses the throng CLI (install: brew install mattbusel/tap/throng or cargo install throng).",
+  "description": "throng is the open-source coding agent that hands back only the changes your tests verified. In Claude Code it runs your build and tests through a shared, cached engine (instant on unchanged code) and hands hard tasks to a swarm of Claude Code agents that returns only a change your tests passed. Uses the throng CLI (install: brew install mattbusel/tap/throng or cargo install throng).",
   "author": {
     "name": "Tensorust",
     "email": "mattbusel@tensorust.com",

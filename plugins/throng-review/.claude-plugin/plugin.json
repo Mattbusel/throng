@@ -1,7 +1,7 @@
 {
   "name": "throng-review",
   "version": "1.0.0",
-  "description": "Recheck a pull request report against Git HEAD, its merge base, changed lines and test result offline. Run a local regression demo or request parallel Claude Code and Codex reviews.",
+  "description": "throng is the open-source coding agent that hands back only the changes your tests verified. throng-review rechecks a pull request report against Git HEAD, its merge base, changed lines and test result offline, runs a local regression demo, or requests parallel Claude Code and Codex reviews.",
   "author": {
     "name": "Tensorust"
   },
