@@ -1,0 +1,15 @@
+name: Throng test summary
+description: Show Jest or Vitest JSON results in the job summary and refresh one pull request comment.
+inputs:
+  report:
+    description: Path to a JSON reporter output file inside the workspace
+    required: true
+  comment:
+    description: Update a comment for same-repository pull requests
+    default: 'false'
+  token:
+    description: GitHub token for optional commenting
+    default: ${{ github.token }}
+runs:
+  using: node24
+  main: index.mjs

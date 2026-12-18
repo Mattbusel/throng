@@ -1,0 +1,77 @@
+import { appendFileSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { isAbsolute, relative, resolve, sep } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+const marker = '<!-- throng:test-summary:v1 -->'
+const count = n => Number.isSafeInteger(n) && n >= 0
+const safe = s => String(s ?? '').replace(/\x1b\[[0-9;]*m/g, '').replace(/[\x00-\x1f`<>@\u202a-\u202e\u2066-\u2069]/g,' ').trim().slice(0,150)
+
+export function summary(r, workspace) {
+  const {numTotalTests:n,numPassedTests:p,numFailedTests:f,numPendingTests:s=0,numTodoTests:t=0} = r
+  if (![n,p,f,s,t].every(count) || p+f+s+t !== n || !Array.isArray(r.testResults))
+    throw Error('Expected a complete Jest or Vitest JSON report')
+  const ends = r.testResults.map(x=>x.endTime).filter(count)
+  const elapsed = count(r.startTime) && ends.length && Math.max(...ends)>=r.startTime
+    ? ' · '+((Math.max(...ends)-r.startTime)/1000).toFixed(2)+' s' : ''
+  const lines = ['### Throng · Test results', '', n+' total · '+p+' passed · '+f+' failed · '+s+' skipped · '+t+' todo'+elapsed]
+  let shown = 0
+  for (const suite of r.testResults) {
+    const file = safe(String(suite.name || '').replace(workspace+sep,''))
+    for (const a of suite.assertionResults ?? []) {
+      if (a.status !== 'failed' || shown >= 8) continue
+      const error = String(a.failureMessages?.[0] || '').split(/\r?\n/).find(x=>x.trim())
+      lines.push('', '- `'+file+'` · `'+safe(a.fullName || a.title)+'`'+(error ? ' · `'+safe(error)+'`' : ''))
+      shown++
+    }
+  }
+  if(f>shown) lines.push('',(f-shown)+' additional failed tests. See the job log for details.')
+  if(r.success === false && !f) lines.push('', 'The runner reported a suite error. Check the job log.')
+  return lines.join('\n')
+}
+
+export async function publish(env, event, text, request=fetch) {
+  const pr=event.pull_request, repo=env.GITHUB_REPOSITORY, token=env.INPUT_TOKEN
+  if (env.INPUT_COMMENT!=='true' || !token || env.GITHUB_EVENT_NAME!=='pull_request' ||
+      !pr?.number || pr.head.repo?.full_name!==repo || pr.user?.login==='dependabot[bot]') return 'summary'
+  const root=env.GITHUB_API_URL+'/repos/'+repo
+  const call=async(method,path,body)=>{
+    const res=await request(root+path,{method,headers:{Authorization:'Bearer '+token,Accept:'application/vnd.github+json','Content-Type':'application/json'},
+      redirect:'error',signal:AbortSignal.timeout(6000),body:body?JSON.stringify({body}):undefined})
+    if(!res.ok) throw Error('GitHub declined comment access')
+    return res.json()
+  }
+  const path='/issues/'+pr.number+'/comments'
+  let prev
+  for(let page=1; page<=10; page++){
+    const cs=await call('GET',path+'?per_page=100&page='+page)
+    prev=cs.find(c=>c.user?.login==='github-actions[bot]' && c.user.type==='Bot' && c.body?.startsWith(marker+'\n'))
+    if(prev || cs.length<100) break
+    if(page===10) return 'summary'
+  }
+  const live=await call('GET','/pulls/'+pr.number)
+  if(live.state!=='open' || live.head.sha!==pr.head.sha || live.base.sha!==pr.base.sha) return 'stale'
+  const body=[marker,text,'','[Run '+env.GITHUB_RUN_ID+']('+env.GITHUB_SERVER_URL+'/'+repo+'/actions/runs/'+env.GITHUB_RUN_ID+') · `'+pr.head.sha.slice(0,8)+'`'].join('\n')
+  if(prev?.body===body) return 'unchanged'
+  if(prev) await call('PATCH','/issues/comments/'+prev.id,body)
+  else await call('POST',path,body)
+  return prev?'updated':'created'
+}
+
+export async function run(env, request=fetch) {
+  const root=realpathSync(env.GITHUB_WORKSPACE)
+  let text
+  try {
+    const file=realpathSync(resolve(root,env.INPUT_REPORT))
+    const path=relative(root,file)
+    if(isAbsolute(path) || path.startsWith('..'+sep) || !statSync(file).isFile() || statSync(file).size>16*1024*1024) throw Error()
+    text=summary(JSON.parse(readFileSync(file,'utf8')),root)
+  } catch {
+    text='### Throng · Test results unavailable\n\nCheck the reporter path, JSON output and 16 MiB size limit.'
+  }
+  appendFileSync(env.GITHUB_STEP_SUMMARY,text+'\n')
+  try { return await publish(env,JSON.parse(readFileSync(env.GITHUB_EVENT_PATH,'utf8')),text,request) }
+  catch { console.log('PR comment unavailable. Results are in the job summary.'); return 'summary' }
+}
+if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
+  run(process.env).catch(()=>{console.log('Unable to write the job summary. Check runner permissions.')})
+}
