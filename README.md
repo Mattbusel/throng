@@ -90,6 +90,7 @@ throng -p "make the failing tests pass" --json   # exit 0 verified, 3 not verifi
 ## Links
 
 - [Details: the engine, swarm patterns, safety](docs/DETAILS.md)
+- [Compare PR review workflows for Claude Code, Codex, Copilot and Bugbot](docs/compare.md)
 - [Benchmarks](docs/benchmarks.md)
 - [False-Done Challenge](bench/challenge/README.md)
 - [VS Code extension](editors/vscode)

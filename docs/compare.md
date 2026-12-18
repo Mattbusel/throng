@@ -1,51 +1,45 @@
-# throng vs Claude Code, Codex, Copilot, Cursor, Cline and Kilo
+# Throng vs. Claude Code, Codex, Copilot and Bugbot for pull request review
 
-Checked Dec 10 2026. Prices and features from each vendor's own page; install counts from the VS Code Marketplace and Open VSX APIs. Sources at the bottom. If something here is out of date, open an issue and we fix it the same day.
+What happens when two reviewers find nothing, but the test fails? What happens when a rebase changes the commit after a review passed?
 
-## The short version
+Throng runs two review roles and a test command against one committed change. It records the Git revision, merge base, test outcome and findings in one JSON report. A failed test produces **BLOCK** even when both reviewers return zero findings. The [manual hook](https://github.com/Mattbusel/throng/releases/tag/review-hook-v1.0.0) checks whether saved evidence still matches your checkout.
 
-- Every tool here can run your tests. None of them refuses to hand you a change until your tests pass. throng does.
-- Parallel agents elsewhere mean parallel cold builds. throng runs every agent's build and test through one shared engine: 5 agents finished in 171 s where 5 plain git worktrees took 1,037 s and failed 2 of 4 rounds on memory.
-- Use any model, or a local one, at the provider's price. No credits, no markup, no lock-in.
-- Open source (MIT), one Rust binary, Windows, macOS and Linux.
+[Run a local review](pr-review.md) · [Install for Claude Code or Codex](../plugins/throng-review) · [Get the editor extension](https://open-vsx.org/extension/tensorust/throng) · [Plans and GitHub App](https://throng.tensorust.com/)
 
-## Side by side
+## Reproduce the difference offline
 
-| | throng | Claude Code | OpenAI Codex | GitHub Copilot | Cursor | Cline | Kilo Code |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| Hands back a change only after your build and tests pass | Yes, by default | No | No | No | No | No | No |
-| Parallel agents | Yes: fan-out, map, pipeline, improve, target | Subagents | Cloud tasks | Cloud coding agent | Background agents | No | Orchestrator, cloud agents |
-| Shared build and test engine across agents (cache, coalescing) | Yes | No | No | No | No | No | No |
-| Models | 17 providers, any OpenAI-compatible endpoint | Claude | OpenAI, custom providers via config | Copilot models | Credits for third-party models | Any (BYOK) | Any (BYOK) |
-| Local models (Ollama, LM Studio) | Yes | No | Via config | No | No | Yes | Yes |
-| Token markup | None | Bundled in plan | Bundled in plan | Credits ($0.01 each) | Prepaid credits | None | None (5% fee on gateway credits) |
-| Terminal | Yes | Yes | Yes | Yes (CLI) | No | CLI | CLI |
-| VS Code (and Cursor, Windsurf via VSIX) | Yes | Yes | Yes | Yes | Own editor | Yes | Yes |
-| Open source | MIT | No | Apache-2.0 | No | No | Apache-2.0 | MIT |
-| Written in | Rust | TypeScript | Rust | n/a | n/a | TypeScript | TypeScript |
-| Paid plan | Free; Pro $15/mo; Team $29/seat | $20 to $200/mo | $8 to $500/mo | $10 to $100/mo plus credits | up to $200/mo | Free (pay your provider) | Free; Teams $15/user |
+Use Git and Node 20+ in a trusted clone of Throng. These two commands need no credentials.
 
-"Hands back only after tests pass" means the tool will not present the change as done while the check is red. Other tools can be told to run tests; the agent still decides when it is done, and the most-reacted complaint about AI coding agents is that they say "done" on broken code (anthropics/claude-code issue #42796, 3,286 reactions).
+```sh
+node review.mjs --demo
+node --test review-check.test.mjs
+```
 
-## Only in throng
+| Change | What to look for |
+| --- | --- |
+| Boundary check uses `n < 10` | A real assertion at 10 fails. Two simulated reviewers have no findings. The verdict is BLOCK. |
+| Change it to `n <= 10` | The assertion passes and the clean reviews yield PASS. |
+| Advance HEAD after saving a passing report | Verification rejects stale evidence. Run a new review before relying on the result. |
 
-- A GitHub App and Action: comment `/throng` on an issue and get a pull request only if your build and tests pass, running in your own Actions minutes.
-- Claude Code workers: run a verified swarm of `claude -p` agents on your own Claude plan.
-- A desktop app and VS Code panel that show every agent live: the swarm field, task graph, timeline, diffs, cost per agent.
-- An MCP server, so Claude Code or any MCP client can hand work to a throng swarm and get back a verified patch.
-- Lessons that are measured: throng withholds each learned lesson from some agents and keeps it only if it raises the success rate.
+See the [demo source](../review.mjs), [hook tests](../review-check.test.mjs) and [pre-commit and prek installation run](https://github.com/Mattbusel/throng/actions/runs/50335889018). The examples test decision logic. They do not measure a model’s ability to spot bugs.
 
-## What throng does not have yet
+## Pick the right review workflow
 
-- Its own model. With Claude you get Claude plus a verification gate and a swarm; with a small local model you get that model's skill.
-- A JetBrains plugin, hosted cloud runs (Codex Cloud, Devin, Jules style) and SSO.
-- Published SWE-bench numbers. The run is in progress; results and every trajectory will be in [benchmarks.md](benchmarks.md).
+| If your team needs… | Where to start | When to add Throng |
+| --- | --- | --- |
+| Claude reviewing GitHub changes with inline feedback | [Claude Code Review](https://code.claude.com/docs/en/code-review) | Use Claude Code locally in both review roles or pair it with Codex and run your project check. |
+| An on-demand review from a GitHub comment | [Codex for GitHub](https://developers.openai.com/codex/integrations/github/) with `@codex review` | Run the Codex CLI locally against a committed branch and capture the test result in the same report. |
+| Reviews managed inside GitHub | [Copilot code review](https://docs.github.com/en/copilot/concepts/agents/code-review) | Keep that review and add [a separate CI check](../examples/pr-verification.yml) for test evidence. |
+| Automated bug finding on pull requests | [Bugbot](https://cursor.com/docs/bugbot) or [Kilo Code Reviews](https://kilo.ai/docs/automate/code-reviews/overview) | Independently check the patch with a regression test for the behavior that matters. |
+| An agent working from your terminal | [Cline CLI](https://docs.cline.bot/cline-cli/overview) | Commit the change, then verify it with your configured reviewers before pushing. |
 
-## Sources (fetched Dec 10 2026)
+These workflows can coexist. Throng’s local runner uses Claude Code, Codex or both. It does not import or attest another service’s review comments.
 
-- Claude Code plans: https://claude.com/pricing ; issue #42796: https://github.com/anthropics/claude-code/issues/42796
-- Codex plans: https://chatgpt.com/pricing ; repo: https://github.com/openai/codex
-- Copilot plans and credits: https://github.com/features/copilot/plans
-- Cursor (SpaceXAI) plans: Grok docs pricing page; acquisition: https://www.engadget.com/2237655/spacex-officially-acquired-ai-coding-startup-cursor/
-- Cline: https://cline.bot/pricing ; Kilo Code: https://kilo.ai/pricing
-- throng engine measurement: [DETAILS.md](DETAILS.md#measured) and `docs/bench/`
+## Time, cost and coverage
+
+- **Use the offline check** to validate a trusted report after a rebase. The [pre-commit, prek and reviewdog integrations](../integrations/reviewdog) make no model calls. A consistency check cannot authenticate a forged report.
+- **Use a fresh review** for a different patch or merge base. Selected providers receive the committed diff and can charge for each review. A single CLI can perform both roles. That still invokes it twice.
+- **Keep independent CI tests.** Review a clean, trusted branch with an up-to-date target ref. Binary patches, submodules, deletion-only changes and diffs over 80,000 bytes need separate attention. A passing suite only covers the behaviors it exercises.
+- **For parallel coding**, see the [shared-build measurements](DETAILS.md#measured) and [SWE-bench study](benchmarks.md). On the same 20 tasks, Claude Code alone solved 14 with a median 17 seconds per task and Throng solve resolved 15 with a median 127 seconds. The sample is small, and the study measured coding tasks separately from PR verification.
+
+Vendor documentation linked above was checked on December 18, 2026. See the [earlier feature and pricing snapshot](https://github.com/Mattbusel/throng/blob/dead1c25e5884f758af84c31f941bd5605cc987b/docs/compare.md) for historical context.
