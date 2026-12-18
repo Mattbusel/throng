@@ -24,6 +24,22 @@ Claude Code checks logic and boundary conditions. Codex looks for regressions an
 
 The report groups findings at the same location without assuming they describe the same bug. A report is evidence for one head SHA. Rerun on each push. No automated merge, code edits or posted comments. Review is diff-only. Binary patches, quoted paths, submodule changes, deletion-only changes and patches over 80,000 bytes need manual review. Findings must reference an added line. Ignored files and external services can affect local tests.
 
+## Recheck after a push or rebase
+
+The old verdict can still say PASS after the patch changes. Use the [Throng manual hook for pre-commit and prek](../integrations/reviewdog#manual-hook-for-pre-commit-and-prek) to detect stale evidence. For a new review of a trusted Node project, run this from a clean checkout with Throng installed in a sibling directory. This first command runs your local test suite and uses the configured provider CLIs, which can incur charges.
+
+```sh
+node ../throng/review.mjs --base origin/main -- node --test > "$(git rev-parse --git-path throng-review.json)"
+```
+
+After fetching the latest base, run the installed hook independently. This step stays offline. A failing test blocks a clean-looking review, even with zero line findings. A stale commit or changed merge base requires a fresh report.
+
+```sh
+pre-commit run --hook-stage manual throng-review
+# With prek instead
+prek run --hook-stage manual throng-review
+```
+
 ## See findings on the lines that changed
 
 Use the [reviewdog action](../actions/reviewdog) to annotate a completed report without granting a bot write access. It preserves failing test verdicts even when no reviewer reports a defect.

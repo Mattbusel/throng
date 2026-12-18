@@ -16,12 +16,12 @@ node ../throng/integrations/reviewdog/check.mjs --report ../review.json --base o
 
 ## Manual hook for pre-commit and prek
 
-Add this to `.pre-commit-config.yaml`, replacing the placeholder with a reviewed SHA containing this hook. The manual stage avoids imposing a paid review on every commit.
+Install [review-hook-v1.0.0](https://github.com/Mattbusel/throng/releases/tag/review-hook-v1.0.0) with the following `.pre-commit-config.yaml` entry. It runs only at the manual stage. No review starts when you commit.
 
 ```yaml
 repos:
   - repo: https://github.com/Mattbusel/throng
-    rev: <reviewed-commit-sha>
+    rev: review-hook-v1.0.0
     hooks:
       - id: throng-review
         args: [--base, origin/main]
