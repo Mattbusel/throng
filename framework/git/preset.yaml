@@ -1,7 +1,7 @@
 ---
 repos:
   - repo: https://github.com/commit-check/commit-check
-    rev: v2.25.0
+    rev: v2.28.0
     hooks:
       - id: check-message
         args:
@@ -112,7 +112,7 @@ repos:
       - id: check-metaschema
         description: "Validate JSON Schema files against their matching metaschema"
   - repo: https://github.com/Mattbusel/throng
-    rev: dead1c25e5884f758af84c31f941bd5605cc987b
+    rev: review-hook-v1.0.0
     hooks:
       - id: throng-review
         category: experimental

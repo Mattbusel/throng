@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   check:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
@@ -26,3 +26,29 @@ jobs:
         run: prek autoupdate -c framework/git/preset.yaml
       - if: always()
         run: git diff --exit-code -- framework/git/preset.yaml
+      - name: Run the installed hook in a clean project with both clients
+        run: |
+          set -eu
+          file="$PWD/framework/git/preset.yaml"
+          mkdir "$RUNNER_TEMP/review-check"
+          cd "$RUNNER_TEMP/review-check"
+          git init -q
+          echo 'repos:' > .pre-commit-config.yaml
+          sed -n '/^  - repo: https:\/\/github.com\/Mattbusel\/throng$/,$p' "$file" | grep -v 'category:' >> .pre-commit-config.yaml
+          git add .pre-commit-config.yaml
+          git -c user.name=Test -c user.email=test@example.invalid commit -qm init
+          git branch base
+          echo 'test' > test.txt
+          git add test.txt
+          git -c user.name=Test -c user.email=test@example.invalid commit -qm change
+          git update-ref refs/remotes/origin/main "$(git rev-parse base)"
+          node -e 'const {execFileSync:g}=require("node:child_process");const ref=s=>g("git",["rev-parse",s],{encoding:"utf8"}).trim();require("node:fs").writeFileSync(".git/throng-review.json",JSON.stringify({stable:true,head:ref("HEAD"),from:ref("base"),test:{passed:true},reviewers:[{agent:"claude",role:"logic",count:0},{agent:"codex",role:"tests",count:0}],lines:{},verdict:"PASS"}))'
+          for checker in pre-commit prek; do
+            "$checker" run --hook-stage manual throng-review
+          done
+          git -c user.name=Test -c user.email=test@example.invalid commit -qm stale --allow-empty
+          for checker in pre-commit prek; do
+            if "$checker" run --hook-stage manual throng-review > .git/test.out 2>&1; then exit 1; fi
+            cat .git/test.out
+            grep -q 'Stale commit or merge base' .git/test.out
+          done
