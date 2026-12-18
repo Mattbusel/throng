@@ -1,0 +1,28 @@
+name: Check manual review hook with pc-init
+on:
+  push:
+    branches: [verify/pc-init-git]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          source "$RUNNER_TEMP/venv/bin/activate"
+          pip install pre-commit prek
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      - run: pre-commit validate-manifest .pre-commit-hooks.yaml
+      - run: node --test review-check.test.mjs
+      - run: pre-commit validate-config framework/git/preset.yaml
+      - run: prek validate-config framework/git/preset.yaml
+      - run: pre-commit autoupdate -c framework/git/preset.yaml
+      - if: always()
+        run: prek autoupdate -c framework/git/preset.yaml
+      - if: always()
+        run: git diff --exit-code -- framework/git/preset.yaml
