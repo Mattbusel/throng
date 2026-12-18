@@ -1,1 +1,11 @@
-{"extension":"0.5.16","cli":"v0.5.15"}
+{
+  "extension": "0.5.16",
+  "cli": "v0.5.15",
+  "sha256": {
+    "throng-aarch64-apple-darwin.tar.gz": "000b6653fcca857273446f63ab03bdee56020c38517d87932f4953098b350d0b",
+    "throng-aarch64-pc-windows-msvc.zip": "5b03784c9a1e2abc3be1da92b5374ae07960d129f820a81199827ad42b43a845",
+    "throng-aarch64-unknown-linux-musl.tar.gz": "576f650a1a9f8716665c6cc837a88ba497dc57b8f1b25a5a0732e724ffb68d66",
+    "throng-x86_64-pc-windows-msvc.zip": "a360fdc22733c77287175add1875306b1669e82b4d9c1258ccc0ad67229127d8",
+    "throng-x86_64-unknown-linux-musl.tar.gz": "30cf9be135d729d201c870272c5feaaa322a1fa1163d9ca851bd11fe2cd9e4b9"
+  }
+}
