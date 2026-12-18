@@ -1,4 +1,15 @@
-# Throng · Multi-agent code review for Claude Code and Codex
+# Throng · 21,534 edits across 1,567 files
+
+[![Watch the 47-second Throng demo on the Rust compiler source tree](https://throng.tensorust.com/swarm/halo.jpg)](https://throng.tensorust.com/#watch)
+
+**[▶ Watch the demo · 0:47](https://throng.tensorust.com/#watch)** · [Reproduce the run](https://github.com/Mattbusel/throng/tree/e9fefe6d4afebddc5bd15e58733e67d122e14b00/bench/change) · [Swarm gallery](https://throng.tensorust.com/#gallery)
+
+Throng changed 16 names across the Rust 1.90.0 source tree in **152.4 ms** at the median. All four workflows produced the same patch. Throng led the 16-name batch, ripgrep with sed led at four, and fastmod led at one.
+
+The timing covers local whole-word search and writes on a warm Linux checkout. [Build the preview CLI](https://github.com/Mattbusel/throng/tree/e9fefe6d4afebddc5bd15e58733e67d122e14b00/bench/change) for `throng change`. The extension ships the stable CLI for agent workflows and PR review.
+
+## Multi-agent code review for Claude Code and Codex
+
 
 **Your agents write the patch. Throng checks it before you merge.**
 
@@ -6,7 +17,7 @@ Run two independent reviews and your test command in parallel against the same c
 
 [![Open VSX downloads](https://img.shields.io/open-vsx/dt/tensorust/throng?label=Open%20VSX&color=4ee0a0)](https://open-vsx.org/extension/tensorust/throng) [![CLI release](https://img.shields.io/badge/CLI-releases-8fb4ff)](https://github.com/Mattbusel/throng/releases/latest) [![License: MIT](https://img.shields.io/badge/license-MIT-ebe9e4)](LICENSE)
 
-[Review a pull request](docs/pr-review.md) · [Download for VS Code](https://github.com/Mattbusel/throng/releases/tag/editor-v0.5.16) · [Install from Open VSX](https://open-vsx.org/extension/tensorust/throng) · [Automate verification](examples/pr-verification.yml)
+[Review a pull request](docs/pr-review.md) · [Download for VS Code](https://github.com/Mattbusel/throng/releases/tag/editor-v0.5.18) · [Install from Open VSX](https://open-vsx.org/extension/tensorust/throng) · [Automate verification](examples/pr-verification.yml)
 
 ## Review directly in Claude Code or Codex
 
@@ -16,7 +27,7 @@ Run two independent reviews and your test command in parallel against the same c
 
 ## Try it in your editor
 
-Install **Throng 0.5.16** from [Open VSX](https://open-vsx.org/extension/tensorust/throng) or use **Extensions → Install from VSIX** with a [verified platform package](https://github.com/Mattbusel/throng/releases/tag/editor-v0.5.16). Open a trusted Git repository with Node 20+ on PATH. Run **Throng: Run PR Verification Demo** in the Command Palette. No provider sign-in is needed for the demo.
+Install **Throng 0.5.16** from [Open VSX](https://open-vsx.org/extension/tensorust/throng) or use **Extensions → Install from VSIX** with a [verified platform package](https://github.com/Mattbusel/throng/releases/tag/editor-v0.5.18). Open a trusted Git repository with Node 20+ on PATH. Run **Throng: Run PR Verification Demo** in the Command Palette. No provider sign-in is needed for the demo.
 
 For your own branch, sign in to Claude Code or Codex, commit your changes, then run **Throng: Review Pull Request**. Pick the base branch and reviewers. The selected providers receive your diff.
 
@@ -66,7 +77,7 @@ irm https://raw.githubusercontent.com/Mattbusel/throng/main/install.ps1 | iex
 
 Or `brew install mattbusel/tap/throng`, `scoop bucket add mattbusel https://github.com/Mattbusel/scoop-bucket && scoop install throng`, or `cargo install throng --locked --no-default-features`.
 
-Cursor, Windsurf, VSCodium: install **throng** from [Open VSX](https://open-vsx.org/extension/tensorust/throng). VS Code: download the `.vsix` for your platform from the [editor release](https://github.com/Mattbusel/throng/releases/tag/editor-v0.5.16) and run `code --install-extension <file>.vsix`.
+Cursor, Windsurf, VSCodium: install **throng** from [Open VSX](https://open-vsx.org/extension/tensorust/throng). VS Code: download the `.vsix` for your platform from the [editor release](https://github.com/Mattbusel/throng/releases/tag/editor-v0.5.18) and run `code --install-extension <file>.vsix`.
 
 Claude Code: `/plugin install throng --marketplace Mattbusel/throng` adds `/verify`, `/swarm`, `/improve` and the throng tools (needs the throng binary above).
 

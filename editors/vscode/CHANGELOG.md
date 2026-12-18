@@ -2,6 +2,11 @@
 
 See the [CLI release notes](https://github.com/Mattbusel/throng/blob/main/CHANGELOG.md) for the engine history.
 
+## 0.5.18 (2026-12-18)
+
+- Open the Rust benchmark film and reproduction steps from the listing. The new chat welcome screen uses the same artwork, bundled locally.
+- Platform builds still bundle CLI v0.5.15. The cross-file benchmark uses a separate preview build.
+
 ## 0.5.17 (2026-12-18)
 
 - Verify a saved PR report against the working tree without another provider request. Run **Throng: Verify Saved PR Report** with Git and Node 20+.

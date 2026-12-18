@@ -1,4 +1,15 @@
-# Throng · Multi-agent code review for Claude Code and Codex
+# Throng · 21,534 edits across 1,567 files
+
+[![Watch the 47-second Throng demo on the Rust compiler source tree](https://throng.tensorust.com/swarm/halo.jpg)](https://throng.tensorust.com/#watch)
+
+**[▶ Watch the demo · 0:47](https://throng.tensorust.com/#watch)** · [Reproduce the run](https://github.com/Mattbusel/throng/tree/e9fefe6d4afebddc5bd15e58733e67d122e14b00/bench/change) · [Swarm gallery](https://throng.tensorust.com/#gallery)
+
+Throng changed 16 names across the Rust 1.90.0 source tree in **152.4 ms** at the median. All four workflows produced the same patch. Throng led the 16-name batch, ripgrep with sed led at four, and fastmod led at one.
+
+The timing covers local whole-word search and writes on a warm Linux checkout. [Build the preview CLI](https://github.com/Mattbusel/throng/tree/e9fefe6d4afebddc5bd15e58733e67d122e14b00/bench/change) for `throng change`. The extension ships the stable CLI for agent workflows and PR review.
+
+## Multi-agent code review for Claude Code and Codex
+
 
 Check a pull request before you merge. Two reviewers inspect the same Git diff while Throng runs your repository checks. See each reviewer's reasoning alongside the test result, grouped by changed line.
 

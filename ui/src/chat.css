@@ -1379,3 +1379,16 @@ ul.todo li.done i::after {
 .ch-hello p.ch-norepo {
   color: var(--warn);
 }
+
+/* Vite resolves the image inside the offline webview package. */
+.in-vscode .ch-hello { padding-top: clamp(12px, 4vh, 42px); }
+.in-vscode .ch-hello::before {
+  display: block;
+  content: "";
+  height: clamp(92px, 23vh, 200px);
+  margin-bottom: 18px;
+  border-radius: 9px;
+  background: #040b09 url("./swarm.jpg") center 49% / cover no-repeat;
+}
+.in-vscode .chat.compact .ch-hello::before { height: clamp(74px, 16vh, 130px); }
+@media (max-height: 450px) { .in-vscode .ch-hello::before { display: none; } }

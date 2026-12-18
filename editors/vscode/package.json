@@ -2,15 +2,15 @@
   "name": "throng",
   "displayName": "Throng: Multi-Agent Code Review for Claude Code & Codex",
   "description": "Review pull requests with Claude Code and Codex in parallel. Run tests, group findings by line and recheck saved reports offline against Git.",
-  "version": "0.5.17",
+  "version": "0.5.18",
   "publisher": "tensorust",
   "license": "MIT",
   "icon": "media/icon.png",
   "galleryBanner": {
-    "color": "#0A0B0D",
+    "color": "#040B09",
     "theme": "dark"
   },
-  "homepage": "https://throng.tensorust.com/pr-verification",
+  "homepage": "https://throng.tensorust.com/",
   "repository": {
     "type": "git",
     "url": "https://github.com/Mattbusel/throng.git",
