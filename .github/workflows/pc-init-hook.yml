@@ -80,7 +80,7 @@ jobs:
           PY
           uv sync --frozen
           file=tests/integration/test_cli_generation.py
-          test_name=test_git_review_hook_requires_experimental_profile
+          test_name=test_git_review_requires_opt_in
           if uv run --frozen pytest "$file" -k "$test_name" -q > "$RUNNER_TEMP/before.log" 2>&1; then exit 1; fi
           grep -F 'assert 0 == 1' "$RUNNER_TEMP/before.log" || { tail -40 "$RUNNER_TEMP/before.log"; exit 1; }
           cp ../framework/git/preset.yaml framework/git/preset.yaml

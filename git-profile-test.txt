@@ -1,4 +1,4 @@
-    def test_git_review_hook_requires_experimental_profile(self, tmp_path: Path) -> None:
+    def test_git_review_requires_opt_in(self, tmp_path: Path) -> None:
         """A saved review check must not appear in ordinary Git configurations."""
         default = tmp_path / "default.yaml"
         opted_in = tmp_path / "experimental.yaml"
