@@ -1,0 +1,28 @@
+name: Verify editor publisher access
+on:
+  push:
+    branches: [ops/verify-editor-access]
+permissions: {}
+jobs:
+  registry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Install registry clients
+        run: npm install --ignore-scripts --no-audit --no-fund ovsx@1.5.0 @vscode/vsce@4.1.1
+      - name: Verify Open VSX permission for tensorust
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          test -n "$OVSX_PAT" || { echo "Open VSX credential unavailable"; exit 1; }
+          node_modules/.bin/ovsx verify-pat tensorust >/dev/null 2>&1
+      - name: Verify Marketplace permission for tensorust
+        if: ${{ !cancelled() }}
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        run: |
+          test -n "$VSCE_PAT" || { echo "Marketplace credential unavailable"; exit 1; }
+          node_modules/.bin/vsce verify-pat tensorust >/dev/null 2>&1
