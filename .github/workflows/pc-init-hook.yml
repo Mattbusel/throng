@@ -52,3 +52,42 @@ jobs:
             cat .git/test.out
             grep -q 'Stale commit or merge base' .git/test.out
           done
+  profile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: cleder/gpc-init
+          ref: 1d5e1b04a3f134c18f0c7136fb32606e11d88346
+          path: upstream
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - name: Check both profile outputs with and without the Git integration
+        working-directory: upstream
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          from pathlib import Path
+          target=Path("tests/integration/test_cli_generation.py")
+          anchor='    def test_experimental_profile_adds_experimental_hook_for_csv('
+          content=target.read_text()
+          assert content.count(anchor)==1
+          target.write_text(content.replace(anchor,Path("../git-profile-test.txt").read_text()+anchor))
+          PY
+          uv sync --frozen
+          file=tests/integration/test_cli_generation.py
+          test_name=test_git_review_hook_requires_experimental_profile
+          if uv run --frozen pytest "$file" -k "$test_name" -q > "$RUNNER_TEMP/before.log" 2>&1; then exit 1; fi
+          grep -F 'assert 0 == 1' "$RUNNER_TEMP/before.log" || { tail -40 "$RUNNER_TEMP/before.log"; exit 1; }
+          cp ../framework/git/preset.yaml framework/git/preset.yaml
+          uv run --frozen pytest "$file" -k "$test_name" -q
+          uv run --frozen ruff check --no-fix "$file"
+          uv run --frozen ruff format --check "$file"
+          uv run --frozen ty check pc_init tests
+          uv run --frozen pyrefly check pc_init tests
+          uv run --frozen zuban check pc_init tests
+          uv run --frozen pytest tests -q
