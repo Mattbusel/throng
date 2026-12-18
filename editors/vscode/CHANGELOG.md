@@ -2,6 +2,12 @@
 
 See the [CLI release notes](https://github.com/Mattbusel/throng/blob/main/CHANGELOG.md) for the engine history.
 
+## 0.5.20 (2026-12-18)
+
+- Model setup now preserves vault settings on read errors and saves configuration atomically. Write-back skips missing vault roots.
+- Use `throng vault set "<folder>"` to save the correct vault across updates. `throng vault status` flags inaccessible folders and shows PowerShell guidance on Windows.
+- Platform VSIX packages bundle CLI 0.5.20. Update your standalone CLI for terminal commands and the universal extension.
+
 ## 0.5.19 (2026-12-18)
 
 - Play the 47-second Rust demo directly in the Open VSX overview with native controls and optional English captions. The website link remains available for editors that hide embedded media.

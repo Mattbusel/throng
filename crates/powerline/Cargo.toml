@@ -16,7 +16,7 @@ name = "throng-powerline"
 path = "src/main.rs"
 
 [dependencies]
-throng-swarmnet = { path = "../swarmnet", version = "0.5.15" }
+throng-swarmnet = { path = "../swarmnet", version = "0.5.20" }
 serde.workspace = true
 serde_json.workspace = true
 blake3.workspace = true

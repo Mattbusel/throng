@@ -94,6 +94,11 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum VaultCmd {
+    /// Replace the saved vault folders in your user config. The first is used for write-back if enabled.
+    Set {
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+    },
     /// Vault paths, note count, index age, notes injected, helped/hurt counts, notes written.
     Status {
         #[arg(long, default_value = ".")]
@@ -547,6 +552,11 @@ fn main() {
                     Cmd::Stats { repo, json } => cli::stats(repo, json, cli.data_dir.clone()),
                     Cmd::Knowledge { repo, json } => cli::knowledge(repo, json, cli.data_dir.clone()),
                     Cmd::Vault { cmd } => match cmd {
+                        VaultCmd::Set { paths } => {
+                            let config = throng_harness::session::config::save_vault_paths(&paths)?;
+                            println!("Saved vault paths in {}. Run throng vault status to verify. Restart running Throng sessions to reload.", config.display());
+                            Ok(0)
+                        }
                         VaultCmd::Status { repo, json } => cli::vault_status(repo, json, cli.data_dir.clone()),
                         VaultCmd::Search { query, repo } => cli::vault_search(repo, &query, cli.data_dir.clone()),
                         VaultCmd::Read { path, repo } => cli::vault_read(repo, &path, cli.data_dir.clone()),

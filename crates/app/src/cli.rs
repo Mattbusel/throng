@@ -233,7 +233,7 @@ fn open_vault(repo: &std::path::Path, data_dir: &Option<PathBuf>) -> Option<(std
     Some((throng_harness::vault::Vault::open(settings, &dir), dir))
 }
 
-const NO_VAULT: &str = "no vault configured: set [vault] paths = [\"C:/path/to/vault\"] in your user config, or THRONG_VAULT";
+const NO_VAULT: &str = "no vault configured: run throng vault set <folder>, set [vault] paths = [\"C:/path/to/vault\"] in your user config, or THRONG_VAULT";
 
 /// `throng knowledge`: lessons and vault notes with their measured effect.
 pub fn knowledge(repo: PathBuf, json_out: bool, data_dir: Option<PathBuf>) -> anyhow::Result<i32> {
@@ -291,10 +291,11 @@ pub fn vault_status(repo: PathBuf, json_out: bool, data_dir: Option<PathBuf>) ->
     let helped = report.iter().filter(measured).filter(|n| n.effect >= 0.1 && !n.retired).count();
     let hurt = report.iter().filter(|n| n.retired || (measured(&n) && n.effect <= -0.1)).count();
     let written = v.written_count();
+    let unavailable: Vec<_> = v.settings.paths.iter().filter_map(|p| std::fs::read_dir(p).err().map(|e| format!("{}: {e}", p.display()))).collect();
     let paths: Vec<String> = v.settings.paths.iter().map(|p| p.display().to_string()).collect();
     if json_out {
         let j = serde_json::json!({
-            "paths": paths, "write": v.settings.write, "write_dir": v.settings.write_dir, "notes": v.note_count(),
+            "paths": paths, "unavailable": unavailable, "write": v.settings.write, "write_dir": v.settings.write_dir, "notes": v.note_count(),
             "index_age_secs": v.index_age_secs(), "last_scan": v.scan, "injected": injected, "helped": helped, "hurt": hurt, "written": written,
         });
         println!("{}", serde_json::to_string_pretty(&j)?);
@@ -315,6 +316,14 @@ pub fn vault_status(repo: PathBuf, json_out: bool, data_dir: Option<PathBuf>) ->
     }
     if !from_env.is_empty() && !cfg_paths.is_empty() {
         println!("                THRONG_VAULT adds to [vault] paths; to replace a vault, edit {}", user_cfg.display());
+    }
+    for error in &unavailable {
+        println!("unavailable     {error}");
+    }
+    if v.note_count() == 0 || !unavailable.is_empty() {
+        println!("                Check the folder containing your Markdown notes. To replace saved paths: throng vault set \"<folder>\"");
+        #[cfg(windows)]
+        println!("                PowerShell session only (adds a path): $env:THRONG_VAULT = 'C:\\path\\to\\vault'");
     }
     println!("write-back      {} (folder {})", if v.settings.write { "on" } else { "off" }, v.settings.write_dir);
     println!("notes           {}  (last scan: {} parsed, {} from cache, {} skipped)", v.note_count(), v.scan.parsed, v.scan.cached, v.scan.skipped);

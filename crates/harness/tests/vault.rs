@@ -436,3 +436,12 @@ fn stop_word_only_queries_match_as_a_phrase() {
     assert_eq!(boxes.first().map(|h| h.path.as_str()), Some("Tasks.md"));
     assert!(v.search("  ", 10).is_empty());
 }
+
+#[test]
+fn write_back_does_not_recreate_a_missing_vault() {
+    let data = tempfile::tempdir().unwrap();
+    let root = data.path().join("moved");
+    let v = Vault::open(settings(&root, true), data.path());
+    assert!(v.write_lessons("project", &[lesson("one", "test")]).is_err());
+    assert!(!root.exists());
+}

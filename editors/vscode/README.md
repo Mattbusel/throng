@@ -63,3 +63,16 @@ Open a repo with failing tests. Type `The tests fail. Fix the bugs in src/ witho
 - Swarm views (Field, Graph, Timeline, Changes): **throng: Open swarm views**
 - Settings: `throng.provider`, `throng.model`, `throng.baseUrl`, `throng.agents`, `throng.budgetUsd`, `throng.path`
 - Cursor, Windsurf and VSCodium: install from Open VSX.
+
+## Restore a vault after an update
+
+With Throng CLI 0.5.20 or later on PATH, point Throng at the existing folder containing your Markdown notes. In PowerShell, replace the example path with your own.
+
+```powershell
+throng vault set "C:\Notes\My Vault"
+throng vault status
+```
+
+This saves the folder in your user config across restarts and updates. Pass all folders in one command to keep multiple vaults. If write-back is enabled, it targets the first folder. Restart running Throng sessions or reload the editor window. Check the path and note count before continuing.
+
+For a temporary additional folder in PowerShell, use `$env:THRONG_VAULT = 'C:\Notes\My Vault'`. The Command Prompt syntax `set "NAME=value"` does not export an environment variable in PowerShell.

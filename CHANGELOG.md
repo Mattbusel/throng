@@ -2,6 +2,12 @@
 
 Release notes come from this file: the release job publishes the section whose heading matches the tag (`## 0.2.0` for `v0.2.0`).
 
+## 0.5.20 (2026-12-18)
+
+- Model setup now preserves vault settings on read errors and saves configuration atomically. Write-back skips missing vault roots.
+- Use `throng vault set "<folder>"` to save the correct vault across updates. `throng vault status` flags inaccessible folders and shows PowerShell guidance on Windows.
+- Platform VSIX packages bundle CLI 0.5.20. Update your standalone CLI for terminal commands and the universal extension.
+
 ## 0.5.15 (2026-12-16)
 
 Be a throng of one. A listing release: the crate descriptions and the VS Code / Open VSX listing now say what owning a swarm makes you capable of. No change to the binary's behavior.

@@ -17,6 +17,10 @@ use std::path::{Path, PathBuf};
 const PLACEHOLDER: &str = "<!doctype html><meta charset=utf-8><title>throng</title><body style=\"font:15px system-ui;background:#0b0c0e;color:#e8e6e1;padding:40px\"><h2>The throng UI is not built.</h2><p>Run <code>cd ui &amp;&amp; npm install &amp;&amp; npm run build</code>, then rebuild. The terminal mode, MCP server and CLI work without it.</p>";
 
 fn main() {
+    // Unoptimized CLI dispatch can exceed the default MSVC main thread stack.
+    if std::env::var("TARGET").unwrap_or_default().ends_with("windows-msvc") && std::env::var("PROFILE").as_deref() == Ok("debug") {
+        println!("cargo:rustc-link-arg-bin=throng=/STACK:16777216");
+    }
     let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let ui = ui_dir(&manifest);
     println!("cargo:rustc-env=THRONG_UI_DIR={}", ui.display());

@@ -4,6 +4,19 @@ throng can learn from an Obsidian vault (a folder of Markdown notes with YAML
 frontmatter, `[[wikilinks]]`, `#tags` and usually an index note such as
 `00 Home.md`) and, if you allow it, write what it learns back into it.
 
+## Restore a vault after an update
+
+With Throng CLI 0.5.20 or later on PATH, point Throng at the existing folder containing your Markdown notes. In PowerShell, replace the example path with your own.
+
+```powershell
+throng vault set "C:\Notes\My Vault"
+throng vault status
+```
+
+This saves the folder in your user config across restarts and updates. Pass all folders in one command to keep multiple vaults. If write-back is enabled, it targets the first folder. Restart running Throng sessions or reload the editor window. Check the path and note count before continuing.
+
+For a temporary additional folder in PowerShell, use `$env:THRONG_VAULT = 'C:\Notes\My Vault'`. The Command Prompt syntax `set "NAME=value"` does not export an environment variable in PowerShell.
+
 ## Configure
 
 In your **user** config (`%APPDATA%\throng\config.toml` or `~/.config/throng/config.toml`):

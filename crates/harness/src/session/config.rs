@@ -550,27 +550,77 @@ pub fn detect_default(env: &dyn Fn(&str) -> Option<String>) -> ModelSpec {
     detect(env, LocalProviders::probe()).map(|d| d.spec).unwrap_or_else(|| ModelSpec::new("ollama", default_model("ollama")))
 }
 
-/// Set `[models] lead` in the user config file, keeping everything else in it.
-pub fn save_user_lead(spec: &ModelSpec) -> std::io::Result<PathBuf> {
-    let path = user_config_path();
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
-    let mut table: toml::Table = toml::from_str(&text).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{}: {e}", path.display())))?;
-    let models = table.entry("models").or_insert_with(|| toml::Value::Table(toml::Table::new()));
-    let toml::Value::Table(models) = models else {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{}: `models` is not a table", path.display())));
+/// Serialize setup and vault edits. Never treat a read error as a blank config.
+fn edit_user(path: &Path, section: &str, key: &str, value: toml_edit::Value) -> std::io::Result<PathBuf> {
+    use std::io::{Error, ErrorKind, Write};
+    let path = match path.canonicalize() {
+        Ok(real) => real,
+        Err(e) if e.kind() == ErrorKind::NotFound && !path.is_symlink() => std::path::absolute(path)?,
+        Err(e) => return Err(e),
     };
-    models.insert("lead".into(), toml::Value::String(spec.label()));
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let out = toml::to_string_pretty(&table).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
-    std::fs::write(&path, out)?;
+    let dir = path.parent().ok_or_else(|| Error::other("missing config directory"))?;
+    std::fs::create_dir_all(dir)?;
+    let lock = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(path.with_extension("toml.lock"))?;
+    lock.lock()?;
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e),
+    };
+    let invalid = |msg: String| Error::new(ErrorKind::InvalidData, format!("{}: {msg}", path.display()));
+    let mut doc = text.parse::<toml_edit::Document>().map_err(|e| invalid(e.to_string()))?;
+    let table = doc.entry(section).or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()));
+    let table = table.as_table_like_mut().ok_or_else(|| invalid(format!("{section} is not a table")))?;
+    table.insert(key, toml_edit::value(value));
+    let out = doc.to_string();
+    Config::parse(&out).map_err(|e| invalid(e.to_string()))?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.write_all(out.as_bytes())?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(&path).map_err(|e| e.error)?;
     Ok(path)
+}
+
+pub fn save_user_lead(spec: &ModelSpec) -> std::io::Result<PathBuf> {
+    edit_user(&user_config_path(), "models", "lead", spec.label().into())
+}
+
+pub fn save_vault_paths(paths: &[PathBuf]) -> anyhow::Result<PathBuf> {
+    anyhow::ensure!(!paths.is_empty(), "specify at least one vault folder");
+    let mut roots = toml_edit::Array::new();
+    for p in paths {
+        let abs = std::path::absolute(p)?;
+        std::fs::read_dir(&abs).map_err(|e| anyhow::anyhow!("cannot open vault {}: {e}", abs.display()))?;
+        let root = abs.to_str().ok_or_else(|| anyhow::anyhow!("vault path must be UTF-8"))?;
+        anyhow::ensure!(root.trim() == root, "vault path has surrounding whitespace");
+        roots.push(root);
+    }
+    Ok(edit_user(&user_config_path(), "vault", "paths", roots.into())?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vault_survives_setup_and_failed_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "# keep\n[vault]\npaths = ['old']\nwrite = true\n").unwrap();
+        let mut roots = toml_edit::Array::new();
+        roots.push("My Vault");
+        edit_user(&path, "vault", "paths", roots.into()).unwrap();
+        edit_user(&path, "models", "lead", "ollama/test".into()).unwrap();
+        let cfg = Config::load_from(&path, dir.path());
+        assert_eq!(cfg.vault.paths, ["My Vault"]);
+        assert_eq!(cfg.vault.write, Some(true));
+        assert!(std::fs::read_to_string(&path).unwrap().contains("# keep"));
+        for bad in [b"[vault".as_slice(), b"\xff"] {
+            std::fs::write(&path, bad).unwrap();
+            assert!(edit_user(&path, "models", "lead", "ollama/test".into()).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), bad);
+        }
+    }
 
     #[test]
     fn parses_model_specs() {

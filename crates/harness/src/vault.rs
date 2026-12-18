@@ -954,6 +954,8 @@ impl Vault {
             return Err(anyhow!("write_dir {:?} must be a relative folder inside the vault", self.settings.write_dir));
         }
         let root = self.settings.paths.first().ok_or_else(|| anyhow!("no vault path"))?;
+        // A moved or offline vault must not be recreated by write-back.
+        std::fs::read_dir(root).map_err(|e| anyhow!("cannot open vault {}: {e}", root.display()))?;
         Ok(root.join(wd))
     }
 

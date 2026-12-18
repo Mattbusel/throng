@@ -4954,7 +4954,7 @@ dependencies = [
 
 [[package]]
 name = "throng"
-version = "0.5.15"
+version = "0.5.20"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4987,7 +4987,7 @@ dependencies = [
 
 [[package]]
 name = "throng-arena"
-version = "0.5.15"
+version = "0.5.20"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5004,7 +5004,7 @@ dependencies = [
 
 [[package]]
 name = "throng-economy"
-version = "0.5.15"
+version = "0.5.20"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5022,7 +5022,7 @@ dependencies = [
 
 [[package]]
 name = "throng-engine"
-version = "0.5.15"
+version = "0.5.20"
 dependencies = [
  "anyhow",
  "axum",
@@ -5050,7 +5050,7 @@ dependencies = [
 
 [[package]]
 name = "throng-harness"
-version = "0.5.15"
+version = "0.5.20"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5072,6 +5072,7 @@ dependencies = [
  "throng-engine",
  "tokio",
  "toml 0.8.2",
+ "toml_edit 0.20.2",
  "tracing",
  "tree-sitter",
  "tree-sitter-c",
@@ -5086,7 +5087,7 @@ dependencies = [
 
 [[package]]
 name = "throng-powerline"
-version = "0.5.15"
+version = "0.5.20"
 dependencies = [
  "blake3",
  "getrandom 0.2.17",
@@ -5098,7 +5099,7 @@ dependencies = [
 
 [[package]]
 name = "throng-router"
-version = "0.5.15"
+version = "0.5.20"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -5114,7 +5115,7 @@ dependencies = [
 
 [[package]]
 name = "throng-swarmnet"
-version = "0.5.15"
+version = "0.5.20"
 dependencies = [
  "base64 0.22.1",
  "blake3",

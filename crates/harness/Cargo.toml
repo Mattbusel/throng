@@ -12,7 +12,7 @@ categories = ["development-tools", "asynchronous"]
 include = ["src/**", "calib/**", "Cargo.toml"]
 
 [dependencies]
-throng-engine = { path = "../engine", version = "0.5.15" }
+throng-engine = { path = "../engine", version = "0.5.20" }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -32,6 +32,7 @@ diffy = "0.4"
 egg = { version = "0.11", default-features = false }
 fastrand = "2"
 toml = "0.8"
+toml_edit = "0.20"
 tempfile.workspace = true
 llm-prices = "1.8"
 # Repository map: definitions via tree-sitter (0.25 core loads the 0.23-0.25

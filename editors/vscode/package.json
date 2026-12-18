@@ -2,7 +2,7 @@
   "name": "throng",
   "displayName": "Throng: Multi-Agent Code Review for Claude Code & Codex",
   "description": "Review pull requests with Claude Code and Codex in parallel. Run tests, group findings by line and recheck saved reports offline against Git.",
-  "version": "0.5.19",
+  "version": "0.5.20",
   "publisher": "tensorust",
   "license": "MIT",
   "icon": "media/icon.png",
