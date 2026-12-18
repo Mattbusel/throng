@@ -4,9 +4,15 @@
 
 Run two independent reviews and your test command in parallel against the same committed change. Get one JSON report with the commit SHA, findings grouped by added line, and a verdict you can use in CI.
 
-[![Open VSX downloads](https://img.shields.io/open-vsx/dt/tensorust/throng?label=Open%20VSX&color=4ee0a0)](https://open-vsx.org/extension/tensorust/throng) [![Release](https://img.shields.io/github/v/release/Mattbusel/throng?color=8fb4ff)](https://github.com/Mattbusel/throng/releases/latest) [![License: MIT](https://img.shields.io/badge/license-MIT-ebe9e4)](LICENSE)
+[![Open VSX downloads](https://img.shields.io/open-vsx/dt/tensorust/throng?label=Open%20VSX&color=4ee0a0)](https://open-vsx.org/extension/tensorust/throng) [![CLI release](https://img.shields.io/badge/CLI-releases-8fb4ff)](https://github.com/Mattbusel/throng/releases/latest) [![License: MIT](https://img.shields.io/badge/license-MIT-ebe9e4)](LICENSE)
 
-[Review a pull request](docs/pr-review.md) · [Install the extension](https://open-vsx.org/extension/tensorust/throng) · [Automate verification](examples/pr-verification.yml)
+[Review a pull request](docs/pr-review.md) · [Download for VS Code](https://github.com/Mattbusel/throng/releases/tag/editor-v0.5.16) · [Install from Open VSX](https://open-vsx.org/extension/tensorust/throng) · [Automate verification](examples/pr-verification.yml)
+
+## Try it in your editor
+
+Install **Throng 0.5.16** from [Open VSX](https://open-vsx.org/extension/tensorust/throng) or use **Extensions → Install from VSIX** with a [verified platform package](https://github.com/Mattbusel/throng/releases/tag/editor-v0.5.16). Open a trusted Git repository with Node 20+ on PATH. Run **Throng: Run PR Verification Demo** in the Command Palette. No provider sign-in is needed for the demo.
+
+For your own branch, sign in to Claude Code or Codex, commit your changes, then run **Throng: Review Pull Request**. Pick the base branch and reviewers. The selected providers receive your diff.
 
 ## Watch a passing review fail a real test
 
@@ -54,7 +60,7 @@ irm https://raw.githubusercontent.com/Mattbusel/throng/main/install.ps1 | iex
 
 Or `brew install mattbusel/tap/throng`, `scoop bucket add mattbusel https://github.com/Mattbusel/scoop-bucket && scoop install throng`, or `cargo install throng --locked --no-default-features`.
 
-Cursor, Windsurf, VSCodium: install **throng** from [Open VSX](https://open-vsx.org/extension/tensorust/throng). VS Code: download the `.vsix` for your platform from the [latest release](https://github.com/Mattbusel/throng/releases/latest) and run `code --install-extension <file>.vsix`.
+Cursor, Windsurf, VSCodium: install **throng** from [Open VSX](https://open-vsx.org/extension/tensorust/throng). VS Code: download the `.vsix` for your platform from the [editor release](https://github.com/Mattbusel/throng/releases/tag/editor-v0.5.16) and run `code --install-extension <file>.vsix`.
 
 Claude Code: `/plugin install throng --marketplace Mattbusel/throng` adds `/verify`, `/swarm`, `/improve` and the throng tools (needs the throng binary above).
 
