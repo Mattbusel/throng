@@ -2,6 +2,36 @@
 
 Release notes come from this file: the release job publishes the section whose heading matches the tag (`## 0.2.0` for `v0.2.0`).
 
+## 0.6.0 (unreleased)
+
+Done means verified. throng is the open-source coding agent that hands back only the changes your tests verified. Be a throng of one.
+
+Draft: other 0.6.0 work adds its lines here before the tag.
+
+### Added
+
+- `throng help experimental` (also `throng experimental`) lists every command `throng --help` no longer shows, with the research commands marked Experimental.
+- `docs/research.md`: the experiments (evolve, eval, objective, decide, discover, gate, scout, arena, the OpenWrt router and workers, powerline, economy, forge, the Converger branch), each labelled Experimental with its docs and published results.
+- `scripts/identity-check.mjs`, run in CI: the product sentence on every listing surface and on the first line of `throng --help`, no superseded identity on those surfaces, and no README link to a commit outside the branch's history.
+
+### Changed
+
+- One product sentence everywhere: the README, `throng --help`, every crate description, the VS Code / Open VSX description and README, the Claude Code plugins and marketplace, and the desktop app's description.
+- The README opens with a Claude-plan quick start (`throng -p "make the failing tests pass"` with its exit codes), the surfaces table and the False-Done Challenge.
+- `throng --help` lists the core commands only, most used first, and its usage line says `throng` (not `throng.exe`) on Windows.
+
+### Fixed
+
+- The README and the Open VSX page no longer headline `throng change`, which is not in any release, or link its unmerged commit.
+
+### Breaking changes
+
+- **Exit codes.** Outcomes that are not verified now exit 3: not verified, no change, and nothing checked. Scripts that treated exit 0 from `throng -p` as "nothing to do" must accept 3.
+- **Experimental commands are hidden from `--help`.** They still run under the same names and flags; `throng help experimental` lists them.
+- **economy and swarmnet are off in release builds.** Build with their cargo features to get `throng economy` and the swarm network.
+- **`throng ci` run reporting is opt-in.** Runs are reported to the run history only when a run key is set.
+- **Proof gate (wave 2).** Placeholder: the proof-gate work describes what changes for existing users here.
+
 ## 0.5.20 (2026-12-18)
 
 - Model setup now preserves vault settings on read errors and saves configuration atomically. Write-back skips missing vault roots.
