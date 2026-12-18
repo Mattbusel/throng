@@ -1,5 +1,5 @@
 name: Throng test summary
-description: Show Jest or Vitest JSON results in the job summary and refresh one pull request comment.
+description: Show Jest, Vitest or Playwright JSON results in the job summary and refresh one pull request comment.
 inputs:
   report:
     description: Path to a JSON reporter output file inside the workspace

@@ -54,3 +54,14 @@ test('read-only token preserves a real file summary',async t=>{
   assert.equal(await run(options,async()=>new Response(null,{status:403})),'summary')
   assert.match(readFileSync(d+'/results','utf8'),/1 failed/)
 })
+test('Vitest fractional end times',()=>{
+  assert.match(summary({...report,testResults:[{endTime:1475.42}]},'/work'),/0.48 s/)
+})
+test('Playwright nested suites keep flaky tests distinct',()=>{
+  const r={stats:{expected:1,skipped:2,unexpected:1,flaky:1,duration:2040.8},suites:[{suites:[{specs:[
+    {title:'loads',file:'home.spec.ts',tests:[{status:'unexpected',results:[{error:{message:'title missing'}}]}]}
+  ]}]}]}
+  const md=summary(r,'/work')
+  assert.match(md,/5 total · 1 expected · 1 failed · 2 skipped · 1 flaky · 2.04 s/)
+  assert.match(md,/home.spec.ts.*loads.*title missing/)
+})

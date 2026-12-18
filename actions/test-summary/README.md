@@ -1,6 +1,6 @@
 # Throng test summary
 
-Run this after Jest or Vitest writes a JSON report. A Node 24 action with no npm dependencies, external services or model calls.
+Run this after Jest, Vitest or Playwright writes a JSON report. A Node 24 action with no npm dependencies, external services or model calls.
 
 ```yaml
 - name: Test

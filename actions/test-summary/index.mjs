@@ -6,14 +6,35 @@ const marker = '<!-- throng:test-summary:v1 -->'
 const count = n => Number.isSafeInteger(n) && n >= 0
 const safe = s => String(s ?? '').replace(/\x1b\[[0-9;]*m/g, '').replace(/[\x00-\x1f`<>@\u202a-\u202e\u2066-\u2069]/g,' ').trim().slice(0,150)
 
+function playwright(r) {
+  const {expected,unexpected,skipped,flaky,duration} = r.stats
+  if (![expected,unexpected,skipped,flaky].every(count)) throw Error('Incomplete Playwright report')
+  const failures = []
+  function visit(suite) {
+    for (const spec of suite.specs ?? []) {
+      for (const t of spec.tests ?? []) {
+        if (t.status !== 'unexpected') continue
+        failures.push({name:spec.file,assertionResults:[{status:'failed',fullName:spec.title,
+          failureMessages:[t.results?.at(-1)?.error?.message]}]})
+      }
+    }
+    for (const child of suite.suites ?? []) visit(child)
+  }
+  r.suites.forEach(visit)
+  return {numTotalTests:expected+unexpected+skipped+flaky,numPassedTests:expected,numFailedTests:unexpected,
+    numPendingTests:skipped,flaky,startTime:0,testResults:[...failures,{endTime:duration}],success:!r.errors?.length}
+}
+
 export function summary(r, workspace) {
+  const browser = Array.isArray(r.suites) && r.stats
+  if (browser) r = playwright(r)
   const {numTotalTests:n,numPassedTests:p,numFailedTests:f,numPendingTests:s=0,numTodoTests:t=0} = r
-  if (![n,p,f,s,t].every(count) || p+f+s+t !== n || !Array.isArray(r.testResults))
+  if (![n,p,f,s,t].every(count) || p+f+s+t+(browser ? r.flaky : 0) !== n || !Array.isArray(r.testResults))
     throw Error('Expected a complete Jest or Vitest JSON report')
-  const ends = r.testResults.map(x=>x.endTime).filter(count)
+  const ends = r.testResults.map(x=>x.endTime).filter(x=>Number.isFinite(x) && x >= 0)
   const elapsed = count(r.startTime) && ends.length && Math.max(...ends)>=r.startTime
     ? ' · '+((Math.max(...ends)-r.startTime)/1000).toFixed(2)+' s' : ''
-  const lines = ['### Throng · Test results', '', n+' total · '+p+' passed · '+f+' failed · '+s+' skipped · '+t+' todo'+elapsed]
+  const lines = [browser ? '### Throng · Playwright results' : '### Throng · Test results', '', n+' total · '+p+(browser ? ' expected · ' : ' passed · ')+f+' failed · '+s+' skipped · '+(browser ? r.flaky+' flaky' : t+' todo')+elapsed]
   let shown = 0
   for (const suite of r.testResults) {
     const file = safe(String(suite.name || '').replace(workspace+sep,''))
