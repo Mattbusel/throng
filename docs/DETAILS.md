@@ -102,6 +102,8 @@ The verdict object (schema `throng.verdict/1`):
 4. When the detected check is unavailable or there is none, the engine replays the test commands the agent ran through its `run` tool: the most recent distinct ones that passed, at most 3. They run on the final change in throng's build slot and sandbox, and once on the untouched repository for the record (that run is never required to fail: the goal may be a refactor). Every replayed command must pass on the change. Only test-runner commands count (pytest, unittest, Django's `runtests.py`, SymPy's `bin/test`, `cargo test`, `npm`/`yarn`/`pnpm test`, `go test`), never `echo`, `true` or `python -c`, and a run whose runner reports zero tests is never a pass. The verdict line says `verified by replaying your agent's test run: <command>`.
 5. Nothing to replay: `unchecked_change` (exit 3), with a note naming the missing tool and how to set `[check.test]`.
 
+Detected checks, the agent's commands and replayed runs import the build slot's Python code first: the slot's folder (and its `src/`) leads `PYTHONPATH`, so a package installed in editable mode cannot point them back at your unchanged checkout. Configured checks run in their environment as before.
+
 `throng check --json` adds `source`, `command` and, when the runner could not start, `unavailable`.
 
 ### The proof gate

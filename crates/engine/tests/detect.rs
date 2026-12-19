@@ -190,13 +190,14 @@ fn pytest_configured_projects_keep_pytest() {
 /// More than MAX_SUITE_FILES test files: no routine check, and a reason.
 #[test]
 fn a_large_python_suite_gets_no_routine_check() {
-    let d = tree(&[("setup.py", ""), ("tests/runtests.py", "")]);
+    let d = tree(&[("setup.py", ""), ("tests/runtests.py", ""), ("Makefile", "test:\n\tpython tests/runtests.py\n"), ("pyproject.toml", "[tool.ruff]\n")]);
     for i in 0..=MAX_SUITE_FILES {
         let p = d.path().join("tests").join(format!("app{}", i / 50)).join(format!("test_{i}.py"));
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, "").unwrap();
     }
-    assert!(detect_profiles(d.path()).iter().all(|p| p.name != "test"));
+    // No profile at all: not `make test` (the same suite), not a lone lint profile as the default check.
+    assert!(detect_profiles(d.path()).is_empty(), "{:?}", cmds(&detect_profiles(d.path())));
     let why = large_suite(d.path()).unwrap();
     assert!(why.contains("python tests/runtests.py --parallel 1") && why.contains("too large"), "{why}");
     let small = tree(&[("setup.py", ""), ("tests/runtests.py", ""), ("tests/test_a.py", "")]);

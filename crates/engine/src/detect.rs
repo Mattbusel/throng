@@ -37,9 +37,11 @@ pub const MAX_SUITE_FILES: usize = 50;
 pub fn detect_profiles(root: &Path) -> Vec<Profile> {
     let has = |n: &str| root.join(n).exists();
     let py = python_markers(root);
+    let mut python_repo = false;
     let mut v = if has("package.json") && !(py && more_python_than_js(root)) {
         node(root)
     } else if py {
+        python_repo = true;
         python(root)
     } else if has("go.mod") {
         go()
@@ -56,7 +58,9 @@ pub fn detect_profiles(root: &Path) -> Vec<Profile> {
     } else {
         vec![]
     };
-    if v.is_empty() && makefile_has_test(root) {
+    // A Python repository with no routine check (its suite is too large) does
+    // not fall back to `make test`, which runs the same suite.
+    if v.is_empty() && !python_repo && makefile_has_test(root) {
         v.push(prof("test", "make test", &["Makefile", "makefile", "GNUmakefile", "**/*"], &[]));
     }
     // "test" first, stable otherwise.
@@ -324,18 +328,17 @@ fn python(root: &Path) -> Vec<Profile> {
     let has = |n: &str| root.join(n).exists();
     let py = ["pyproject.toml", "setup.py", "setup.cfg", "tox.ini", "pytest.ini", "requirements*.txt", "uv.lock", "poetry.lock", "**/*.py", "conftest.py"];
     let test = if has("uv.lock") {
-        Some("uv run pytest -q".to_string())
+        "uv run pytest -q".to_string()
     } else if has("poetry.lock") {
-        Some("poetry run pytest -q".to_string())
+        "poetry run pytest -q".to_string()
     } else if large_suite(root).is_some() {
-        None
+        // No routine check at all: a lint profile alone would become the
+        // default check and "verify" a change no test ran on.
+        return vec![];
     } else {
-        Some(python_runner(root))
+        python_runner(root)
     };
-    let mut v = vec![];
-    if let Some(t) = test {
-        v.push(prof("test", t, &py, &[]));
-    }
+    let mut v = vec![prof("test", test, &py, &[])];
     let pyproject = std::fs::read_to_string(root.join("pyproject.toml")).unwrap_or_default();
     if pyproject.contains("[tool.ruff") || has("ruff.toml") || has(".ruff.toml") {
         v.push(prof("lint", "ruff check .", &py, &["ruff.toml", ".ruff.toml"]));
