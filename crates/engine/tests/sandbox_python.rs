@@ -26,9 +26,12 @@ fn write(p: &Path, s: &str) {
     std::fs::write(p, s).unwrap();
 }
 
+/// CI sets Python up (ci.yml), so there a missing python is a failure, not a
+/// silent pass; elsewhere the test skips with a message.
 fn have_python() -> bool {
     let ok = std::process::Command::new("python").args(["-c", "import tempfile, subprocess"]).output().map(|o| o.status.success()).unwrap_or(false);
     if !ok {
+        assert!(std::env::var_os("CI").is_none(), "CI must have python on PATH: the sandbox's Python tests would pass without running");
         eprintln!("skipped: python is not on PATH");
     }
     ok

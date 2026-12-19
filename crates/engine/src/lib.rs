@@ -906,13 +906,29 @@ impl Engine {
 
     /// Run (or fetch from cache) a check for an agent's workspace state.
     pub async fn check(&self, project: &Arc<Project>, state: &WorkspaceState, profile: &str, agent: &str, priority: Priority, fresh: bool) -> Result<CheckResult> {
+        self.check_seen(project, state, profile, agent, priority, fresh, &mut HashMap::new()).await
+    }
+
+    /// `check`, recording in `timeouts` the units that hit the time limit, so
+    /// `check_accept`'s re-verification serves them instead of running them again.
+    #[allow(clippy::too_many_arguments)]
+    async fn check_seen(
+        &self,
+        project: &Arc<Project>,
+        state: &WorkspaceState,
+        profile: &str,
+        agent: &str,
+        priority: Priority,
+        fresh: bool,
+        timeouts: &mut HashMap<Hash, TimeoutSeen>,
+    ) -> Result<CheckResult> {
         if profile == "mutation" && (project.kind == ProjectKind::Rust || project.profile("mutation").is_none()) {
             if project.kind != ProjectKind::Rust {
                 return Ok(mutate::skipped_result(state, agent));
             }
             return mutate::profile_check(self, project, state, agent).await;
         }
-        let mut r = self.check_inner(project, state, profile, agent, priority, fresh, &HashSet::new()).await?;
+        let mut r = self.check_inner(project, state, profile, agent, priority, fresh, &HashSet::new(), timeouts).await?;
         self.report_misses();
         let n = self.inner.cache.integrity_misses() as usize;
         r.cache_integrity_misses = n;
@@ -937,7 +953,10 @@ impl Engine {
     /// (a passing re-run evicts the bad entry). Units this agent's own run
     /// produced for the same content key, and non-decisive hits, stay cached.
     pub async fn check_accept(&self, project: &Arc<Project>, state: &WorkspaceState, profile: &str, agent: &str, priority: Priority) -> Result<CheckResult> {
-        let mut r = self.check(project, state, profile, agent, priority, false).await?;
+        // Shared by the re-verification checks: a unit that already timed
+        // out (and was retried, or not) is settled, not run again.
+        let mut timeouts: HashMap<Hash, TimeoutSeen> = HashMap::new();
+        let mut r = self.check_seen(project, state, profile, agent, priority, false, &mut timeouts).await?;
         let mut forced: HashSet<Hash> = HashSet::new();
         let mut evicted = 0usize;
         for _ in 0..4 {
@@ -951,7 +970,7 @@ impl Engine {
             let set: HashSet<Hash> = keys.iter().map(|k| k.0).collect();
             let bad_fail: HashSet<Hash> = keys.iter().filter(|k| !k.1).map(|k| k.0).collect();
             forced.extend(set.iter().copied());
-            let r2 = self.check_inner(project, state, profile, agent, priority, false, &set).await?;
+            let r2 = self.check_inner(project, state, profile, agent, priority, false, &set, &mut timeouts).await?;
             for u in &r2.units {
                 if u.ok {
                     if let Some(h) = parse_hex(&u.key) {
@@ -977,17 +996,27 @@ impl Engine {
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn check_inner(&self, project: &Arc<Project>, state: &WorkspaceState, profile: &str, agent: &str, priority: Priority, fresh: bool, force: &HashSet<Hash>) -> Result<CheckResult> {
+    async fn check_inner(
+        &self,
+        project: &Arc<Project>,
+        state: &WorkspaceState,
+        profile: &str,
+        agent: &str,
+        priority: Priority,
+        fresh: bool,
+        force: &HashSet<Hash>,
+        timeouts: &mut HashMap<Hash, TimeoutSeen>,
+    ) -> Result<CheckResult> {
         let t0 = Instant::now();
         self.inner.counters.requests.fetch_add(1, Ordering::Relaxed);
         self.ensure_ready(project).await?;
         let prof = project.profile(profile).cloned().ok_or_else(|| anyhow!("unknown check profile '{profile}'"))?;
         let mut attempts = 0;
         let mut last_note: Option<String> = None;
-        // Units that hit the time limit during this check. A timed-out unit
-        // is never cached; it runs again at most once, and only when it was
-        // still running tests (see `timeout_retry`).
-        let mut timeouts: HashMap<Hash, TimeoutSeen> = HashMap::new();
+        // `timeouts`: units that hit the time limit during this check (and,
+        // for check_accept, its first check). A timed-out unit is never
+        // cached; it runs again at most once, and only when it was still
+        // running tests (see `timeout_retry`).
         loop {
             attempts += 1;
             let plan = self.plan(project, state, &prof);
@@ -1039,7 +1068,7 @@ impl Engine {
                     self.emit(EngineEvent::CacheHit { agent: agent.to_string(), profile: profile.to_string(), units: units.len(), saved_ms: saved });
                 }
                 let mut r = compose(profile, agent, state, units, plan.len(), 0, outcome, t0, &self.sandbox_summary(project));
-                report_timeouts(&mut r, &plan, &timeouts, |k| self.inner.cache.get(k).is_some(), self.inner.cfg.job_timeout);
+                report_timeouts(&mut r, &plan, timeouts, |k| self.inner.cache.get(k).is_some(), self.inner.cfg.job_timeout);
                 return Ok(r);
             }
             // Split missing units into ones already running for someone else and ones we must run.
@@ -1150,7 +1179,7 @@ impl Engine {
                 };
                 self.inner.counters.units_cached.fetch_add(cached as u64, Ordering::Relaxed);
                 let mut r = compose(profile, agent, state, units, plan.len(), ran, outcome, t0, &self.sandbox_summary(project));
-                report_timeouts(&mut r, &plan, &timeouts, |k| self.inner.cache.get(k).is_some(), self.inner.cfg.job_timeout);
+                report_timeouts(&mut r, &plan, timeouts, |k| self.inner.cache.get(k).is_some(), self.inner.cfg.job_timeout);
                 return Ok(r);
             }
         }
@@ -2141,8 +2170,13 @@ impl TimeoutSeen {
     }
 
     /// The unit's result: the timeout, and why it was or was not run again.
+    /// It has no test counts: a run that printed "5 passed" and then hung
+    /// (a thread or a child keeping it from exiting) did not pass, and
+    /// partial counts would let the hand-back gate, the swarm's gate profiles
+    /// and the proof gate read it as a run with no failing test.
     fn result(&self) -> UnitResult {
         let mut r = self.last.clone();
+        r.counts = None;
         r.output.push_str(if self.count >= 2 {
             "\n[throng: retried once, because tests were still running when the limit hit; it timed out again]"
         } else if self.ran_tests {

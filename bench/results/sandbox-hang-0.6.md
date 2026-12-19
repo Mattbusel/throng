@@ -62,7 +62,8 @@ Now:
 - The verdict note says `the check did not finish on the change: test timed out after 1200 s (not retried: no test had run when the limit hit)`. A timed-out unit is named there and is no longer counted as "1 test failing".
 - On Windows, a timed-out job that ran at low integrity gets one more line naming the cause above and how to rule it out (`THRONG_SANDBOX=off`).
 - A `run` command that times out ends with `[throng: timed out after 300 s]`. Before, it showed only `exit -1`.
-- The acceptance gate no longer re-runs another agent's timed-out unit as a "foreign cached failure".
+- The acceptance check (`check_accept`) does not run a unit that already timed out again: its re-verification of other agents' cached failures serves the timeout. (Review fix: before it, a settled timeout ran again in that re-verification, 4 runs in `timeout_retry::check_accept_does_not_run_a_settled_timeout_again`.)
+- A timed-out unit has no test counts. A run that printed a passing summary and then hung (a non-daemon thread, a child holding the output pipe) kept `1 passed, 0 failed` from its partial output, and the hand-back gate accepted it as "verified (0 pre-existing failures unchanged)", which in verified mode applies the change. (Review fix; `crates/harness/tests/timeout_gate.rs`.)
 
 ## Measurements
 
@@ -91,6 +92,9 @@ Now:
 | `timeout_retry::a_timeout_while_tests_were_running_is_retried_once` (3 s limit) | fails: ran 4 times, 12.2 s | passes: ran twice |
 | `timeout_retry::a_command_that_times_out_says_so` | fails: no timeout line | passes |
 | unit tests `timeout_tests` (retry rule, `ran_tests`, the notes) and `verdict::a_timed_out_check_says_so_in_the_note` | new | pass |
+| `timeout_retry::a_timed_out_unit_has_no_test_counts_even_after_a_passing_summary` (review; before = branch head `865ce45`) | fails: counts `1 passed` kept on the timed-out unit | passes |
+| `timeout_retry::check_accept_does_not_run_a_settled_timeout_again` (review; 15 s limit) | fails: the timed-out unit ran 4 times under `check_accept` | passes: twice (one run, one retry) |
+| `harness timeout_gate::a_change_whose_check_hangs_after_a_passing_summary_is_not_accepted_or_applied` (review; verified mode, 3 s limit) | fails: the gate said "verified (0 pre-existing failures unchanged)" | passes: not accepted, not applied, the note says it timed out |
 
 Also run locally after the change: the engine's sandbox, engine_e2e, check_regressions, cache_integrity, remote_cache, detect and sandbox_policy tests; the harness library tests and `proof_unittest`; the app's `real_repo_checks`. All pass. The two `sandbox` tests that run `type <path>` need a target dir written with backslashes: a `CARGO_TARGET_DIR` with forward slashes bakes a mixed-slash `CARGO_TARGET_TMPDIR` that `cmd` cannot read. That is a property of the test environment, not of this change.
 
