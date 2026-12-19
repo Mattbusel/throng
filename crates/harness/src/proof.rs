@@ -399,9 +399,14 @@ fn replay_runner(cmd: &str) -> Option<Runner> {
     let py = python.join(" ");
     let dir = |d: &str| if d.is_empty() { ".".to_string() } else { d.trim_end_matches('/').to_string() };
     let canonical = match r.kind {
-        // `script()` already resolves `cd tests && python runtests.py`.
+        // `script()` already resolves `cd tests && python runtests.py`; an
+        // interpreter path relative to that folder moves to the root too.
         RunnerKind::DjangoRuntests => {
             let script = r.script()?;
+            let py = match (cd.as_deref().filter(|d| !d.is_empty() && *d != "."), python.split_last()) {
+                (Some(d), Some((exe, wrap))) => wrap.iter().cloned().chain([rebase(d, exe)]).collect::<Vec<_>>().join(" "),
+                _ => py,
+            };
             match flag_value(&toks, &["--settings"]) {
                 Some(s) => format!("{py} {script} --settings={s}"),
                 None => format!("{py} {script}"),
@@ -422,6 +427,35 @@ fn replay_runner(cmd: &str) -> Option<Runner> {
         _ => return None,
     };
     runner_for_command(&canonical, REPLAY_PROFILE).filter(|c| c.kind == r.kind && c.lang == Lang::Python)
+}
+
+/// A replayed command that starts a runner the gate has a template for
+/// (pytest, unittest, sympy's `bin/test`) from a subfolder (`cd sub &&
+/// python -m pytest`), which [`runner_for_replay`] skips: proof paths are
+/// relative to the repository root.
+pub fn replay_in_subfolder(cmd: &str) -> bool {
+    runner_for_command(cmd, REPLAY_PROFILE).is_some() && replay_runner(cmd).is_none() && run_segment(cmd).1.is_some_and(|d| !d.is_empty() && d != ".")
+}
+
+/// `path`, relative to the folder `dir`, as a path relative to the
+/// repository root: `../venv/bin/python` under `tests` is `venv/bin/python`.
+/// A bare name (found on PATH) and an absolute path stay as they are.
+fn rebase(dir: &str, path: &str) -> String {
+    let p = path.replace('\\', "/");
+    if !p.contains('/') || p.starts_with('/') || p.starts_with('~') || p.chars().nth(1) == Some(':') {
+        return path.to_string();
+    }
+    let mut out: Vec<&str> = dir.split('/').filter(|s| !s.is_empty() && *s != ".").collect();
+    for seg in p.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." if out.last().is_some_and(|l| *l != "..") => {
+                out.pop();
+            }
+            s => out.push(s),
+        }
+    }
+    out.join("/")
 }
 
 /// The interpreter part of a pytest check command: `python -m pytest -q` ->
@@ -2067,6 +2101,19 @@ mod tests {
         let cd = runner_for_replay(["cd tests && PYTHONPATH=.. python runtests.py queries"]).unwrap();
         assert_eq!((cd.python.clone(), cd.script()), (vec!["python".to_string()], Some("tests/runtests.py".to_string())));
         assert_eq!(runner_argv(&cd, file, &["T.test_a".into()])[7..], ["queries.test_throng_proof_0.T.test_a"]);
+        // An interpreter path relative to the `cd` folder: the proof runs from the root.
+        for (cmd, py) in [
+            ("cd tests && ../.venv/bin/python runtests.py queries", ".venv/bin/python"),
+            ("cd tests && ..\\.venv\\Scripts\\python.exe runtests.py queries", ".venv/Scripts/python.exe"),
+            ("cd tests && ./py/python3 runtests.py", "tests/py/python3"),
+            ("cd tests && ../../envs/t/bin/python runtests.py", "../envs/t/bin/python"),
+            ("cd tests && C:/envs/t/python.exe runtests.py", "C:/envs/t/python.exe"),
+            ("cd tests && python3 runtests.py", "python3"),
+        ] {
+            let r = runner_for_replay([cmd]).unwrap();
+            assert_eq!((r.python.join(" "), r.script()), (py.to_string(), Some("tests/runtests.py".to_string())), "{cmd}");
+        }
+        assert_eq!(runner_for_replay(["cd tests && uv run ../venv/python runtests.py"]).unwrap().python, ["uv", "run", "venv/python"]);
         let sy = runner_for_replay(["python bin/test sympy/core/tests/test_basic.py -k test_subs --timeout 60"]).unwrap();
         assert_eq!((sy.kind, sy.command.as_str()), (RunnerKind::SympyBinTest, "python bin/test"));
         assert_eq!(runner_argv(&sy, "sympy/core/tests/test_throng_proof_0.py", &[]), ["python", "-B", "bin/test", "-v", "sympy/core/tests/test_throng_proof_0.py"]);
@@ -2098,7 +2145,10 @@ mod tests {
             "cd sub && python bin/test",
         ] {
             assert!(runner_for_replay([none]).is_none(), "{none}");
+            // Only a templated runner started in a subfolder is skipped for that reason.
+            assert_eq!(replay_in_subfolder(none), none.starts_with("cd sub"), "{none}");
         }
+        assert!(!replay_in_subfolder("cd . && python -m pytest") && !replay_in_subfolder("cd tests && python runtests.py"));
         assert!(runner_for_replay(std::iter::empty()).is_none());
     }
 

@@ -1396,8 +1396,10 @@ impl Session {
                                             }
                                             None if pt.runner.is_none() => {
                                                 let n = meta.replay.len();
-                                                pt.no_template =
-                                                    Some(format!("not run: the proof gate has no test template for the replayed command{} `{}`", if n == 1 { "" } else { "s" }, meta.command));
+                                                pt.no_template = Some(match meta.replay.iter().find(|x| crate::proof::replay_in_subfolder(&x.command)) {
+                                                    Some(x) => format!("not run: proof tests run from the repository root, and the replayed command `{}` runs its tests from a subfolder", x.command),
+                                                    None => format!("not run: the proof gate has no test template for the replayed command{} `{}`", if n == 1 { "" } else { "s" }, meta.command),
+                                                });
                                             }
                                             None => {}
                                         }

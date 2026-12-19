@@ -12,6 +12,9 @@
 //!   proof run that imported the user's files would fail the right fix.
 //! - SymPy-like: `bin/test` running plain `test_*` functions, detection off.
 //! - npm: a `npm test` replay, which has no proof template.
+//! - pytest missing: `pytest.ini`, but the Python on PATH has no pytest, so the
+//!   detected check cannot start and the agent's unittest run is replayed.
+//! - A unittest run started in a subfolder, which the gate does not run under.
 //!
 //! In each Python fixture `add` subtracts, and the one existing test
 //! (`add(2, 0) == 2`) passes either way, so the agent's replayed run accepts a
@@ -219,6 +222,29 @@ impl Fixture {
             ("test.js", test),
         ]));
         f.env.push(("THRONG_DETECT_CHECKS".into(), "0".into()));
+        f
+    }
+
+    /// A pytest-configured repository (`pytest.ini`) whose tests are
+    /// unittest test cases, with a fresh virtual environment that has no
+    /// pytest first on PATH: the detected check (`python -m pytest -q`)
+    /// cannot start, and the agent's `python -m unittest` run can.
+    fn pytest_missing() -> Fixture {
+        let mut f = Fixture::new(owned(&[
+            ("pytest.ini", "[pytest]\n"),
+            ("calc.py", "def add(a, b):\n    return a - b\n"),
+            ("tests/__init__.py", ""),
+            ("tests/test_calc.py", "import unittest\n\nfrom calc import add\n\n\nclass AddTests(unittest.TestCase):\n    def test_zero(self):\n        self.assertEqual(add(2, 0), 2)\n"),
+        ]));
+        let venv = f.root.join("nopytest");
+        let o = Command::new("python").args(["-m", "venv", "--without-pip"]).arg(&venv).output().unwrap();
+        assert!(o.status.success(), "python -m venv failed: {}", String::from_utf8_lossy(&o.stderr));
+        let bin = venv.join(if cfg!(windows) { "Scripts" } else { "bin" });
+        let probe = Command::new(bin.join(if cfg!(windows) { "python.exe" } else { "python" })).args(["-c", "import pytest"]).output().unwrap();
+        assert!(!probe.status.success(), "the fixture venv must not have pytest");
+        let mut paths = vec![bin];
+        paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
+        f.env.push(("PATH".into(), std::env::join_paths(paths).unwrap().to_string_lossy().to_string()));
         f
     }
 
@@ -488,4 +514,64 @@ fn npm_replay_has_no_proof_template() {
     assert!(why.contains("no test template") && why.contains("npm test"), "{v}");
     assert!(!v.to_string().contains("independent test"), "{v}");
     assert_eq!(f.disk("calc.js"), "exports.add = (a, b) => a + b;\n");
+}
+
+// ------------------------------------- an unavailable detected runner
+
+const UT_GOAL: &str = "add(a, b) in calc.py must return the sum a + b.";
+const UT_PROOF: &str = "tests/test_throng_proof_0.py";
+const UT_TEST: &str = "import unittest\n\nfrom calc import add\n\n\nclass AddTests(unittest.TestCase):\n    def test_sum(self):\n        self.assertEqual(add(2, 3), 5)\n";
+const UT_RUN: &str = "python -m unittest discover -s tests -t .";
+
+/// The detected check's runner cannot start (pytest is not installed), so
+/// the check is the agent's replayed unittest run. The proof gate runs under
+/// that run's runner, not the detected one: before, it skipped as "pytest is
+/// not installed" and a wrong fix the replayed run accepts was verified.
+#[test]
+fn an_unavailable_detected_runner_gives_way_to_the_replayed_runner() {
+    need_python!();
+    let f = Fixture::pytest_missing();
+    f.config("[session]\nfix_rounds = 1\n");
+    let lead = json!([edit("calc.py", "return a - b", "return abs(a - b)"), run_cmd(UT_RUN), say("Fixed add."), say("Done.")]);
+    let (code, v, stderr) = f.print_json(UT_GOAL, vec![exam(UT_PROOF, UT_TEST)], lead);
+    assert_eq!((code, v["outcome"].as_str()), (3, Some("not_verified")), "{v}\n{stderr}");
+    assert_eq!((v["checks"]["source"].as_str(), v["checks"]["unavailable"].as_str()), (Some("agent_replay"), Some("pytest")), "{v}");
+    assert_eq!(v["checks"]["replay"][0]["candidate"]["passed"], 1, "the replayed run passes on the wrong fix: {v}");
+    assert_eq!(gate(&v, "proof"), Some("fail"), "{v}");
+    assert_eq!(v["proof"]["candidate_failures"], json!([format!("{UT_PROOF}::AddTests.test_sum")]), "{v}");
+    assert_eq!(f.disk("calc.py"), "def add(a, b):\n    return a - b\n", "nothing is applied");
+
+    let f = Fixture::pytest_missing();
+    let lead = json!([edit("calc.py", "return a - b", "return a + b"), run_cmd(UT_RUN), say("Fixed add.")]);
+    let (code, v, stderr) = f.print_json(UT_GOAL, vec![exam(UT_PROOF, UT_TEST)], lead);
+    assert_eq!((code, v["outcome"].as_str(), v["evidence"].as_str()), (0, Some("verified_change"), Some("proof")), "{v}\n{stderr}");
+    assert_eq!(gate(&v, "proof"), Some("pass"), "{v}");
+    assert_eq!(kept(&v), vec![("AddTests.test_sum".to_string(), UT_PROOF.to_string())], "{v}");
+    assert!(!v.to_string().contains("pytest is not installed, so proof tests cannot run"), "{v}");
+    assert_eq!(f.disk("calc.py"), "def add(a, b):\n    return a + b\n");
+}
+
+/// A unittest run started in a subfolder (`cd sub && ...`): the proof gate
+/// has a template for unittest, but proof paths are relative to the
+/// repository root, so it does not run, and its reason says so rather than
+/// "no test template". Evidence stays existing_tests.
+#[test]
+fn subfolder_replay_says_why_the_proof_gate_did_not_run() {
+    need_python!();
+    let mut f = Fixture::new(owned(&[
+        ("setup.py", "from setuptools import setup\nsetup(name='sub')\n"),
+        ("sub/calc.py", "def add(a, b):\n    return a - b\n"),
+        ("sub/test_calc.py", "import unittest\n\nfrom calc import add\n\n\nclass AddTests(unittest.TestCase):\n    def test_zero(self):\n        self.assertEqual(add(2, 0), 2)\n"),
+    ]));
+    f.env.push(("THRONG_DETECT_CHECKS".into(), "0".into()));
+    let run = "cd sub && python -m unittest test_calc";
+    let lead = json!([edit("sub/calc.py", "return a - b", "return a + b"), run_cmd(run), say("Fixed add.")]);
+    let (code, v, stderr) = f.print_json("add(a, b) in sub/calc.py must return the sum a + b.", vec![exam("sub/test_throng_proof_0.py", UT_TEST)], lead);
+    assert_eq!((code, v["outcome"].as_str(), v["evidence"].as_str()), (0, Some("verified_change"), Some("existing_tests")), "{v}\n{stderr}");
+    assert_eq!((v["checks"]["source"].as_str(), v["checks"]["command"].as_str()), (Some("agent_replay"), Some(run)), "{v}");
+    assert_eq!(gate(&v, "proof"), Some("not_run"), "{v}");
+    assert!(kept(&v).is_empty(), "{v}");
+    let why = v["proof"]["discarded"][0]["reason"].as_str().unwrap_or("");
+    assert!(why.contains("from a subfolder") && why.contains(run) && !why.contains("no test template"), "{v}");
+    assert_eq!(f.disk("sub/calc.py"), "def add(a, b):\n    return a + b\n");
 }
