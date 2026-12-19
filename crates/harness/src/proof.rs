@@ -42,12 +42,42 @@ const RUN_TIMEOUT: Duration = Duration::from_secs(180);
 /// Marker line the pytest runner prints its per-test records on.
 const MARK: &str = "THRONG_PROOF_RECORDS ";
 
-/// Runs pytest with a plugin that records, per test, the phase that failed
-/// and the exception type, then prints the records on one marker line.
-/// Passed to `python -B -c`; pytest's own arguments follow.
-pub const PYTEST_RUNNER: &str = r#"import json, sys
+/// Runs pytest with a plugin that records, per test, the phase that failed,
+/// the exception type and whether the exception left the test through a
+/// `with pytest.raises(...)` block (a raises mismatch: the code raised the
+/// wrong exception), then prints the records on one marker line. Passed to
+/// `python -B -c`; pytest's own arguments follow.
+pub const PYTEST_RUNNER: &str = r#"import ast, json, os, sys
 import pytest
 R = []
+S = {}
+def norm(p):
+    return os.path.normcase(os.path.abspath(str(p)))
+def spans(path):
+    if path not in S:
+        out = []
+        try:
+            for n in ast.walk(ast.parse(open(path, encoding="utf-8").read())):
+                if isinstance(n, (ast.With, ast.AsyncWith)):
+                    for it in n.items:
+                        c = it.context_expr
+                        f = c.func if isinstance(c, ast.Call) else None
+                        name = f.attr if isinstance(f, ast.Attribute) else (f.id if isinstance(f, ast.Name) else "")
+                        if name == "raises" and n.body:
+                            out.append((n.body[0].lineno, n.end_lineno))
+        except Exception:
+            pass
+        S[path] = out
+    return S[path]
+def in_raises(item, e):
+    path = norm(getattr(item, "path", None) or item.fspath)
+    sp = spans(path)
+    tb = e.tb
+    while tb is not None:
+        if norm(tb.tb_frame.f_code.co_filename) == path and any(a <= tb.tb_lineno <= b for a, b in sp):
+            return True
+        tb = tb.tb_next
+    return False
 class P:
     @pytest.hookimpl(hookwrapper=True)
     def pytest_runtest_makereport(self, item, call):
@@ -55,7 +85,8 @@ class P:
         r = o.get_result()
         if r.when == "call" or r.outcome != "passed":
             e = call.excinfo
-            R.append({"id": item.nodeid, "when": r.when, "outcome": r.outcome, "exc": e.typename if e else "", "msg": str(e.value)[:300] if e else ""})
+            raises = bool(e) and r.when == "call" and r.outcome == "failed" and in_raises(item, e)
+            R.append({"id": item.nodeid, "when": r.when, "outcome": r.outcome, "exc": e.typename if e else "", "msg": str(e.value)[:300] if e else "", "raises": raises})
     def pytest_collectreport(self, report):
         if report.failed:
             R.append({"id": report.nodeid, "when": "collect", "outcome": "failed", "exc": "", "msg": str(report.longrepr)[-400:]})
@@ -387,7 +418,8 @@ The repository's existing tests:\n{tests_text}\n\
 Write {k} acceptance test file(s) for this goal with {framework}.\n\
 Rules:\n\
 - Each test must FAIL on the current code because an assertion fails, and PASS once the goal is met.\n\
-- Test behaviour the goal states. Where the goal leaves a detail open (exact message text, ordering, formatting), do not assert on it.\n\
+- Each test checks ONE behaviour the goal states, with the fewest assertions that show it. Do not bundle many cases into one test: one wrong expectation sinks the whole test.\n\
+- Use only inputs and expected results that the goal states or that follow directly from it. Do not invent edge cases or error cases the goal does not mention, and where it leaves a detail open (exact message text, ordering, formatting, which other inputs are invalid), do not assert on it. When unsure of an exact value, assert a property the goal states instead (totals balance, two ways of computing agree).\n\
 - Use only names that exist in the map above or that the goal says must exist. A test that fails because a name is missing, a file does not import or the test does not compile counts for nothing.\n\
 - Deterministic and fast: no network, no sleeping, no unseeded randomness; each test finishes in a few seconds.\n\
 - Change no other file.\n\
@@ -421,6 +453,30 @@ fn unfence(s: &str) -> String {
     let mut out = t.to_string();
     if !out.ends_with('\n') {
         out.push('\n');
+    }
+    out
+}
+
+/// A pytest file that uses `pytest.` without importing it would fail with a
+/// NameError (discarded by the keep rule) for a reason that has nothing to
+/// do with the goal: add the import, after any `from __future__` lines.
+pub fn repair_python(body: &str) -> String {
+    let imports = body.lines().any(|l| {
+        let t = l.trim_start();
+        t.starts_with("import pytest") || t.starts_with("from pytest") || (t.starts_with("import ") && t.split(|c: char| c == ',' || c.is_whitespace()).any(|w| w == "pytest"))
+    });
+    if imports || !body.contains("pytest.") {
+        return body.to_string();
+    }
+    let lines: Vec<&str> = body.split_inclusive('\n').collect();
+    let at = lines.iter().rposition(|l| l.trim_start().starts_with("from __future__")).map(|i| i + 1).unwrap_or(0);
+    let mut out = String::with_capacity(body.len() + 14);
+    for l in &lines[..at] {
+        out.push_str(l);
+    }
+    out.push_str("import pytest\n");
+    for l in &lines[at..] {
+        out.push_str(l);
     }
     out
 }
@@ -485,6 +541,7 @@ pub fn parse_reply(text: &str, lang: Lang, base: &WorkspaceState, paths: &[Strin
         };
         used.insert(path.clone());
         stems.insert(stem(&path));
+        let body = if lang == Lang::Python { repair_python(&body) } else { body };
         files.push(TestFile { path, content: body.into_bytes() });
     }
     if files.is_empty() && discarded.is_empty() {
@@ -505,6 +562,9 @@ pub struct Record {
     pub exc: String,
     #[serde(default)]
     pub msg: String,
+    /// The exception left the test through a `with pytest.raises(...)` block.
+    #[serde(default)]
+    pub raises: bool,
 }
 
 /// The records on the runner's marker line; None when it never printed one.
@@ -535,6 +595,11 @@ fn error_line(msg: &str) -> String {
     clip(&e.unwrap_or_else(|| msg.lines().last().unwrap_or("").trim().to_string()), 200)
 }
 
+/// Exceptions that mean the test itself is broken (a missing or misspelled
+/// name, a wrong call): never a behaviour of the code, even inside
+/// `pytest.raises`.
+const BROKEN_TEST: &[&str] = &["NameError", "AttributeError", "ImportError", "ModuleNotFoundError", "TypeError", "SyntaxError", "IndentationError", "UnboundLocalError"];
+
 /// Keep rule for one Python file's records on the base.
 pub fn keep_python(file: &str, records: &[Record]) -> (Vec<Kept>, Vec<Discarded>) {
     let mut kept = vec![];
@@ -563,6 +628,8 @@ pub fn keep_python(file: &str, records: &[Record]) -> (Vec<Kept>, Vec<Discarded>
         };
         match c.outcome.as_str() {
             "failed" if c.exc == "AssertionError" || c.exc == "Failed" => kept.push(Kept { name: n.to_string(), file: file.to_string() }),
+            // pytest.raises(X) saw another exception: the code raised the wrong one.
+            "failed" if c.raises && !c.exc.is_empty() && !BROKEN_TEST.contains(&c.exc.as_str()) => kept.push(Kept { name: n.to_string(), file: file.to_string() }),
             "failed" => discarded.push(disc(format!("fails on the base with {}, not an assertion ({})", if c.exc.is_empty() { "an error" } else { &c.exc }, clip(&c.msg, 120)))),
             "passed" => discarded.push(disc("passes on the base, so it does not test the change".into())),
             _ => discarded.push(disc(format!("{} on the base", c.outcome))),
@@ -759,7 +826,7 @@ mod tests {
     use super::*;
 
     fn rec(id: &str, when: &str, outcome: &str, exc: &str) -> Record {
-        Record { id: id.into(), when: when.into(), outcome: outcome.into(), exc: exc.into(), msg: String::new() }
+        Record { id: id.into(), when: when.into(), outcome: outcome.into(), exc: exc.into(), msg: String::new(), raises: false }
     }
 
     #[test]
@@ -793,6 +860,16 @@ mod tests {
         assert!(reason("test_pass").contains("passes on the base"), "{d:?}");
         assert!(reason("test_fixture").contains("fixture"), "{d:?}");
         assert!(reason("test_xfail").contains("skipped"), "{d:?}");
+        // pytest.raises(X) that saw another exception is kept, unless that
+        // exception says the test is broken.
+        let mut wrong = rec("tests/test_throng_proof_0.py::test_wrong_exception", "call", "failed", "ServiceUnavailable");
+        wrong.raises = true;
+        let mut broken = rec("tests/test_throng_proof_0.py::test_broken_inside", "call", "failed", "NameError");
+        broken.raises = true;
+        let outside = rec("tests/test_throng_proof_0.py::test_error_outside", "call", "failed", "ServiceUnavailable");
+        let (k, d) = keep_python(f, &[wrong, broken, outside]);
+        assert_eq!(k.iter().map(|k| k.name.as_str()).collect::<Vec<_>>(), vec!["test_wrong_exception"], "{d:?}");
+        assert_eq!(d.len(), 2, "{d:?}");
         // A collection error discards the whole file.
         let (k, d) = keep_python(f, &[rec("tests/test_throng_proof_0.py", "collect", "failed", "")]);
         assert!(k.is_empty());
@@ -800,6 +877,16 @@ mod tests {
         // Node ids relative to a rootdir below the repository still match.
         let (k, _) = keep_python(f, &[rec("test_throng_proof_0.py::test_a", "call", "failed", "AssertionError")]);
         assert_eq!(k.len(), 1);
+    }
+
+    #[test]
+    fn missing_pytest_import_is_added() {
+        assert_eq!(repair_python("def test_a():\n    assert 1 == pytest.approx(1)\n"), "import pytest\ndef test_a():\n    assert 1 == pytest.approx(1)\n");
+        let fut = "from __future__ import annotations\nimport math\n\ndef test_a():\n    with pytest.raises(ValueError):\n        math.sqrt(-1)\n";
+        assert!(repair_python(fut).starts_with("from __future__ import annotations\nimport pytest\nimport math\n"), "{}", repair_python(fut));
+        for ok in ["import pytest\ndef test_a():\n    pytest.fail('x')\n", "import os, pytest\nx = pytest.approx\n", "def test_a():\n    assert True\n"] {
+            assert_eq!(repair_python(ok), ok);
+        }
     }
 
     #[test]

@@ -233,6 +233,26 @@ async fn no_kept_test_means_no_proof_claim() {
     assert!(p.discarded.iter().any(|d| d.name == "test_uses_missing" && d.reason.contains("NameError")), "{:?}", p.discarded);
 }
 
+/// In a later turn the examiner gets the person's earlier requests as
+/// context, and still nothing the lead wrote.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn later_turns_give_the_examiner_earlier_requests_but_not_the_lead() {
+    need_pytest!();
+    let e = env();
+    let m = Scripted::register("mock-proof-py-turns");
+    m.script(EXAMINER_ROLE, vec![exam_reply(&[("tests/test_throng_proof_0.py", KEPT)])]);
+    m.script(LEAD, vec![reply("LEAD_ONLY_MARK: calc.add is the function to change."), edit("return a + b"), reply("Fixed add.")]);
+    let s = Session::open(opts(&e, "mock-proof-py-turns", ""), e.engine.clone(), e.sched.clone()).await.unwrap();
+    let first = s.send("Where does the addition happen? EARLIER_ASK_MARK").await.unwrap();
+    assert!(first.verdict.unwrap().proof.is_none(), "no change, no examiner");
+    let out = s.send(GOAL).await.unwrap();
+    assert_eq!(out.verdict.unwrap().evidence, "proof");
+    let reqs = m.requests.lock();
+    let seen: String = reqs.iter().filter(|r| r.messages[0].content.contains(EXAMINER_ROLE)).flat_map(|r| r.messages.iter().map(|m| m.content.clone())).collect::<Vec<_>>().join("\n");
+    assert!(seen.contains(GOAL) && seen.contains("EARLIER_ASK_MARK"), "{seen}");
+    assert!(!seen.contains("LEAD_ONLY_MARK"), "{seen}");
+}
+
 /// `[proof] enabled = false` (the config side of `--no-proof`): no examiner
 /// call, no proof gate entry, the old verdict.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -263,23 +283,32 @@ async fn keep_rule_on_the_base() {
     let fixture = "import pytest\n\n\n@pytest.fixture\ndef broken():\n    raise RuntimeError('no')\n\n\ndef test_fixture(broken):\n    assert True\n";
     let fail = "import pytest\nfrom calc import add\n\n\ndef test_raises_missing():\n    with pytest.raises(TypeError):\n        add(1, 2)\n";
     let syntax = "def test_x(:\n    pass\n";
+    let mismatch = "import pytest\nfrom calc import add\n\n\ndef test_wrong_exception():\n    with pytest.raises(KeyError):\n        add(1, None)\n\n\ndef test_value_error_inside_raises():\n    with pytest.raises(KeyError):\n        int('not a number')\n\n\ndef test_name_error_inside_raises():\n    with pytest.raises(KeyError):\n        missing_helper()\n";
     let files: Vec<throng_harness::proof::TestFile> = [
         ("tests/test_throng_proof_0.py", KEPT),
         ("tests/test_throng_proof_1.py", fixture),
         ("tests/test_throng_proof_2.py", fail),
         ("tests/test_throng_proof_3.py", syntax),
         ("tests/test_throng_proof_4.py", NAME_ERROR),
+        ("tests/test_throng_proof_5.py", mismatch),
     ]
     .iter()
     .map(|(p, b)| throng_harness::proof::TestFile { path: p.to_string(), content: b.as_bytes().to_vec() })
     .collect();
     let (kept, discarded) = throng_harness::proof::keep(&e.engine, &project, &base, &runner, &files).await;
     let names: Vec<&str> = kept.iter().map(|k| k.name.as_str()).collect();
-    assert_eq!(names, vec!["test_sum", "test_raises_missing"], "assertions and pytest.raises that saw nothing are kept: {discarded:?}");
+    assert_eq!(
+        names,
+        vec!["test_sum", "test_raises_missing", "test_value_error_inside_raises"],
+        "assertions, pytest.raises that saw nothing, and pytest.raises that saw the wrong exception are kept: {discarded:?}"
+    );
     let reason = |n: &str| discarded.iter().find(|d| d.name == n).map(|d| d.reason.clone()).unwrap_or_else(|| panic!("{n}: {discarded:?}"));
     assert!(reason("test_fixture").contains("fixture error"));
     assert!(reason("tests/test_throng_proof_3.py").contains("does not collect"));
     assert!(reason("test_uses_missing").contains("NameError"));
+    // Inside pytest.raises, errors that mean the test is broken still do not count.
+    assert!(reason("test_wrong_exception").contains("TypeError"), "{discarded:?}");
+    assert!(reason("test_name_error_inside_raises").contains("NameError"), "{discarded:?}");
     // Nothing was written to the repository, and the proof runs (python -B,
     // PYTHONDONTWRITEBYTECODE=1) left no bytecode in the build slots.
     assert!(proof_files_on_disk(e.repo.path()).is_empty());

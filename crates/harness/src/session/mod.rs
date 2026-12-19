@@ -1334,7 +1334,8 @@ impl Session {
                             if let Some(pt) = proof_turn.as_mut() {
                                 pt.status = crate::proof::Status::NotRun;
                                 if good && self.mode() == Mode::Verified {
-                                    self.proof_examine(pt, text, &project, cancel).await;
+                                    let goal = self.proof_goal();
+                                    self.proof_examine(pt, &goal, &project, cancel).await;
                                     if let Some(run) = self.proof_gate(pt, &project, &ws).await {
                                         let n = pt.exam.as_ref().map(|e| e.kept.len()).unwrap_or(0);
                                         if run.passed() {
@@ -1524,6 +1525,21 @@ impl Session {
         let runner = crate::proof::runner(&self.project())?;
         let examiner = self.inner.cfg.proof.examiner.as_deref().and_then(ModelSpec::parse).unwrap_or_else(|| self.model("lead"));
         Some(ProofTurn { runner, examiner, exam: None, last: None, status: crate::proof::Status::NotRun })
+    }
+
+    /// What the examiner tests: this turn's request, with the person's
+    /// earlier requests in the session as context. Only their own words:
+    /// never the lead's messages, tool output or throng's feedback.
+    fn proof_goal(&self) -> String {
+        let st = self.inner.st.lock();
+        let asks: Vec<String> =
+            st.messages.iter().filter(|m| m.role == Role::User && !m.content.starts_with("[throng") && !m.content.starts_with("[tool result")).map(|m| clip(m.content.trim(), 2000)).collect();
+        let Some((now, earlier)) = asks.split_last() else { return String::new() };
+        if earlier.is_empty() {
+            return now.clone();
+        }
+        let ctx: Vec<String> = earlier.iter().rev().take(3).rev().map(|e| format!("- {e}")).collect();
+        format!("{now}\n\n(Earlier requests in this session, for context:\n{})", ctx.join("\n") + ")")
     }
 
     /// Run the examiner and the keep rule once per turn. The examiner sees the

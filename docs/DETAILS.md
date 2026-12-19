@@ -97,7 +97,7 @@ The verdict object (schema `throng.verdict/1`):
 Your existing tests passed before the agent touched anything, so they rarely notice a change that does the wrong thing. On SWE-bench Verified, throng's gate on the existing tests rejected 0 of 110 "done" claims ([benchmarks](benchmarks.md)). The proof gate adds tests that do not come from the agent being judged.
 
 1. **Examiner.** A separate model call writes acceptance tests from the goal: 2 by default (`[proof] tests`, 1 to 5). It sees the goal, the repository map of the code before the change (signatures) and the existing tests. It never sees the worker's diff or conversation.
-2. **Keep rule.** Each test runs on the untouched repository. It is kept only if it fails there by an assertion: in pytest, `assert`, `pytest.fail` or a `pytest.raises` that saw no exception; in Rust, a test that compiles and panics (`assert!`, `assert_eq!`, `panic!`). Collection, import and syntax errors, fixture errors, `NameError`, `AttributeError` and other exceptions, compile errors, and tests that pass before the change are discarded, each with its reason in the verdict. The rule never looks at the change, so a change cannot argue a test away.
+2. **Keep rule.** Each test runs on the untouched repository. It is kept only if it fails there by an assertion: in pytest, `assert`, `pytest.fail`, or a `pytest.raises` that saw no exception or the wrong one; in Rust, a test that compiles and panics (`assert!`, `assert_eq!`, `panic!`). Collection, import and syntax errors, fixture errors, `NameError`, `AttributeError`, `TypeError` and other exceptions raised outside `pytest.raises`, compile errors, and tests that pass before the change are discarded, each with its reason in the verdict. (A missing `import pytest` in an examiner file is added before the run.) The rule never looks at the change, so a change cannot argue a test away.
 3. **Gate.** After your checks pass, every kept test runs against the change in throng's build slot. If one fails, the worker gets that test's output as one more attempt within the turn's fix rounds (`[session] fix_rounds`, default 2). If it still fails, the verdict is `not_verified` (exit 3) and nothing is applied.
 
 ```json
@@ -121,7 +121,11 @@ The proof tests live in throng's build slots, not in your working tree or the ch
 
 The examiner's tokens and cost are part of the turn's `cost` and count against `--budget`. A repository's `.throng/config.toml` can turn the proof gate on but cannot turn it off, choose the examiner or keep the tests: those settings come from your user config or the command line.
 
-Status (Demonstrated, in CI on Linux, Windows and macOS with a scripted model): Python (pytest) and Rust (cargo test). JavaScript, TypeScript and Go repositories run without the proof gate for now; their verdicts say `existing_tests`. Real-model measurements are in [bench/results/proof-gate-0.6.md](../bench/results/proof-gate-0.6.md).
+Status:
+
+- Demonstrated in CI on Linux, Windows and macOS with a scripted model: Python (pytest) and Rust (cargo test).
+- Demonstrated on a small sample: on 8 internal repository tasks with Haiku as the examiner, kept tests on 7 of 8, none of the 13 kept tests failed on the reference fix, and the gate rejected 9 of 10 known-wrong fixes (7 of 7 among those the visible tests accept). One end-to-end `throng -p` run was still a false done: the change passed the one kept test and missed one held-out check. `evidence: proof` means the change passed independent tests written from the goal, not that every part of the goal is met. Numbers and caveats: [bench/results/proof-gate-0.6.md](../bench/results/proof-gate-0.6.md).
+- JavaScript, TypeScript and Go repositories run without the proof gate for now. Their verdicts say `existing_tests`.
 
 ## Make better: a swarm that learns your project
 
