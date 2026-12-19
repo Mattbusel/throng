@@ -97,6 +97,17 @@ With 20 agents on the same project, all 4 rounds pass for every agent: 1,770/1,7
 
 Agents work on snapshots, never your files. By default a built-in guard blocks `git push`, the GitHub CLI, network tools and reads of credential files (`.env`, SSH keys, cloud configs). Commands run offline. Every block is shown in the UI and recorded in the run folder. A verified result lands on a local `throng/<id>` branch and as a patch file. Your working tree changes only when you `/apply`, and only if the files it touches are unchanged since the swarm started.
 
+## Run history from `throng ci` (opt-in)
+
+`throng ci`, and the GitHub Action that runs it, sends a run summary to throng cloud (`https://throng.tensorust.com/api/runs`) only when a run key is set: the `THRONG_RUN_KEY` environment variable, which the Action's `run-key` input sets. Without a run key nothing is sent.
+
+- **When:** once per run, after the pull request, review or comment is posted.
+- **What:** the repository name (`owner/name`), the event, mode and issue or pull request number, the first 500 characters of the goal (issue text; for an autofix run it can include the start of the failed job's log), the status and last check line, agent counts, done claims and false "done"s caught, tests passed and failed, the model ladder, tokens, cost in USD, wall time, provider and model, the pull request URL and branch, the Actions run id and URL, and the throng version. No diff, patch or repository file.
+- **Auth:** the run key alone (`Authorization: Bearer <run key>`). The workflow's GitHub token never goes to throng cloud; `throng ci` uses it only for the GitHub API and for git over HTTPS to the GitHub server.
+- **Turn it off** with a key set: `report = false` in `.github/throng.toml`, `throng ci --no-report`, or `THRONG_NO_REPORT=1`. Or leave the key unset.
+
+Up to 0.5.20, `throng ci` sent this summary by default and, without a run key, authenticated it with the workflow's GitHub token. 0.6.0 stopped both.
+
 ## Build
 
 ```
