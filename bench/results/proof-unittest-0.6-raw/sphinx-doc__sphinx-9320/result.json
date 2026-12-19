@@ -1,0 +1,49 @@
+{
+  "call": {
+    "reused_reply": "C:\\Users\\Matthew\\throng-build\\bench-060\\swe-dev\\proof-unittest-runs\\sphinx-doc__sphinx-9320\\reply.txt"
+  },
+  "candidates": {
+    "base": {
+      "failures": [
+        "tests/test_throng_proof_0.py::test_enter_at_root_path_prompt_exits",
+        "tests/test_throng_proof_1.py::test_enter_at_root_path_prompt_shows_no_invalid_path_error"
+      ],
+      "kept_tests": 2,
+      "output_tail": "ter_entry_points\n\n..\\..\\..\\..\\..\\..\\..\\envs\\sphinx-doc__sphinx-9320\\agent\\lib\\site-packages\\pkg_resources\\__init__.py:2832\n..\\..\\..\\..\\..\\..\\..\\envs\\sphinx-doc__sphinx-9320\\agent\\lib\\site-packages\\pkg_resources\\__init__.py:2832\n  C:\\Users\\Matthew\\throng-build\\bench-060\\swe-dev\\envs\\sphinx-doc__sphinx-9320\\agent\\lib\\site-packages\\pkg_resources\\__init__.py:2832: DeprecationWarning: Deprecated call to `pkg_resources.declare_namespace('sphinxcontrib')`.\n  Implementing implicit namespace packages (as specified in PEP 420) is preferred to `pkg_resources.declare_namespace`. See https://setuptools.pypa.io/en/latest/references/keywords.html#keyword-namespace-packages\n    declare_namespace(pkg)\n\ntests/test_throng_proof_1.py::test_enter_at_root_path_prompt_shows_no_invalid_path_error\n  <string>:11: ResourceWarning: unclosed file <_io.TextIOWrapper name='c:\\\\users\\\\matthew\\\\throng-build\\\\bench-060\\\\swe-dev\\\\proof-unittest-runs\\\\engine-dca5__qf\\\\projects\\\\0f097d6f6b34b211\\\\slots\\\\1\\\\src\\\\tests\\\\test_throng_proof_1.py' mode='r' encoding='utf-8'>\n  Enable tracemalloc to get traceback where the object was allocated.\n  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n=========================== short test summary info ===========================\nFAILED tests/test_throng_proof_1.py::test_enter_at_root_path_prompt_shows_no_invalid_path_error\n1 failed, 6 warnings in 0.13s\n\n"
+    },
+    "gold": {
+      "failures": [],
+      "kept_tests": 2,
+      "output_tail": ""
+    }
+  },
+  "discarded": [],
+  "examiner": "claude-code/haiku",
+  "files": [
+    {
+      "content": "\"\"\"\n    test_throng_proof_0\n    ~~~~~~~~~~~~~~~~~~~\n\n    Acceptance test: answering Enter at the new-root-path prompt of\n    sphinx-quickstart (when an existing conf.py is found) exits.\n\n    :copyright: Copyright 2007-2021 by the Sphinx team, see AUTHORS.\n    :license: BSD, see LICENSE for details.\n\"\"\"\n\nimport pytest\n\nfrom sphinx.cmd import quickstart as qs\n\n\ndef test_enter_at_root_path_prompt_exits(tmp_path, monkeypatch):\n    (tmp_path / 'conf.py').write_text('# existing project\\n')\n\n    calls = []\n\n    def fake_term_input(prompt):\n        calls.append(prompt)\n        if len(calls) > 1:\n            pytest.fail('sphinx-quickstart re-prompted instead of exiting on Enter')\n        return ''\n\n    monkeypatch.setattr(qs, 'term_input', fake_term_input)\n\n    d = {'path': str(tmp_path)}\n    with pytest.raises(SystemExit):\n        qs.ask_user(d)\n",
+      "path": "tests/test_throng_proof_0.py"
+    },
+    {
+      "content": "\"\"\"\n    test_throng_proof_1\n    ~~~~~~~~~~~~~~~~~~~\n\n    Acceptance test: answering Enter at the new-root-path prompt of\n    sphinx-quickstart does not report a \"valid path name\" error first.\n\n    :copyright: Copyright 2007-2021 by the Sphinx team, see AUTHORS.\n    :license: BSD, see LICENSE for details.\n\"\"\"\n\nimport pytest\n\nfrom sphinx.cmd import quickstart as qs\n\n\ndef test_enter_at_root_path_prompt_shows_no_invalid_path_error(tmp_path, monkeypatch, capsys):\n    (tmp_path / 'conf.py').write_text('# existing project\\n')\n\n    calls = []\n\n    def fake_term_input(prompt):\n        calls.append(prompt)\n        if len(calls) > 1:\n            pytest.fail('sphinx-quickstart re-prompted instead of exiting on Enter')\n        return ''\n\n    monkeypatch.setattr(qs, 'term_input', fake_term_input)\n\n    d = {'path': str(tmp_path)}\n    with pytest.raises(SystemExit):\n        qs.ask_user(d)\n\n    output = capsys.readouterr().out\n    assert 'Please enter a valid path name' not in output\n",
+      "path": "tests/test_throng_proof_1.py"
+    }
+  ],
+  "k": 2,
+  "kept": [
+    {
+      "file": "tests/test_throng_proof_0.py",
+      "name": "test_enter_at_root_path_prompt_exits"
+    },
+    {
+      "file": "tests/test_throng_proof_1.py",
+      "name": "test_enter_at_root_path_prompt_shows_no_invalid_path_error"
+    }
+  ],
+  "lang": "python",
+  "paths": [
+    "tests/test_throng_proof_0.py",
+    "tests/test_throng_proof_1.py"
+  ],
+  "runner": "pytest"
+}

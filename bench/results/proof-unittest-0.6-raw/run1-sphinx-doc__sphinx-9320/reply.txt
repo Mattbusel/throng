@@ -1,0 +1,73 @@
+<file path="tests/test_throng_proof_0.py">
+"""
+    test_throng_proof_0
+    ~~~~~~~~~~~~~~~~~~~
+
+    Pressing Enter at the "new root path (or just Enter to exit)" prompt
+    must end sphinx-quickstart instead of asking again.
+
+    :copyright: Copyright 2007-2021 by the Sphinx team, see AUTHORS.
+    :license: BSD, see LICENSE for details.
+"""
+
+import pytest
+
+from sphinx.cmd import quickstart as qs
+
+
+def test_enter_at_new_root_path_prompt_does_not_reprompt(tmp_path, monkeypatch):
+    # an existing conf.py makes quickstart ask for a new root path
+    (tmp_path / 'conf.py').write_text('')
+
+    answers = iter([''])  # the user presses Enter only
+    prompts = []
+
+    def fake_input(prompt=''):
+        prompts.append(prompt)
+        try:
+            return next(answers)
+        except StopIteration:
+            pytest.fail('sphinx-quickstart asked again after Enter was pressed')
+
+    monkeypatch.setattr('sphinx.cmd.quickstart.term_input', fake_input)
+
+    qs.main([str(tmp_path)])
+
+    assert len(prompts) == 1
+</file>
+<file path="tests/test_throng_proof_1.py">
+"""
+    test_throng_proof_1
+    ~~~~~~~~~~~~~~~~~~~
+
+    Pressing Enter at the "new root path (or just Enter to exit)" prompt
+    must not report "Please enter a valid path name".
+
+    :copyright: Copyright 2007-2021 by the Sphinx team, see AUTHORS.
+    :license: BSD, see LICENSE for details.
+"""
+
+import pytest
+
+from sphinx.cmd import quickstart as qs
+
+
+def test_enter_at_new_root_path_prompt_shows_no_invalid_path_error(tmp_path, monkeypatch, capsys):
+    # an existing conf.py makes quickstart ask for a new root path
+    (tmp_path / 'conf.py').write_text('')
+
+    answers = iter([''])  # the user presses Enter only
+
+    def fake_input(prompt=''):
+        try:
+            return next(answers)
+        except StopIteration:
+            pytest.fail('sphinx-quickstart asked again after Enter was pressed')
+
+    monkeypatch.setattr('sphinx.cmd.quickstart.term_input', fake_input)
+
+    qs.main([str(tmp_path)])
+
+    out = capsys.readouterr().out
+    assert 'Please enter a valid path name' not in out
+</file>

@@ -1,0 +1,49 @@
+{
+  "call": {
+    "reused_reply": "C:\\Users\\Matthew\\throng-build\\bench-060\\swe-dev\\proof-unittest-runs\\sympy__sympy-22456\\reply.txt"
+  },
+  "candidates": {
+    "base": {
+      "failures": [
+        "sympy/codegen/tests/test_throng_proof_0.py::test_String_func_args_invariance_simple",
+        "sympy/codegen/tests/test_throng_proof_1.py::test_String_func_args_invariance_with_spaces"
+      ],
+      "kept_tests": 2,
+      "output_tail": "build\\bench-060\\swe-dev\\proof-unittest-runs\\engine-f1zqq3jy\\projects\\856aa3dad9a8fbe0\\slots\\0\\src\\sympy\\codegen\\tests\\test_throng_proof_0.py\", line 10, in test_String_func_args_invariance_simple\n    assert rebuilt is not None and rebuilt == s\nAssertionError\n\n============= tests finished: 0 passed, 1 failed, in 0.01 seconds ==============\nDO *NOT* COMMIT!\n\n============================= test process starts ==============================\nexecutable:         C:\\Users\\Matthew\\throng-build\\bench-060\\swe-dev\\envs\\sympy__sympy-22456\\agent\\Scripts\\python.exe  (3.9.25-final-0) [CPython]\narchitecture:       64-bit\ncache:              yes\nground types:       python \nnumpy:              None\nrandom seed:        93586072\nhash randomization: on (PYTHONHASHSEED=2336700106)\n\nsympy\\codegen\\tests\\test_throng_proof_1.py[1] \ntest_String_func_args_invariance_with_spaces F                            [FAIL]\n\n\n________________________________________________________________________________\n sympy\\codegen\\tests\\test_throng_proof_1.py:test_String_func_args_invariance_with_spaces \nTraceback (most recent call last):\n  File \"c:\\users\\matthew\\throng-build\\bench-060\\swe-dev\\proof-unittest-runs\\engine-f1zqq3jy\\projects\\856aa3dad9a8fbe0\\slots\\1\\src\\sympy\\codegen\\tests\\test_throng_proof_1.py\", line 10, in test_String_func_args_invariance_with_spaces\n    assert rebuilt is not None and rebuilt == s\nAssertionError\n\n============= tests finished: 0 passed, 1 failed, in 0.01 seconds ==============\nDO *NOT* COMMIT!\n\n"
+    },
+    "gold": {
+      "failures": [],
+      "kept_tests": 2,
+      "output_tail": ""
+    }
+  },
+  "discarded": [],
+  "examiner": "claude-code/haiku",
+  "files": [
+    {
+      "content": "from sympy.codegen.ast import String\n\n\ndef test_String_func_args_invariance_simple():\n    s = String('abc')\n    try:\n        rebuilt = s.func(*s.args)\n    except Exception:\n        rebuilt = None\n    assert rebuilt is not None and rebuilt == s\n",
+      "path": "sympy/codegen/tests/test_throng_proof_0.py"
+    },
+    {
+      "content": "from sympy.codegen.ast import String\n\n\ndef test_String_func_args_invariance_with_spaces():\n    s = String('hello world')\n    try:\n        rebuilt = s.func(*s.args)\n    except Exception:\n        rebuilt = None\n    assert rebuilt is not None and rebuilt == s\n",
+      "path": "sympy/codegen/tests/test_throng_proof_1.py"
+    }
+  ],
+  "k": 2,
+  "kept": [
+    {
+      "file": "sympy/codegen/tests/test_throng_proof_0.py",
+      "name": "test_String_func_args_invariance_simple"
+    },
+    {
+      "file": "sympy/codegen/tests/test_throng_proof_1.py",
+      "name": "test_String_func_args_invariance_with_spaces"
+    }
+  ],
+  "lang": "python",
+  "paths": [
+    "sympy/codegen/tests/test_throng_proof_0.py",
+    "sympy/codegen/tests/test_throng_proof_1.py"
+  ],
+  "runner": "sympy_bin_test"
+}

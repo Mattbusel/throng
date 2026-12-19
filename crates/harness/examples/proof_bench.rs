@@ -77,6 +77,15 @@ async fn main() -> Result<()> {
     };
     let base = WorkspaceState::new(project.base.clone());
     let paths = proof::proof_paths(&runner, &base, &goal, k);
+    // `--plan-only`: the planned proof paths and the examiner's prompt, no model call.
+    if args.iter().any(|a| a == "--plan-only") {
+        let msgs = proof::examiner_messages(&goal, &runner, &base, &paths);
+        println!("{}", serde_json::to_string(&json!({"runner": runner.kind.as_str(), "paths": paths, "prompt_chars": msgs.iter().map(|m| m.content.len()).sum::<usize>()}))?);
+        if let Some(f) = arg(&args, "--prompt-out") {
+            std::fs::write(f, msgs.iter().map(|m| m.content.as_str()).collect::<Vec<_>>().join("\n\n----\n\n"))?;
+        }
+        return Ok(());
+    }
 
     // The examiner: a saved reply, or one model call.
     let t0 = std::time::Instant::now();

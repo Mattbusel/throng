@@ -1,0 +1,46 @@
+{
+  "call": {
+    "reused_reply": "C:\\Users\\Matthew\\throng-build\\bench-060\\swe-dev\\proof-unittest-runs\\django__django-14434\\reply.txt"
+  },
+  "candidates": {
+    "base": {
+      "failures": [],
+      "kept_tests": 0,
+      "output_tail": ""
+    },
+    "gold": {
+      "failures": [],
+      "kept_tests": 0,
+      "output_tail": ""
+    }
+  },
+  "discarded": [
+    {
+      "name": "UniqueSqlReferencesSingleColumnTests.test_unique_statement_references_its_column",
+      "reason": "passes on the base, so it does not test the change"
+    },
+    {
+      "name": "UniqueSqlReferencesEachColumnTests.test_unique_statement_references_each_of_its_columns",
+      "reason": "passes on the base, so it does not test the change"
+    }
+  ],
+  "examiner": "claude-code/haiku",
+  "files": [
+    {
+      "content": "from django.db import connection\nfrom django.test import TestCase\n\nfrom .models import Country\n\n\nclass UniqueSqlReferencesSingleColumnTests(TestCase):\n    def test_unique_statement_references_its_column(self):\n        editor = connection.schema_editor(collect_sql=True)\n        statement = editor._create_unique_sql(Country, ['name'])\n        self.assertTrue(\n            statement.references_column(Country._meta.db_table, 'name')\n        )\n",
+      "path": "tests/bulk_create/test_throng_proof_0.py"
+    },
+    {
+      "content": "from django.db import connection\nfrom django.test import TestCase\n\nfrom .models import Country\n\n\nclass UniqueSqlReferencesEachColumnTests(TestCase):\n    def test_unique_statement_references_each_of_its_columns(self):\n        editor = connection.schema_editor(collect_sql=True)\n        statement = editor._create_unique_sql(Country, ['name', 'iso_two_letter'])\n        self.assertTrue(\n            statement.references_column(Country._meta.db_table, 'iso_two_letter')\n        )\n",
+      "path": "tests/bulk_create/test_throng_proof_1.py"
+    }
+  ],
+  "k": 2,
+  "kept": [],
+  "lang": "python",
+  "paths": [
+    "tests/bulk_create/test_throng_proof_0.py",
+    "tests/bulk_create/test_throng_proof_1.py"
+  ],
+  "runner": "django_runtests"
+}

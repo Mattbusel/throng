@@ -741,7 +741,8 @@ Your tests decide whether that change is accepted, so they check exactly what th
         tests_text.push_str("(none)\n");
     }
     const UNITTEST_FAIL: &str = "- A test fails on the current code only through a `self.assert...` method, an `assertRaises` that sees no exception, `self.fail`, or `assert`. \
-Any other exception (a missing name, an import error, a wrong call) makes the test an error, and an erroring test counts for nothing.";
+Any other exception (a missing name, an import error, a wrong call) makes the test an error, and an erroring test counts for nothing.\n\
+- When the goal says a command should stop or exit, calling it in the test raises `SystemExit`: expect that with `self.assertRaises(SystemExit)` instead of letting it end the test.";
     let (framework, rules) = match (lang, runner.kind) {
         (Lang::Python, RunnerKind::Unittest) => (
             "Python unittest".to_string(),
@@ -774,6 +775,7 @@ To test another app, use its existing folder instead: `{root}<app>/test_throng_p
                     "- Plain module-level functions named test_<what it checks>: no classes, no pytest import. Check results with `assert`. \
 For an exception the goal requires, use `raises` from {helper}: `raises(ValueError, lambda: f(x))` or `with raises(ValueError): ...`.\n\
 - A test fails on the current code only through `assert` or a `raises(...)` that sees no exception. Any other exception (a missing name, an import error, a wrong call) makes the test an error, and an erroring test counts for nothing.\n\
+- When the goal says a command should stop or exit, calling it in the test raises `SystemExit`: expect that with `raises(SystemExit)` instead of letting it end the test.\n\
 - Each file goes in the tests/ folder of the package the goal is about, next to the example. To test another package, use its existing tests/ folder instead (same file name)."
                 ),
             )
@@ -782,6 +784,7 @@ For an exception the goal requires, use `raises` from {helper}: `raises(ValueErr
             "pytest".to_string(),
             "- Python: one test function per file, named test_<what it checks>. Import the code the way the existing tests do.\n\
 - A test fails on the current code only through `assert`, `pytest.raises` that does not see the required exception, or `pytest.fail`.\n\
+- When the goal says a command should stop or exit, calling it in the test raises `SystemExit`: expect that with `pytest.raises(SystemExit)` instead of letting it end the test.\n\
 - For a speed goal, run the workload in a child process (`subprocess.run([sys.executable, \"-c\", ...], timeout=...)`), catch `subprocess.TimeoutExpired` and `pytest.fail` on it."
                 .to_string(),
         ),
@@ -1186,27 +1189,82 @@ async fn run_runner(engine: &Engine, project: &Arc<Project>, state: &WorkspaceSt
     engine.run_command_with(project, state, "proof", runner_argv(runner, file, tests), runner_env(runner), true, RUN_TIMEOUT, false).await
 }
 
-/// Passes a verbose report names that [`classify`] may not: a unittest test
-/// whose `ok` comes on a later line than its name (it printed something, or
-/// a warning was written in between), and sympy's `-v` lines
-/// (`test_a ok` under a `path.py[n]` line).
-fn verbose_passes(kind: RunnerKind, output: &str) -> Vec<String> {
-    let mut out = vec![];
+/// Results a verbose report shows that [`classify`] may miss: a unittest
+/// test whose `ok` comes on a later line than its name (it printed
+/// something, or a warning was written in between); sympy's `-v` lines
+/// (`test_a ok`, `test_b F` under a `path.py[n]` line) and its traceback
+/// sections, whose `_ path.py:test_x _` header has as little as one
+/// underscore on each side when the name is long.
+fn verbose_results(kind: RunnerKind, output: &str) -> Vec<TestResult> {
+    let mut out: Vec<TestResult> = vec![];
+    let mut set = |name: String, status: TestStatus| match out.iter_mut().find(|r| r.name == name) {
+        Some(r) => r.status = status,
+        None => out.push(TestResult { name, status }),
+    };
     match kind {
         RunnerKind::SympyBinTest => {
+            let lines: Vec<&str> = output.lines().map(str::trim_end).collect();
             let mut file: Option<String> = None;
-            for l in output.lines().map(str::trim_end) {
-                if let Some(i) = l.find(".py[") {
-                    if !l.starts_with(' ') && !l.starts_with('_') && l[i + 4..].starts_with(|c: char| c.is_ascii_digit()) {
-                        file = Some(norm_path(&l[..i + 3]));
+            let mut seen: Vec<String> = vec![];
+            let mut i = 0;
+            while i < lines.len() {
+                let l = lines[i];
+                i += 1;
+                if let Some(idx) = l.find(".py[") {
+                    if !l.starts_with([' ', '_']) && l[idx + 4..].starts_with(|c: char| c.is_ascii_digit()) {
+                        file = Some(norm_path(&l[..idx + 3]));
                         continue;
                     }
                 }
-                let mut w = l.split_whitespace();
-                if let (Some(f), Some("ok"), Some(p)) = (w.next(), w.next(), &file) {
-                    if f.starts_with("test") && f.chars().all(|c| c.is_alphanumeric() || c == '_') {
-                        out.push(format!("{p}::{f}"));
+                let t = l.trim();
+                let inner = t.trim_matches('_');
+                if t.starts_with('_') && t.ends_with('_') && inner.starts_with(' ') && inner.ends_with(' ') {
+                    let inner = inner.trim();
+                    {
+                        if !inner.is_empty() && !inner.contains(' ') && inner.contains(".py") {
+                            let name = match inner.split_once(".py:") {
+                                Some((p, f)) => format!("{}.py::{f}", norm_path(p)),
+                                None => norm_path(inner),
+                            };
+                            // The section's last unindented line names the exception.
+                            let mut last = "";
+                            while i < lines.len() {
+                                let x = lines[i].trim();
+                                if x.starts_with('_') || x.starts_with("====") {
+                                    break;
+                                }
+                                if !x.is_empty() && !lines[i].starts_with(' ') && !x.starts_with("Traceback") {
+                                    last = x;
+                                }
+                                i += 1;
+                            }
+                            let exc = last.split(':').next().unwrap_or("").trim();
+                            seen.push(name.clone());
+                            set(name, if exc == "AssertionError" || exc.ends_with(".AssertionError") { TestStatus::AssertFail } else { TestStatus::Error });
+                            continue;
+                        }
                     }
+                }
+                let mut w: Vec<&str> = t.split_whitespace().collect();
+                if matches!(w.last(), Some(&"[OK]") | Some(&"[FAIL]")) {
+                    w.pop();
+                }
+                let (Some(f), Some(p)) = (w.first(), &file) else { continue };
+                if w.len() < 2 || !f.starts_with("test") || !f.chars().all(|c| c.is_alphanumeric() || c == '_') {
+                    continue;
+                }
+                let st = match (w[1], w[w.len() - 1]) {
+                    ("ok", _) => TestStatus::Pass,
+                    ("F", _) => TestStatus::AssertFail,
+                    ("E", _) | ("T", _) | ("X", _) => TestStatus::Error,
+                    ("f", _) | (_, "s") | (_, "w") | (_, "K") => TestStatus::Skip,
+                    _ => continue,
+                };
+                // A traceback section read earlier says more than the letter.
+                let name = format!("{p}::{f}");
+                if !seen.contains(&name) {
+                    seen.push(name.clone());
+                    set(name, st);
                 }
             }
         }
@@ -1218,14 +1276,18 @@ fn verbose_passes(kind: RunnerKind, output: &str) -> Vec<String> {
                         if !method.is_empty() && !method.contains(' ') && !inner.contains(' ') {
                             pending = Some(if inner.ends_with(&format!(".{method}")) { inner.to_string() } else { format!("{inner}.{method}") });
                             if l.ends_with(" ... ok") {
-                                out.extend(pending.take());
+                                if let Some(n) = pending.take() {
+                                    set(n, TestStatus::Pass);
+                                }
                             }
                             continue;
                         }
                     }
                 }
                 if l.trim() == "ok" {
-                    out.extend(pending.take());
+                    if let Some(n) = pending.take() {
+                        set(n, TestStatus::Pass);
+                    }
                 } else if matches!(l.trim(), "FAIL" | "ERROR") || l.starts_with("FAIL: ") || l.starts_with("ERROR: ") || l.starts_with("=====") {
                     pending = None;
                 }
@@ -1237,12 +1299,13 @@ fn verbose_passes(kind: RunnerKind, output: &str) -> Vec<String> {
 }
 
 /// What each test of the proof file with this stem did: [`classify`], plus
-/// passes only the verbose report shows ([`verbose_passes`]).
+/// what only the verbose report shows ([`verbose_results`]) for tests
+/// `classify` did not name.
 fn file_results(kind: RunnerKind, output: &str, stem: &str) -> Vec<TestResult> {
     let mut v: Vec<TestResult> = classify(kind, output).into_iter().filter(|r| belongs(&r.name, stem)).collect();
-    for name in verbose_passes(kind, output) {
-        if belongs(&name, stem) && !v.iter().any(|r| short_name(kind, &r.name) == short_name(kind, &name)) {
-            v.push(TestResult { name, status: TestStatus::Pass });
+    for r in verbose_results(kind, output) {
+        if belongs(&r.name, stem) && !v.iter().any(|x| short_name(kind, &x.name) == short_name(kind, &r.name)) {
+            v.push(r);
         }
     }
     v
@@ -1958,6 +2021,16 @@ test_b (app.test_throng_proof_0.T.test_b) ... ok\ntest_c (app.test_throng_proof_
             r.iter().map(|t| (short_name(RunnerKind::SympyBinTest, &t.name), t.status)).collect::<Vec<_>>(),
             [("test_a".to_string(), TestStatus::Pass), ("test_b".to_string(), TestStatus::Pass)]
         );
+        // A long name leaves one underscore each side of sympy's header (real
+        // sympy output, Windows paths); the failure is still read.
+        let long = "sympy\\core\\tests\\test_throng_proof_0.py[1] \r\ntest_rational_string_arguments_value F                                    [FAIL]\r\n\r\n\
+________________________________________________________________________________\r\n\
+_ sympy\\core\\tests\\test_throng_proof_0.py:test_rational_string_arguments_value _\r\n\
+Traceback (most recent call last):\r\n  File \"x.py\", line 5, in test_rational_string_arguments_value\r\n    assert Rational('0.5', '100') == Rational(1, 200)\r\nAssertionError\r\n\r\n\
+============= tests finished: 0 passed, 1 failed, in 0.01 seconds ==============\r\nDO *NOT* COMMIT!\r\n";
+        let src = b"from sympy.core.numbers import Rational\n\n\ndef test_rational_string_arguments_value():\n    assert Rational('0.5', '100') == Rational(1, 200)\n";
+        let (k, d) = keep_classified(RunnerKind::SympyBinTest, "sympy/core/tests/test_throng_proof_0.py", src, long, false);
+        assert_eq!(k.iter().map(|k| k.name.as_str()).collect::<Vec<_>>(), ["test_rational_string_arguments_value"], "{d:?}");
         assert!(not_raised("sympy.testing.pytest.Failed: DID NOT RAISE") && not_raised("Failed: DID NOT RAISE <class 'ValueError'>") && !not_raised("ValueError: DID NOT RAISE"));
     }
 }

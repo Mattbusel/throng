@@ -1,0 +1,74 @@
+<file path="tests/migrations/test_throng_proof_0.py">
+import os
+import tempfile
+from io import StringIO
+
+from django.core.management import call_command
+from django.test import TestCase, override_settings
+from django.test.utils import extend_sys_path
+
+
+class MakeMigrationsCheckDoesNotWriteTests(TestCase):
+    def test_check_does_not_write_migration_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = "throng_proof_pkg_0"
+            pkg_dir = os.path.join(tmp, pkg)
+            os.mkdir(pkg_dir)
+            with open(os.path.join(pkg_dir, "__init__.py"), "w"):
+                pass
+            with extend_sys_path(tmp), override_settings(
+                MIGRATION_MODULES={"migrations": pkg}
+            ):
+                with self.assertRaises(SystemExit):
+                    call_command(
+                        "makemigrations",
+                        "--check",
+                        "migrations",
+                        verbosity=0,
+                        stdout=StringIO(),
+                    )
+                written = [
+                    f
+                    for f in os.listdir(pkg_dir)
+                    if f.endswith(".py") and f != "__init__.py"
+                ]
+            self.assertEqual(written, [])
+</file>
+<file path="tests/migrations/test_throng_proof_1.py">
+import os
+import tempfile
+from io import StringIO
+
+from django.core.management import call_command
+from django.test import TestCase, override_settings
+from django.test.utils import extend_sys_path
+
+
+class MakeMigrationsCheckRepeatableTests(TestCase):
+    def test_repeated_check_still_reports_pending_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = "throng_proof_pkg_1"
+            pkg_dir = os.path.join(tmp, pkg)
+            os.mkdir(pkg_dir)
+            with open(os.path.join(pkg_dir, "__init__.py"), "w"):
+                pass
+            with extend_sys_path(tmp), override_settings(
+                MIGRATION_MODULES={"migrations": pkg}
+            ):
+                with self.assertRaises(SystemExit):
+                    call_command(
+                        "makemigrations",
+                        "--check",
+                        "migrations",
+                        verbosity=0,
+                        stdout=StringIO(),
+                    )
+                with self.assertRaises(SystemExit):
+                    call_command(
+                        "makemigrations",
+                        "--check",
+                        "migrations",
+                        verbosity=0,
+                        stdout=StringIO(),
+                    )
+</file>

@@ -1,0 +1,46 @@
+{
+  "call": {
+    "reused_reply": "C:\\Users\\Matthew\\throng-build\\bench-060\\swe-dev\\proof-unittest-runs\\django__django-16116\\reply.txt"
+  },
+  "candidates": {
+    "base": {
+      "failures": [],
+      "kept_tests": 0,
+      "output_tail": ""
+    },
+    "gold": {
+      "failures": [],
+      "kept_tests": 0,
+      "output_tail": ""
+    }
+  },
+  "discarded": [
+    {
+      "name": "MakeMigrationsCheckDoesNotWriteTests.test_check_does_not_write_migration_files",
+      "reason": "fails on the base with InconsistentMigrationHistory, not an assertion (django.db.migrations.exceptions.InconsistentMigrationHistory: Migration admin.0001_initial is applied before its depende...)"
+    },
+    {
+      "name": "MakeMigrationsCheckRepeatableTests.test_repeated_check_still_reports_pending_changes",
+      "reason": "fails on the base with InconsistentMigrationHistory, not an assertion (django.db.migrations.exceptions.InconsistentMigrationHistory: Migration admin.0001_initial is applied before its depende...)"
+    }
+  ],
+  "examiner": "claude-code/haiku",
+  "files": [
+    {
+      "content": "import os\nimport tempfile\nfrom io import StringIO\n\nfrom django.core.management import call_command\nfrom django.test import TestCase, override_settings\nfrom django.test.utils import extend_sys_path\n\n\nclass MakeMigrationsCheckDoesNotWriteTests(TestCase):\n    def test_check_does_not_write_migration_files(self):\n        with tempfile.TemporaryDirectory() as tmp:\n            pkg = \"throng_proof_pkg_0\"\n            pkg_dir = os.path.join(tmp, pkg)\n            os.mkdir(pkg_dir)\n            with open(os.path.join(pkg_dir, \"__init__.py\"), \"w\"):\n                pass\n            with extend_sys_path(tmp), override_settings(\n                MIGRATION_MODULES={\"migrations\": pkg}\n            ):\n                with self.assertRaises(SystemExit):\n                    call_command(\n                        \"makemigrations\",\n                        \"--check\",\n                        \"migrations\",\n                        verbosity=0,\n                        stdout=StringIO(),\n                    )\n                written = [\n                    f\n                    for f in os.listdir(pkg_dir)\n                    if f.endswith(\".py\") and f != \"__init__.py\"\n                ]\n            self.assertEqual(written, [])\n",
+      "path": "tests/migrations/test_throng_proof_0.py"
+    },
+    {
+      "content": "import os\nimport tempfile\nfrom io import StringIO\n\nfrom django.core.management import call_command\nfrom django.test import TestCase, override_settings\nfrom django.test.utils import extend_sys_path\n\n\nclass MakeMigrationsCheckRepeatableTests(TestCase):\n    def test_repeated_check_still_reports_pending_changes(self):\n        with tempfile.TemporaryDirectory() as tmp:\n            pkg = \"throng_proof_pkg_1\"\n            pkg_dir = os.path.join(tmp, pkg)\n            os.mkdir(pkg_dir)\n            with open(os.path.join(pkg_dir, \"__init__.py\"), \"w\"):\n                pass\n            with extend_sys_path(tmp), override_settings(\n                MIGRATION_MODULES={\"migrations\": pkg}\n            ):\n                with self.assertRaises(SystemExit):\n                    call_command(\n                        \"makemigrations\",\n                        \"--check\",\n                        \"migrations\",\n                        verbosity=0,\n                        stdout=StringIO(),\n                    )\n                with self.assertRaises(SystemExit):\n                    call_command(\n                        \"makemigrations\",\n                        \"--check\",\n                        \"migrations\",\n                        verbosity=0,\n                        stdout=StringIO(),\n                    )\n",
+      "path": "tests/migrations/test_throng_proof_1.py"
+    }
+  ],
+  "k": 2,
+  "kept": [],
+  "lang": "python",
+  "paths": [
+    "tests/migrations/test_throng_proof_0.py",
+    "tests/migrations/test_throng_proof_1.py"
+  ],
+  "runner": "django_runtests"
+}

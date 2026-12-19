@@ -333,6 +333,10 @@ fn pytest_tally(out: &str) -> Option<Tally> {
     let mut found = None;
     for line in out.lines() {
         let l = line.trim().trim_matches('=').trim();
+        // SymPy's summary also ends in ` in 0.1 seconds`.
+        if l.starts_with("tests finished:") {
+            continue;
+        }
         let body = match l.rfind(" in ") {
             Some(i) if l[i + 4..].trim_start().starts_with(|c: char| c.is_ascii_digit()) => &l[..i],
             _ => continue,
@@ -1002,6 +1006,7 @@ mod tests {
         let s = "== tests finished: 20 passed, 1 failed, 2 skipped, 3 expected to fail,\n1 expected to fail but passed, 1 exceptions, in 1.5 seconds ==\nDO *NOT* COMMIT!\n";
         assert_eq!(tally(SympyBinTest, s).unwrap(), Tally { passed: 21, failed: 1, errors: 1, skipped: 5 });
         assert_eq!(tally(SympyBinTest, "= tests finished: 0 passed, in 0.00 seconds =\n").unwrap().ran(), 0);
+        assert_eq!(tally(Other, "== tests finished: 3 passed, 1 failed, 1 exceptions, in 0.2 seconds ==\n").unwrap(), Tally { passed: 3, failed: 1, errors: 1, skipped: 0 });
 
         assert_eq!(
             tally(Cargo, "test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out\ntest result: FAILED. 1 passed; 2 failed; 0 ignored\n").unwrap(),

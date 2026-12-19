@@ -1,0 +1,30 @@
+<file path="tests/bulk_create/test_throng_proof_0.py">
+from django.db import connection
+from django.test import TestCase
+
+from .models import Country
+
+
+class UniqueSqlReferencesSingleColumnTests(TestCase):
+    def test_unique_statement_references_its_column(self):
+        editor = connection.schema_editor(collect_sql=True)
+        statement = editor._create_unique_sql(Country, ['name'])
+        self.assertTrue(
+            statement.references_column(Country._meta.db_table, 'name')
+        )
+</file>
+<file path="tests/bulk_create/test_throng_proof_1.py">
+from django.db import connection
+from django.test import TestCase
+
+from .models import Country
+
+
+class UniqueSqlReferencesEachColumnTests(TestCase):
+    def test_unique_statement_references_each_of_its_columns(self):
+        editor = connection.schema_editor(collect_sql=True)
+        statement = editor._create_unique_sql(Country, ['name', 'iso_two_letter'])
+        self.assertTrue(
+            statement.references_column(Country._meta.db_table, 'iso_two_letter')
+        )
+</file>
