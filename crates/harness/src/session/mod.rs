@@ -240,7 +240,10 @@ struct TurnMark {
 /// The proof gate's state for one turn: the examiner's tests (written and
 /// sorted by the keep rule once, on the base) and the gate's latest run.
 struct ProofTurn {
-    runner: crate::proof::Runner,
+    /// None until a check the proof gate has a template for is known: taken
+    /// from the project's main check when the turn starts, else from the
+    /// check the hand-back ran.
+    runner: Option<crate::proof::Runner>,
     examiner: ModelSpec,
     /// What the examiner tests, taken when the turn starts: a compaction
     /// later in the turn may fold the request into a summary.
@@ -256,7 +259,7 @@ impl ProofTurn {
     /// The status and report for the verdict. None when the turn changed
     /// nothing and the examiner never ran.
     fn finish(self, changed: bool) -> Option<(crate::proof::Status, crate::proof::ProofReport)> {
-        if self.exam.is_none() && !changed {
+        if self.runner.is_none() || (self.exam.is_none() && !changed) {
             return None;
         }
         let failures = match (self.status, &self.last) {
@@ -1361,7 +1364,10 @@ impl Session {
                             let mut proof_fb: Option<String> = None;
                             if let Some(pt) = proof_turn.as_mut() {
                                 pt.status = crate::proof::Status::NotRun;
-                                if good && self.mode() == Mode::Verified {
+                                if pt.runner.is_none() {
+                                    pt.runner = crate::proof::runner_for_profile(&project, &r.profile);
+                                }
+                                if good && self.mode() == Mode::Verified && pt.runner.is_some() {
                                     let goal = pt.goal.clone();
                                     if let (Some(tool), None) = (&meta.unavailable, &pt.exam) {
                                         // The proof tests need the runner the check is missing.
@@ -1660,14 +1666,17 @@ impl Session {
     }
 
     /// The proof gate for a turn starting now, when it applies: on in the
-    /// config, verified mode, and a Python (pytest) or Rust (cargo test)
-    /// repository. The examiner is `[proof] examiner`, else the lead's model.
-    /// Call it after the turn's request is in the messages: the goal is read now.
+    /// config, verified mode, and a check the gate has a template for (pytest,
+    /// unittest, Django's tests/runtests.py, sympy's bin/test, cargo test).
+    /// The runner comes from the project's main check now, or from the check
+    /// the hand-back runs. The examiner is `[proof] examiner`, else the lead's
+    /// model. Call it after the turn's request is in the messages: the goal is
+    /// read now.
     fn proof_turn(&self) -> Option<ProofTurn> {
         if !self.inner.cfg.proof_enabled() || self.mode() != Mode::Verified {
             return None;
         }
-        let runner = crate::proof::runner(&self.project())?;
+        let runner = crate::proof::runner(&self.project());
         let examiner = self.inner.cfg.proof.examiner.as_deref().and_then(ModelSpec::parse).unwrap_or_else(|| self.model("lead"));
         Some(ProofTurn { runner, examiner, goal: self.proof_goal(), exam: None, last: None, status: crate::proof::Status::NotRun })
     }
@@ -1695,9 +1704,9 @@ impl Session {
         if pt.exam.is_some() {
             return;
         }
+        let Some(runner) = pt.runner.clone() else { return };
         let base = WorkspaceState::new(project.base.clone());
-        let lang = pt.runner.lang;
-        let paths = crate::proof::proof_paths(lang, &base, self.inner.cfg.proof_tests());
+        let paths = crate::proof::proof_paths(&runner, &base, goal, self.inner.cfg.proof_tests());
         let mut exam = crate::proof::Exam { examiner_model: pt.examiner.label(), ..Default::default() };
         if let Some(why) = self.over_budget() {
             exam.discarded.push(crate::proof::Discarded { name: "examiner".into(), reason: format!("not run: {why}") });
@@ -1705,14 +1714,14 @@ impl Session {
             return;
         }
         self.notice("info", format!("proof: {} is writing {} acceptance test(s) from the goal", pt.examiner.label(), paths.len()));
-        let msgs = crate::proof::examiner_messages(goal, lang, &base, &paths);
+        let msgs = crate::proof::examiner_messages(goal, &runner, &base, &paths);
         match self.chat(&pt.examiner, msgs, vec![], false, self.max_tokens_for(&pt.examiner), cancel, false).await {
             Ok(resp) => {
                 self.record_cost("examiner", &pt.examiner, &resp);
-                let (files, discarded) = crate::proof::parse_reply(&resp.text, lang, &base, &paths);
+                let (files, discarded) = crate::proof::parse_reply(&resp.text, &runner, &base, &paths);
                 exam.files = files;
                 exam.discarded = discarded;
-                let (kept, d) = crate::proof::keep(&self.inner.engine, project, &base, &pt.runner, &exam.files).await;
+                let (kept, d) = crate::proof::keep(&self.inner.engine, project, &base, &runner, &exam.files).await;
                 exam.kept = kept;
                 exam.discarded.extend(d);
             }
@@ -1733,6 +1742,7 @@ impl Session {
     /// none_kept). A state already graded is not run again.
     async fn proof_gate(&self, pt: &mut ProofTurn, project: &Arc<Project>, ws: &WorkspaceState) -> Option<crate::proof::GateRun> {
         let exam = pt.exam.as_ref()?;
+        let runner = pt.runner.as_ref()?;
         if exam.kept.is_empty() {
             pt.status = crate::proof::Status::NoneKept;
             return None;
@@ -1741,7 +1751,7 @@ impl Session {
         let run = match &pt.last {
             Some((sid, r)) if *sid == id => r.clone(),
             _ => {
-                let r = crate::proof::gate(&self.inner.engine, project, ws, &pt.runner, exam).await;
+                let r = crate::proof::gate(&self.inner.engine, project, ws, runner, exam).await;
                 pt.last = Some((id, r.clone()));
                 r
             }

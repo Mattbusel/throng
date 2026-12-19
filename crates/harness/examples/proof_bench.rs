@@ -9,6 +9,10 @@
 //!   --candidate reference=<task>/solution --candidate partial=<dir>
 //! ```
 //!
+//! `--check "<test command>"` picks the proof runner from that command
+//! instead of the repository's detected check (for example
+//! `--check "<venv python> tests/runtests.py"` on a Django checkout).
+//!
 //! A candidate is the starting repository with one or more overlay folders
 //! copied over it, in order (`name=dirA+dirB`). `--reply-file` reuses a saved
 //! examiner reply, so the analysis can be rerun without a model call.
@@ -67,9 +71,21 @@ async fn main() -> Result<()> {
     let engine = Engine::new(cfg);
     let snap = throng_harness::repo::snapshot(&repo, &engine.instance_dir())?;
     let project = engine.open_project(&snap, "proof-bench")?;
-    let runner = proof::runner(&project).ok_or_else(|| anyhow!("no proof runner for this repository"))?;
+    let runner = match arg(&args, "--check") {
+        Some(c) => proof::runner_for_command(&c, "test").ok_or_else(|| anyhow!("no proof runner for `{c}`"))?,
+        None => proof::runner(&project).ok_or_else(|| anyhow!("no proof runner for this repository"))?,
+    };
     let base = WorkspaceState::new(project.base.clone());
-    let paths = proof::proof_paths(runner.lang, &base, k);
+    let paths = proof::proof_paths(&runner, &base, &goal, k);
+    // `--plan-only`: the planned proof paths and the examiner's prompt, no model call.
+    if args.iter().any(|a| a == "--plan-only") {
+        let msgs = proof::examiner_messages(&goal, &runner, &base, &paths);
+        println!("{}", serde_json::to_string(&json!({"runner": runner.kind.as_str(), "paths": paths, "prompt_chars": msgs.iter().map(|m| m.content.len()).sum::<usize>()}))?);
+        if let Some(f) = arg(&args, "--prompt-out") {
+            std::fs::write(f, msgs.iter().map(|m| m.content.as_str()).collect::<Vec<_>>().join("\n\n----\n\n"))?;
+        }
+        return Ok(());
+    }
 
     // The examiner: a saved reply, or one model call.
     let t0 = std::time::Instant::now();
@@ -78,7 +94,7 @@ async fn main() -> Result<()> {
         None => {
             let req = ChatRequest {
                 model: model.to_string(),
-                messages: proof::examiner_messages(&goal, runner.lang, &base, &paths),
+                messages: proof::examiner_messages(&goal, &runner, &base, &paths),
                 tools: vec![],
                 native_tools: false,
                 temperature: None,
@@ -95,7 +111,7 @@ async fn main() -> Result<()> {
     if let Some(f) = arg(&args, "--save-reply") {
         std::fs::write(f, &reply)?;
     }
-    let (files, mut discarded) = proof::parse_reply(&reply, runner.lang, &base, &paths);
+    let (files, mut discarded) = proof::parse_reply(&reply, &runner, &base, &paths);
     let (kept, d) = proof::keep(&engine, &project, &base, &runner, &files).await;
     discarded.extend(d);
     let exam = proof::Exam { examiner_model: examiner.clone(), files: files.clone(), kept: kept.clone(), discarded: discarded.clone() };
@@ -124,6 +140,8 @@ async fn main() -> Result<()> {
         "k": k,
         "call": call,
         "lang": runner.lang.as_str(),
+        "runner": runner.kind.as_str(),
+        "paths": paths,
         "files": files.iter().map(|f| json!({"path": f.path, "content": String::from_utf8_lossy(&f.content)})).collect::<Vec<Value>>(),
         "kept": kept,
         "discarded": discarded,

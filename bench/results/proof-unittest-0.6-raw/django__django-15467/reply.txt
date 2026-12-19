@@ -1,0 +1,65 @@
+<file path="tests/modeladmin/test_throng_proof_0.py">
+from django.contrib import admin
+from django.contrib.auth.models import User
+from django.test import RequestFactory, TestCase
+
+from .models import Concert
+
+
+class RadioFieldFormfieldEmptyLabelTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.superuser = User.objects.create_superuser(
+            username="super", password="secret", email="super@example.com"
+        )
+
+    def test_formfield_for_dbfield_keeps_empty_label_set_in_override(self):
+        class ConcertAdmin(admin.ModelAdmin):
+            radio_fields = {"opening_band": admin.HORIZONTAL}
+
+            def formfield_for_foreignkey(self, db_field, *args, **kwargs):
+                if db_field.name == "opening_band":
+                    kwargs["empty_label"] = "I WANT TO SET MY OWN EMPTY LABEL"
+                return super().formfield_for_foreignkey(db_field, *args, **kwargs)
+
+        request = RequestFactory().get("/")
+        request.user = self.superuser
+        ma = ConcertAdmin(Concert, admin.AdminSite())
+        db_field = Concert._meta.get_field("opening_band")
+        formfield = ma.formfield_for_dbfield(db_field, request)
+        self.assertEqual(
+            formfield.empty_label, "I WANT TO SET MY OWN EMPTY LABEL"
+        )
+</file>
+<file path="tests/modeladmin/test_throng_proof_1.py">
+from django.contrib import admin
+from django.contrib.auth.models import User
+from django.test import RequestFactory, TestCase
+
+from .models import Concert
+
+
+class RadioFieldBlankChoiceLabelTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.superuser = User.objects.create_superuser(
+            username="super", password="secret", email="super@example.com"
+        )
+
+    def test_get_form_radio_blank_choice_uses_custom_empty_label(self):
+        class ConcertAdmin(admin.ModelAdmin):
+            radio_fields = {"opening_band": admin.HORIZONTAL}
+
+            def formfield_for_foreignkey(self, db_field, *args, **kwargs):
+                if db_field.name == "opening_band":
+                    kwargs["empty_label"] = "I WANT TO SET MY OWN EMPTY LABEL"
+                return super().formfield_for_foreignkey(db_field, *args, **kwargs)
+
+        request = RequestFactory().get("/")
+        request.user = self.superuser
+        ma = ConcertAdmin(Concert, admin.AdminSite())
+        form_class = ma.get_form(request, fields=["opening_band"])
+        form = form_class()
+        blank_choice = list(form.fields["opening_band"].choices)[0]
+        self.assertEqual(blank_choice[1], "I WANT TO SET MY OWN EMPTY LABEL")
+</file>

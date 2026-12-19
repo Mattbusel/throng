@@ -1,0 +1,49 @@
+{
+  "call": {
+    "reused_reply": "C:\\Users\\Matthew\\throng-build\\bench-060\\swe-dev\\proof-unittest-runs\\django__django-15467\\reply.txt"
+  },
+  "candidates": {
+    "base": {
+      "failures": [
+        "tests/modeladmin/test_throng_proof_0.py::RadioFieldFormfieldEmptyLabelTests.test_formfield_for_dbfield_keeps_empty_label_set_in_override",
+        "tests/modeladmin/test_throng_proof_1.py::RadioFieldBlankChoiceLabelTests.test_get_form_radio_blank_choice_uses_custom_empty_label"
+      ],
+      "kept_tests": 2,
+      "output_tail": "eating table modeladmin_validationtestmodel\n    Creating table modeladmin_validationtestinlinemodel\n    Running deferred SQL...\nRunning migrations:\n  Applying admin.0001_initial... OK\n  Applying admin.0002_logentry_remove_auto_add... OK\n  Applying admin.0003_logentry_add_action_flag_choices... OK\n  Applying sites.0001_initial... OK\n  Applying sites.0002_alter_domain_unique... OK\nSystem check identified no issues (0 silenced).\ntest_get_form_radio_blank_choice_uses_custom_empty_label (modeladmin.test_throng_proof_1.RadioFieldBlankChoiceLabelTests) ... FAIL\n\n======================================================================\nFAIL: test_get_form_radio_blank_choice_uses_custom_empty_label (modeladmin.test_throng_proof_1.RadioFieldBlankChoiceLabelTests)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"C:\\Users\\Matthew\\throng-build\\bench-060\\swe-dev\\proof-unittest-runs\\engine-rw306dln\\projects\\c5f7369ecacce786\\slots\\1\\src\\tests\\modeladmin\\test_throng_proof_1.py\", line 30, in test_get_form_radio_blank_choice_uses_custom_empty_label\n    self.assertEqual(blank_choice[1], \"I WANT TO SET MY OWN EMPTY LABEL\")\nAssertionError: 'None' != 'I WANT TO SET MY OWN EMPTY LABEL'\n- None\n+ I WANT TO SET MY OWN EMPTY LABEL\n\n\n----------------------------------------------------------------------\nRan 1 test in 0.002s\n\nFAILED (failures=1)\nDestroying test database for alias 'default' ('file:memorydb_default?mode=memory&cache=shared')...\n\n"
+    },
+    "gold": {
+      "failures": [],
+      "kept_tests": 2,
+      "output_tail": ""
+    }
+  },
+  "discarded": [],
+  "examiner": "claude-code/haiku",
+  "files": [
+    {
+      "content": "from django.contrib import admin\nfrom django.contrib.auth.models import User\nfrom django.test import RequestFactory, TestCase\n\nfrom .models import Concert\n\n\nclass RadioFieldFormfieldEmptyLabelTests(TestCase):\n    @classmethod\n    def setUpTestData(cls):\n        cls.superuser = User.objects.create_superuser(\n            username=\"super\", password=\"secret\", email=\"super@example.com\"\n        )\n\n    def test_formfield_for_dbfield_keeps_empty_label_set_in_override(self):\n        class ConcertAdmin(admin.ModelAdmin):\n            radio_fields = {\"opening_band\": admin.HORIZONTAL}\n\n            def formfield_for_foreignkey(self, db_field, *args, **kwargs):\n                if db_field.name == \"opening_band\":\n                    kwargs[\"empty_label\"] = \"I WANT TO SET MY OWN EMPTY LABEL\"\n                return super().formfield_for_foreignkey(db_field, *args, **kwargs)\n\n        request = RequestFactory().get(\"/\")\n        request.user = self.superuser\n        ma = ConcertAdmin(Concert, admin.AdminSite())\n        db_field = Concert._meta.get_field(\"opening_band\")\n        formfield = ma.formfield_for_dbfield(db_field, request)\n        self.assertEqual(\n            formfield.empty_label, \"I WANT TO SET MY OWN EMPTY LABEL\"\n        )\n",
+      "path": "tests/modeladmin/test_throng_proof_0.py"
+    },
+    {
+      "content": "from django.contrib import admin\nfrom django.contrib.auth.models import User\nfrom django.test import RequestFactory, TestCase\n\nfrom .models import Concert\n\n\nclass RadioFieldBlankChoiceLabelTests(TestCase):\n    @classmethod\n    def setUpTestData(cls):\n        cls.superuser = User.objects.create_superuser(\n            username=\"super\", password=\"secret\", email=\"super@example.com\"\n        )\n\n    def test_get_form_radio_blank_choice_uses_custom_empty_label(self):\n        class ConcertAdmin(admin.ModelAdmin):\n            radio_fields = {\"opening_band\": admin.HORIZONTAL}\n\n            def formfield_for_foreignkey(self, db_field, *args, **kwargs):\n                if db_field.name == \"opening_band\":\n                    kwargs[\"empty_label\"] = \"I WANT TO SET MY OWN EMPTY LABEL\"\n                return super().formfield_for_foreignkey(db_field, *args, **kwargs)\n\n        request = RequestFactory().get(\"/\")\n        request.user = self.superuser\n        ma = ConcertAdmin(Concert, admin.AdminSite())\n        form_class = ma.get_form(request, fields=[\"opening_band\"])\n        form = form_class()\n        blank_choice = list(form.fields[\"opening_band\"].choices)[0]\n        self.assertEqual(blank_choice[1], \"I WANT TO SET MY OWN EMPTY LABEL\")\n",
+      "path": "tests/modeladmin/test_throng_proof_1.py"
+    }
+  ],
+  "k": 2,
+  "kept": [
+    {
+      "file": "tests/modeladmin/test_throng_proof_0.py",
+      "name": "RadioFieldFormfieldEmptyLabelTests.test_formfield_for_dbfield_keeps_empty_label_set_in_override"
+    },
+    {
+      "file": "tests/modeladmin/test_throng_proof_1.py",
+      "name": "RadioFieldBlankChoiceLabelTests.test_get_form_radio_blank_choice_uses_custom_empty_label"
+    }
+  ],
+  "lang": "python",
+  "paths": [
+    "tests/modeladmin/test_throng_proof_0.py",
+    "tests/modeladmin/test_throng_proof_1.py"
+  ],
+  "runner": "django_runtests"
+}

@@ -1,0 +1,71 @@
+<file path="tests/test_throng_proof_0.py">
+"""
+    test_throng_proof_0
+    ~~~~~~~~~~~~~~~~~~~
+
+    Acceptance test: answering Enter at the new-root-path prompt of
+    sphinx-quickstart (when an existing conf.py is found) exits.
+
+    :copyright: Copyright 2007-2021 by the Sphinx team, see AUTHORS.
+    :license: BSD, see LICENSE for details.
+"""
+
+import pytest
+
+from sphinx.cmd import quickstart as qs
+
+
+def test_enter_at_root_path_prompt_exits(tmp_path, monkeypatch):
+    (tmp_path / 'conf.py').write_text('# existing project\n')
+
+    calls = []
+
+    def fake_term_input(prompt):
+        calls.append(prompt)
+        if len(calls) > 1:
+            pytest.fail('sphinx-quickstart re-prompted instead of exiting on Enter')
+        return ''
+
+    monkeypatch.setattr(qs, 'term_input', fake_term_input)
+
+    d = {'path': str(tmp_path)}
+    with pytest.raises(SystemExit):
+        qs.ask_user(d)
+</file>
+<file path="tests/test_throng_proof_1.py">
+"""
+    test_throng_proof_1
+    ~~~~~~~~~~~~~~~~~~~
+
+    Acceptance test: answering Enter at the new-root-path prompt of
+    sphinx-quickstart does not report a "valid path name" error first.
+
+    :copyright: Copyright 2007-2021 by the Sphinx team, see AUTHORS.
+    :license: BSD, see LICENSE for details.
+"""
+
+import pytest
+
+from sphinx.cmd import quickstart as qs
+
+
+def test_enter_at_root_path_prompt_shows_no_invalid_path_error(tmp_path, monkeypatch, capsys):
+    (tmp_path / 'conf.py').write_text('# existing project\n')
+
+    calls = []
+
+    def fake_term_input(prompt):
+        calls.append(prompt)
+        if len(calls) > 1:
+            pytest.fail('sphinx-quickstart re-prompted instead of exiting on Enter')
+        return ''
+
+    monkeypatch.setattr(qs, 'term_input', fake_term_input)
+
+    d = {'path': str(tmp_path)}
+    with pytest.raises(SystemExit):
+        qs.ask_user(d)
+
+    output = capsys.readouterr().out
+    assert 'Please enter a valid path name' not in output
+</file>

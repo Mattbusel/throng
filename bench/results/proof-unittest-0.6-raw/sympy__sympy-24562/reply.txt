@@ -1,0 +1,14 @@
+<file path="sympy/core/tests/test_throng_proof_0.py">
+from sympy.core.numbers import Rational
+
+
+def test_rational_string_arguments_value():
+    assert Rational('0.5', '100') == Rational(1, 200)
+</file>
+<file path="sympy/core/tests/test_throng_proof_1.py">
+from sympy.core.numbers import Rational
+
+
+def test_rational_string_arguments_match_float_arguments():
+    assert Rational('0.5', '100') == Rational(0.5, 100)
+</file>

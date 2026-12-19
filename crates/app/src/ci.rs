@@ -1375,10 +1375,10 @@ async fn prove(ws: &Path, goal: &str, prov: &ProviderPick, budget_usd: Option<f6
             let o = std::process::Command::new("git").arg("-C").arg(&ws).args(["show", &format!("{branch}:{p}")]).output()?;
             cand = if o.status.success() { cand.with_file(&p, o.stdout) } else { cand.with_deleted(&p) };
         }
-        let paths = proof::proof_paths(runner.lang, &base, proof::DEFAULT_TESTS);
+        let paths = proof::proof_paths(&runner, &base, goal, proof::DEFAULT_TESTS);
         let req = throng_harness::llm::ChatRequest {
             model: prov.model.clone(),
-            messages: proof::examiner_messages(goal, runner.lang, &base, &paths),
+            messages: proof::examiner_messages(goal, &runner, &base, &paths),
             tools: vec![],
             native_tools: false,
             temperature: None,
@@ -1399,7 +1399,7 @@ async fn prove(ws: &Path, goal: &str, prov: &ProviderPick, budget_usd: Option<f6
                 out.tokens += u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_write_tokens;
                 out.input_tokens += u.input_tokens;
                 out.cache_read_tokens += u.cache_read_tokens;
-                let (files, discarded) = proof::parse_reply(&resp.text, runner.lang, &base, &paths);
+                let (files, discarded) = proof::parse_reply(&resp.text, &runner, &base, &paths);
                 exam.files = files;
                 exam.discarded = discarded;
                 let (kept, d) = proof::keep(&core.engine, &project, &base, &runner, &exam.files).await;

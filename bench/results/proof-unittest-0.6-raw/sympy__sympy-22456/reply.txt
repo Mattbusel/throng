@@ -1,0 +1,24 @@
+<file path="sympy/codegen/tests/test_throng_proof_0.py">
+from sympy.codegen.ast import String
+
+
+def test_String_func_args_invariance_simple():
+    s = String('abc')
+    try:
+        rebuilt = s.func(*s.args)
+    except Exception:
+        rebuilt = None
+    assert rebuilt is not None and rebuilt == s
+</file>
+<file path="sympy/codegen/tests/test_throng_proof_1.py">
+from sympy.codegen.ast import String
+
+
+def test_String_func_args_invariance_with_spaces():
+    s = String('hello world')
+    try:
+        rebuilt = s.func(*s.args)
+    except Exception:
+        rebuilt = None
+    assert rebuilt is not None and rebuilt == s
+</file>
