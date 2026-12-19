@@ -381,7 +381,7 @@ impl ToolCtx {
                         // runs the project's tests another way instead of "fixing" them.
                         if let Some(p) = self.project.profile(&profile).filter(|_| !r.ok && !self.project.is_configured(&profile)) {
                             let cmd = std::iter::once(p.program.as_str()).chain(p.args.iter().map(String::as_str)).collect::<Vec<_>>().join(" ");
-                            if let Some(tool) = r.units.iter().filter(|u| !u.ok).find_map(|u| crate::runner::unavailable(&cmd, u.exit_code, &u.output)) {
+                            if let Some(tool) = crate::session::replay::unavailable_tool(&cmd, r.units.iter().filter(|u| !u.ok).map(|u| (u.exit_code, u.output.as_str()))) {
                                 s = format!("[throng] The check `{cmd}` could not run: {tool} is not installed. This is not a test failure. Run the project's own tests with run instead.\n{s}");
                             }
                         }

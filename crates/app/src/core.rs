@@ -925,7 +925,7 @@ impl Core {
         let (project, r) = self.check_with_project(repo, profile, agent).await?;
         let command = project.profile(&r.profile).map(|p| std::iter::once(p.program.as_str()).chain(p.args.iter().map(|a| a.as_str())).collect::<Vec<_>>().join(" ")).unwrap_or_default();
         let configured = project.is_configured(&r.profile);
-        let unavailable = if configured { None } else { r.units.iter().filter(|u| !u.ok).find_map(|u| throng_harness::runner::unavailable(&command, u.exit_code, &u.output)) };
+        let unavailable = if configured { None } else { throng_harness::session::replay::unavailable_tool(&command, r.units.iter().filter(|u| !u.ok).map(|u| (u.exit_code, u.output.as_str()))) };
         let source = if configured { throng_harness::session::verdict::SOURCE_CONFIGURED } else { throng_harness::session::verdict::SOURCE_DETECTED };
         Ok((CheckBrief::from(&r, agent), CheckOrigin { source, command, unavailable }))
     }

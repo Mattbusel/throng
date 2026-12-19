@@ -1543,7 +1543,7 @@ impl Session {
         // The lead's own `check` of a detected check whose runner could not start.
         let lead_unavailable = match (final_check, meta) {
             (None, None) if !project.is_configured(&default) => {
-                lead_check.as_ref().and_then(|c| c.units.iter().filter(|u| !u.ok).find_map(|u| crate::runner::unavailable(&default_cmd, u.exit_code, &u.output_tail)))
+                lead_check.as_ref().and_then(|c| replay::unavailable_tool(&default_cmd, c.units.iter().filter(|u| !u.ok).map(|u| (u.exit_code, u.output_tail.as_str()))))
             }
             _ => None,
         };
@@ -1653,10 +1653,10 @@ impl Session {
         if r.ok {
             return None;
         }
-        let tool = r.units.iter().filter(|u| !u.ok).find_map(|u| crate::runner::unavailable(command, u.exit_code, &u.output))?;
+        let tool = replay::unavailable_tool(command, r.units.iter().filter(|u| !u.ok).map(|u| (u.exit_code, u.output.as_str())))?;
         let base = WorkspaceState::new(project.base.clone());
         let b = self.inner.engine.check(project, &base, &r.profile, "session", Priority::Blocking, false).await.ok()?;
-        b.units.iter().any(|u| !u.ok && crate::runner::unavailable(command, u.exit_code, &u.output).is_some()).then_some(tool)
+        replay::unavailable_tool(command, b.units.iter().filter(|u| !u.ok).map(|u| (u.exit_code, u.output.as_str()))).map(|_| tool)
     }
 
     /// The proof gate for a turn starting now, when it applies: on in the

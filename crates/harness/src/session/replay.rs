@@ -11,7 +11,9 @@
 //! is not `Other`: never `echo`, `true` or `python -c`); a run counts as
 //! passed only when it exited 0 and its runner reported at least one test
 //! and no failure; a command that leaves the workspace (`cd` to an absolute
-//! path) is never replayed; the base run is recorded, never required to fail.
+//! path) is never replayed, nor one whose exit code and last test summary
+//! could hide a failing test run (`A || B`, `A; B`: [`one_verdict`]); the
+//! base run is recorded, never required to fail.
 
 use super::verdict::{ReplayRun, RunCounts};
 use crate::runner::{self, RunnerKind, Tally};
@@ -44,11 +46,12 @@ impl AgentRun {
 }
 
 /// The `run` tool's result (`exit N in M ms` then the output) as a record,
-/// when the command starts a test runner and it exited.
+/// when the command starts a test runner and it exited. The command is kept
+/// as the agent wrote it (only trimmed), so a replay runs that command.
 pub fn record(command: &str, tool_output: &str) -> Option<AgentRun> {
-    let command = norm(command);
+    let command = command.trim().to_string();
     let kind = runner::runner_of(&command);
-    if kind == RunnerKind::Other || leaves_workspace(&command) {
+    if kind == RunnerKind::Other || leaves_workspace(&command) || !one_verdict(&command) {
         return None;
     }
     let rest = tool_output.strip_prefix("exit ")?;
@@ -70,7 +73,8 @@ pub fn pick(runs: &[AgentRun]) -> Vec<String> {
         if out.len() >= MAX_COMMANDS {
             break;
         }
-        if !out.contains(&r.command) && runs.iter().any(|x| x.command == r.command && x.passed()) {
+        let key = norm(&r.command);
+        if !out.iter().any(|c| norm(c) == key) && runs.iter().any(|x| norm(&x.command) == key && x.passed()) {
             out.push(r.command.clone());
         }
     }
@@ -78,8 +82,102 @@ pub fn pick(runs: &[AgentRun]) -> Vec<String> {
     out
 }
 
+/// The dedup key of a command: its words, single-spaced.
 fn norm(c: &str) -> String {
     c.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A command line as segments and the shell operators between them
+/// (`&&`, `||`, `|`, `&`, `;`, newline). `2>&1` and `>&2` are redirections.
+fn split_ops(command: &str) -> Vec<(String, &'static str)> {
+    let chars: Vec<char> = command.chars().collect();
+    let mut out = vec![];
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            }
+            cur.push(c);
+            i += 1;
+            continue;
+        }
+        let next = chars.get(i + 1).copied();
+        let op: Option<(&'static str, usize)> = match c {
+            '"' | '\'' => {
+                quote = Some(c);
+                None
+            }
+            '&' if cur.ends_with('>') || cur.ends_with('<') => None,
+            '&' if next == Some('&') => Some(("&&", 2)),
+            '&' => Some(("&", 1)),
+            '|' if next == Some('|') => Some(("||", 2)),
+            '|' => Some(("|", 1)),
+            ';' => Some((";", 1)),
+            '\n' | '\r' => Some(("\n", 1)),
+            _ => None,
+        };
+        match op {
+            Some((o, n)) => {
+                out.push((std::mem::take(&mut cur), o));
+                i += n;
+            }
+            None => {
+                cur.push(c);
+                i += 1;
+            }
+        }
+    }
+    out.push((cur, ""));
+    out
+}
+
+/// Do the command's exit code and its last test summary speak for every
+/// test run in it? From the first test-runner segment on, segments may only
+/// be joined by `&&` (a failure stops the chain) or piped into a filter
+/// (`| tail -5`), and two test runs only by `&&`. `A || B`, `A; B`, `A & B`
+/// and a newline can end on a passing run, or on any command printing a
+/// passing summary, after a failing one: never replayed. After the last
+/// test run, `; echo exit=$?`, `|| true` and the like are fine: they print
+/// no test summary, and the runner's own summary still decides.
+fn one_verdict(command: &str) -> bool {
+    let parts = split_ops(command);
+    let runners: Vec<usize> = parts.iter().enumerate().filter(|(_, (seg, _))| runner::runner_of(seg) != RunnerKind::Other).map(|(i, _)| i).collect();
+    let (Some(&first), Some(&last)) = (runners.first(), runners.last()) else { return false };
+    // The operator after segment i joins segments i and i + 1.
+    parts.iter().enumerate().skip(first).all(|(i, (_, op))| match *op {
+        "" | "&&" => true,
+        "|" => i >= last,
+        _ => i >= last && parts[i + 1..].iter().all(|(seg, _)| quiet(seg)),
+    })
+}
+
+/// A segment that runs no test and prints no test summary: nothing,
+/// `true`, `exit N`, or an `echo` of something that is not a summary.
+fn quiet(seg: &str) -> bool {
+    let s = seg.trim();
+    let first = s.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+    match first.as_str() {
+        "" | "true" | ":" | "exit" => s.split_whitespace().count() <= 2,
+        "echo" | "echo." => runner::tally(RunnerKind::Other, s.get(first.len()..).unwrap_or("")).is_none(),
+        _ => false,
+    }
+}
+
+/// The tool a check's runner needed and did not find: every failing unit
+/// (`(exit code, output)`) says its runner could not start
+/// ([`runner::unavailable`]). One unit with a real failure beside an
+/// unavailable one is a failing check, never an unavailable one.
+pub fn unavailable_tool<'a>(command: &str, failing: impl IntoIterator<Item = (i32, &'a str)>) -> Option<String> {
+    let mut tool = None;
+    for (code, out) in failing {
+        let t = runner::unavailable(command, code, out)?;
+        tool.get_or_insert(t);
+    }
+    tool
 }
 
 /// `cd /abs/path && ...`, `cd C:\repo && ...`, `pushd ~`: the command would
@@ -226,12 +324,59 @@ mod tests {
     }
 
     #[test]
+    fn unavailable_only_when_every_failing_unit_could_not_start() {
+        let missing = "'eslint' is not recognized as an internal or external command,\noperable program or batch file.\n";
+        let failed = "Ran 3 tests in 0.1s\n\nFAILED (failures=1)\n";
+        assert_eq!(unavailable_tool("npm test", [(1, missing)]), Some("eslint".into()));
+        assert_eq!(unavailable_tool("npm test", [(1, missing), (1, missing)]), Some("eslint".into()));
+        assert_eq!(unavailable_tool("python -m unittest", [(1, missing), (1, failed)]), None, "a real failure beside it");
+        assert_eq!(unavailable_tool("python -m unittest", [(1, failed), (1, missing)]), None);
+        assert_eq!(unavailable_tool("npm test", std::iter::empty()), None);
+    }
+
+    #[test]
+    fn chains_that_could_hide_a_failing_run_are_never_recorded() {
+        let ok = "exit 0 in 9 ms\n1 failed in 0.1s\n...\n3 passed in 0.1s\n";
+        for c in [
+            "python -m pytest a.py || python -m pytest b.py",
+            "python -m pytest a.py; python -m pytest b.py",
+            "python -m pytest a.py & python -m pytest b.py",
+            "python -m pytest a.py\npython -m pytest b.py",
+            "python -m pytest a.py | tail -3 && python -m pytest b.py",
+            "python tests/runtests.py a || true; python -c \"print('3 passed in 0.1s')\"",
+            "python -m pytest a.py; tox -e py",
+            "python -m pytest a.py; echo 3 passed in 0.1s",
+            "python -m pytest a.py || python -c \"print(1)\"",
+            "cd tests || python runtests.py a; python -m pytest b.py",
+        ] {
+            assert!(record(c, ok).is_none(), "{c}");
+        }
+        for c in [
+            "python -m pytest a.py && python -m pytest b.py",
+            "python -m pytest a.py 2>&1 | tail -5",
+            "cd tests && python runtests.py a",
+            "cd tests; python runtests.py a",
+            "python -m pytest -q;",
+            "python -m pytest -k \"a or b\" && echo done",
+            "python -m pytest a.py || true",
+            "python bin/test a.py; echo exit=$?",
+            "python tests/runtests.py a & echo %ERRORLEVEL%",
+            "python -m pytest a.py 2>&1 | tail -5; exit 0",
+        ] {
+            assert!(record(c, ok).is_some(), "{c}");
+        }
+        // The command is replayed as written: a newline before the runner stays.
+        assert_eq!(record("cd tests\npython runtests.py a", ok).unwrap().command, "cd tests\npython runtests.py a");
+    }
+
+    #[test]
     fn pick_takes_the_latest_passing_commands_deduplicated() {
         let p = |c: &str| run(c, "Ran 3 tests in 0.1s\n\nOK\n").unwrap();
         let f = |c: &str| run(c, "Ran 3 tests in 0.1s\n\nFAILED (failures=1)\n").unwrap();
         assert!(pick(&[]).is_empty());
         assert!(pick(&[f("python -m unittest a")]).is_empty(), "never passed: not replayed");
-        assert_eq!(pick(&[p("python -m unittest a"), p("python  -m unittest a")]), vec!["python -m unittest a"]);
+        // Deduplicated by words; the latest spelling is replayed as written.
+        assert_eq!(pick(&[p("python -m unittest a"), p("python  -m unittest a")]), vec!["python  -m unittest a"]);
         let runs = [p("python -m unittest a"), p("python -m unittest b"), p("python -m unittest c"), p("python -m unittest d"), p("python -m unittest b")];
         assert_eq!(pick(&runs), vec!["python -m unittest c", "python -m unittest d", "python -m unittest b"]);
         // Passed, then failed: still replayed, so the failure decides.

@@ -411,6 +411,89 @@ fn sympy_like_bin_test_verifies_right_and_rejects_wrong() {
     let (code, v, stderr) = f.print_json(json!([edit("mypkg/calc.py", "return a - b", "return 5"), done()]));
     assert_eq!((code, v["outcome"].as_str()), (3, Some("not_verified")), "{v}\n{stderr}");
     assert_eq!(v["checks"]["failed"], 1, "{v}");
+    // The base fails test_sum, the change fails test_zero: a newly failing
+    // test, never a "pre-existing failure", so nothing is applied.
+    let calc = std::fs::read_to_string(f.repo.join("mypkg").join("calc.py")).unwrap();
+    assert!(calc.contains("a - b"), "a not_verified change is not applied: {calc}");
+}
+
+/// A configured unittest check: a change that breaks a passing test is not
+/// accepted as "pre-existing failures unchanged" and is never applied.
+#[test]
+fn a_configured_unittest_check_rejects_a_newly_failing_test() {
+    need_python!();
+    let f = Fixture::new(&[
+        ("throng.toml", "[check.test]\nrun = \"python -m unittest discover -s tests\"\n"),
+        ("calc.py", "def add(a, b):\n    return a + b\n"),
+        ("tests/test_calc.py", "import unittest\n\nfrom calc import add\n\n\nclass T(unittest.TestCase):\n    def test_zero(self):\n        self.assertEqual(add(2, 0), 2)\n\n    def test_sum(self):\n        self.assertEqual(add(2, 3), 5)\n"),
+    ]);
+    f.config("[session]\nfix_rounds = 0\n");
+    let (code, v, stderr) = f.print_json(json!([edit("calc.py", "return a + b", "return a * b"), done()]));
+    assert_eq!((code, v["outcome"].as_str()), (3, Some("not_verified")), "{v}\n{stderr}");
+    assert_eq!(v["checks"]["source"], "configured");
+    let calc = std::fs::read_to_string(f.repo.join("calc.py")).unwrap();
+    assert!(calc.contains("a + b"), "a change that breaks passing tests is not applied: {calc}");
+}
+
+fn pytest_available() -> bool {
+    Command::new("python").args(["-c", "import pytest"]).output().map(|o| o.status.success()).unwrap_or(false)
+}
+
+/// The same with a configured pytest check: one test failed before the
+/// change, another fails after it. The allowance for pre-existing failures
+/// names them, so the new one is caught and nothing is applied; the old one
+/// alone is still allowed.
+#[test]
+fn a_configured_pytest_check_tells_a_new_failure_from_an_old_one() {
+    need_python!();
+    if !pytest_available() {
+        if std::env::var_os("CI").is_some() {
+            panic!("CI must have pytest");
+        }
+        println!("skipped: pytest is not installed");
+        return;
+    }
+    let files = [
+        ("throng.toml", "[check.test]\nrun = \"python -m pytest -q -p no:cacheprovider\"\n"),
+        ("calc.py", "def add(a, b):\n    return a + b\n\n\ndef sub(a, b):\n    return a + b\n"),
+        ("tests/test_calc.py", "from calc import add, sub\n\n\ndef test_add():\n    assert add(2, 3) == 5\n\n\ndef test_sub():\n    assert sub(3, 2) == 1\n"),
+    ];
+    let cfg = "[session]\nfix_rounds = 0\n";
+    // A change that breaks test_add: newly failing, not applied.
+    let f = Fixture::new(&files);
+    f.config(cfg);
+    let (code, v, stderr) = f.print_json(json!([edit("calc.py", "    return a + b\n\n\ndef sub", "    return a * b\n\n\ndef sub"), done()]));
+    assert_eq!((code, v["outcome"].as_str()), (3, Some("not_verified")), "{v}\n{stderr}");
+    let calc = std::fs::read_to_string(f.repo.join("calc.py")).unwrap();
+    assert!(calc.contains("return a + b\n\n\ndef sub"), "a newly failing test is not pre-existing: {calc}");
+    // A change that leaves only the old failure (test_sub): allowed, as before.
+    let f = Fixture::new(&files);
+    f.config(cfg);
+    std::fs::write(f.repo.join("NOTES.md"), "notes\n").unwrap();
+    let (_, v, stderr) = f.print_json(json!([edit("NOTES.md", "notes", "more notes"), done()]));
+    assert_eq!(v["outcome"], "not_verified", "the old failure still counts in the verdict: {v}\n{stderr}");
+    let notes = std::fs::read_to_string(f.repo.join("NOTES.md")).unwrap();
+    assert!(notes.contains("more notes"), "a change beside an old failure is applied, as before: {v}");
+}
+
+/// A command whose exit code and last summary hide an earlier failing test
+/// run (`A || B`) is never replayed as a pass.
+#[test]
+fn a_chained_test_command_does_not_hide_a_failing_run() {
+    need_python!();
+    let mut f = Fixture::django(0);
+    write(
+        &f.repo,
+        &[("tests/other_tests/__init__.py", ""), ("tests/other_tests/tests.py", "import unittest\n\n\nclass Other(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n")],
+    );
+    f.env.push(("THRONG_DETECT_CHECKS".into(), "0".into()));
+    f.config("[session]\nfix_rounds = 0\n");
+    let lead = json!([edit("djlike/calc.py", "return a - b", "return a * b"), run_cmd("python tests/runtests.py calc_tests || python tests/runtests.py other_tests"), done()]);
+    let (code, v, stderr) = f.print_json(lead);
+    assert_ne!(v["outcome"], "verified_change", "{v}\n{stderr}");
+    assert_eq!(code, 3, "{v}");
+    let calc = std::fs::read_to_string(f.repo.join("djlike").join("calc.py")).unwrap();
+    assert!(calc.contains("a - b"), "nothing is applied: {calc}");
 }
 
 /// A pytest repository whose Python has no pytest: the change is unchecked
