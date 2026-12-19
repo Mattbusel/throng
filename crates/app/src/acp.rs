@@ -463,12 +463,16 @@ struct Forwarder<'a> {
     ws0: WorkspaceState,
     streamed: bool,
     need_sep: bool,
+    /// Hides tool-call markup in streamed text.
+    markup: MarkupFilter,
+    /// Newlines just sent: never more than one blank line in a row.
+    newlines: usize,
 }
 
 impl<'a> Forwarder<'a> {
     fn new(cx: ConnectionTo<Client>, sid: acp::SessionId, session: Session, seq: &'a AtomicU64) -> Self {
         let ws0 = session.workspace();
-        Forwarder { cx, sid, session, seq, open_tool: None, diffs: vec![], known: HashMap::new(), ws0, streamed: false, need_sep: false }
+        Forwarder { cx, sid, session, seq, open_tool: None, diffs: vec![], known: HashMap::new(), ws0, streamed: false, need_sep: false, markup: MarkupFilter::default(), newlines: 0 }
     }
 
     fn update(&self, u: acp::SessionUpdate) {
@@ -485,7 +489,19 @@ impl<'a> Forwarder<'a> {
     fn text(&mut self, text: &str) {
         let t = if self.need_sep { format!("\n\n{text}") } else { text.to_string() };
         self.need_sep = false;
-        self.say(&t);
+        let mut out = String::with_capacity(t.len());
+        for c in t.chars() {
+            if c == '\n' {
+                self.newlines += 1;
+                if self.newlines > 2 {
+                    continue;
+                }
+            } else if c != '\r' && !(c.is_whitespace() && self.newlines > 0) {
+                self.newlines = 0;
+            }
+            out.push(c);
+        }
+        self.say(&out);
     }
 
     fn close_open_tool(&mut self) {
@@ -498,11 +514,21 @@ impl<'a> Forwarder<'a> {
         match e {
             SessionEvent::Message { phase, role, text } if role == "assistant" => {
                 if phase == "delta" {
-                    self.text(&text);
+                    let shown = self.markup.push(&text);
+                    if !shown.is_empty() {
+                        self.text(&shown);
+                    }
                     self.streamed = true;
                 } else {
+                    let rest = std::mem::take(&mut self.markup).flush();
+                    if !rest.is_empty() {
+                        self.text(&rest);
+                    }
                     if !self.streamed {
-                        self.text(&text);
+                        let shown = readable(&text);
+                        if !shown.is_empty() {
+                            self.text(&shown);
+                        }
                     }
                     self.streamed = false;
                     self.need_sep = true;
@@ -604,6 +630,92 @@ impl<'a> Forwarder<'a> {
             session.answer(&id, &answer);
         });
     }
+}
+
+/// Streamed text with tool-call blocks (`<tool...>`, `<tool_call>`,
+/// `<invoke ...>`, `<function...>`) held back and dropped.
+#[derive(Default)]
+pub struct MarkupFilter {
+    hide: bool,
+    buf: String,
+}
+
+const MARKUP_OPEN: [&str; 4] = ["<tool", "<invoke", "<function", "</function_calls>"];
+const MARKUP_CLOSE: [&str; 5] = ["</tool>", "</tool_call>", "</invoke>", "</function>", "</function_calls>"];
+
+impl MarkupFilter {
+    pub fn push(&mut self, s: &str) -> String {
+        self.buf.push_str(s);
+        let mut out = String::new();
+        loop {
+            if self.hide {
+                match MARKUP_CLOSE.iter().filter_map(|t| self.buf.find(t).map(|i| i + t.len())).min() {
+                    Some(e) => {
+                        self.buf.drain(..e);
+                        self.hide = false;
+                    }
+                    None => {
+                        // Keep only what could still be the start of a closing tag.
+                        let keep = self.buf.len().saturating_sub(20);
+                        let cut = (0..=keep).rev().find(|i| self.buf.is_char_boundary(*i)).unwrap_or(0);
+                        self.buf.drain(..cut);
+                        return out;
+                    }
+                }
+            } else {
+                match MARKUP_OPEN.iter().filter_map(|t| self.buf.find(t)).min() {
+                    Some(i) => {
+                        out.push_str(&self.buf[..i]);
+                        self.buf.drain(..i);
+                        if self.buf.starts_with("</function_calls>") {
+                            self.buf.drain(.."</function_calls>".len());
+                        } else {
+                            self.hide = true;
+                        }
+                    }
+                    None => {
+                        // Hold back a tail that may be the start of an opening tag.
+                        let hold = (1..=17)
+                            .rev()
+                            .find(|k| self.buf.len() >= *k && self.buf.is_char_boundary(self.buf.len() - k) && MARKUP_OPEN.iter().any(|t| t.starts_with(&self.buf[self.buf.len() - k..])))
+                            .unwrap_or(0);
+                        let n = self.buf.len() - hold;
+                        out.push_str(&self.buf[..n]);
+                        self.buf.drain(..n);
+                        return out;
+                    }
+                }
+            }
+        }
+    }
+
+    /// The end of a message: what was held back and is not markup.
+    pub fn flush(self) -> String {
+        if self.hide {
+            String::new()
+        } else {
+            self.buf
+        }
+    }
+}
+
+/// The lead's words without tool-call markup. A model that writes its tool
+/// calls as text (the claude-code lane does) can leave `<tool_call>`,
+/// `<invoke>` or `<function=...>` blocks in the message; the editor shows
+/// those calls as tool entries already.
+pub fn readable(text: &str) -> String {
+    let mut s = throng_harness::session::visible_text(text);
+    for (open, close) in [("<invoke", "</invoke>"), ("<function_calls>", "</function_calls>"), ("<function=", "</function>")] {
+        while let Some(i) = s.find(open) {
+            let end = s[i..].find(close).map(|j| i + j + close.len()).unwrap_or(s.len());
+            s.replace_range(i..end, "");
+        }
+    }
+    s = s.replace("</function_calls>", "");
+    while s.contains("\n\n\n") {
+        s = s.replace("\n\n\n", "\n\n");
+    }
+    s.trim().to_string()
 }
 
 /// Apply a unified diff as `throng_harness::tools::unified_diff` writes it.
@@ -717,6 +829,34 @@ mod tests {
         assert_eq!(v.outcome, "not_verified");
         assert!(v.line().contains("not verified. test_add fails."), "{}", v.line());
         assert_eq!(v.json()["outcome"], "not_verified");
+    }
+
+    #[test]
+    fn streamed_markup_is_hidden_at_any_chunk_size() {
+        let t = "I'll read the test first.\n\n<tool_call>\n<name>read_file</name>\n<arguments>{\"path\": \"t.py\"}</arguments>\n</tool_call>\n<invoke name=\"read_file\">\n<parameter name=\"path\">t.py</parameter>\n</invoke>\n<function_calls><invoke name=\"check\"></invoke></function_calls>\nThe test expects 5. a < b here.\n<function=check></function>\nDone.";
+        for size in [1, 2, 3, 7, 50, 1000] {
+            let mut f = MarkupFilter::default();
+            let chars: Vec<char> = t.chars().collect();
+            let mut out: String = chars.chunks(size).map(|c| f.push(&c.iter().collect::<String>())).collect();
+            out.push_str(&f.flush());
+            for bad in ["<tool", "</tool", "<invoke", "</invoke", "<function", "</function", "<name>", "read_file"] {
+                assert!(!out.contains(bad), "size {size}: {bad} leaked: {out:?}");
+            }
+            for good in ["I'll read the test first.", "The test expects 5. a < b here.", "Done."] {
+                assert!(out.contains(good), "size {size}: lost {good:?}: {out:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn tool_markup_is_not_shown() {
+        let t =
+            "I'll read the test first.\n\n\n<tool_call>\n{\"name\": \"read_file\", \"arguments\": {\"path\": \"t.py\"}}\n</tool_call>\n<tool_call>\n{\"name\": \"check\"}\n</tool_call>\n\nFixed it.";
+        assert_eq!(readable(t), "I'll read the test first.\n\nFixed it.");
+        let t = "Reading.\n<invoke name=\"read_file\">\n<parameter name=\"path\">a.py</parameter>\n</invoke>\nDone.";
+        assert_eq!(readable(t), "Reading.\n\nDone.");
+        assert_eq!(readable("<function=check></function>"), "");
+        assert_eq!(readable("plain answer"), "plain answer");
     }
 
     #[test]
