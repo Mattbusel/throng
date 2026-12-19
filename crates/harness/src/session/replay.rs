@@ -376,9 +376,17 @@ fn leaves_workspace(command: &str) -> bool {
 }
 
 /// A fresh, empty folder for Python's bytecode prefix: a random name,
-/// created exclusively (0700 on Unix), removed when the guard drops.
+/// created exclusively, owner-only on Unix (0700; on Windows the user's temp
+/// folder is already private), removed when the guard drops.
 pub fn pycache_dir() -> std::io::Result<tempfile::TempDir> {
-    tempfile::Builder::new().prefix("throng-replay-").tempdir()
+    let mut b = tempfile::Builder::new();
+    b.prefix("throng-replay-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        b.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    b.tempdir()
 }
 
 /// Did a run on the untouched repository run at least one test that exists
