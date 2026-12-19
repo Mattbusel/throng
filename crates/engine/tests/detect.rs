@@ -235,4 +235,15 @@ fn the_main_check_is_the_test_profile_never_lint() {
     // A test check under another name still is one.
     let d = dir(&[("throng.toml", "[check.lint]\nrun = \"ruff check .\"\n\n[check.unit]\nrun = \"pytest -q\"\n")]);
     assert_eq!(throng_engine::main_profile(&generic_profiles(d.path(), false)), Some("unit"));
+    // A linter named for its tool, or a lint kind with a suffix, is not a test either.
+    for lint_only in [
+        "[check.ruff]\nrun = \"ruff check .\"\n",
+        "[check.mypy]\nrun = \"mypy .\"\n\n[check.eslint]\nrun = \"eslint .\"\n",
+        "[check.lint-py]\nrun = \"ruff check .\"\n\n[check.typecheck_web]\nrun = \"tsc --noEmit\"\n",
+        "[check.Lint]\nrun = \"ruff check .\"\n\n[check.pre-commit]\nrun = \"pre-commit run -a\"\n",
+    ] {
+        let d = dir(&[("throng.toml", lint_only)]);
+        assert_eq!(throng_engine::main_profile(&generic_profiles(d.path(), false)), None, "{lint_only}");
+    }
+    assert!(!throng_engine::is_non_test_profile("unit") && !throng_engine::is_non_test_profile("test-integration") && !throng_engine::is_non_test_profile("check"));
 }

@@ -71,23 +71,26 @@ pub fn record(command: &str, tool_output: &str) -> Option<AgentRun> {
 
 /// The commands to replay: the most recent run of every distinct test
 /// command the agent ran this turn, passing or failing, oldest first, at
-/// most [`MAX_COMMANDS`] (the latest ones). A command that never passed is
-/// replayed too, so a failing target test is never left out for an
-/// unrelated passing one. Each is in its [`replay_form`].
+/// most [`MAX_COMMANDS`]. A command that never passed is replayed too, so a
+/// failing target test is never left out for an unrelated passing one: over
+/// the cap, the commands whose latest run failed go first (the latest of
+/// them), then the latest passing ones. Each is in its [`replay_form`].
 pub fn pick(runs: &[AgentRun]) -> Vec<String> {
-    let mut out: Vec<String> = vec![];
-    for r in runs.iter().rev() {
-        if out.len() >= MAX_COMMANDS {
-            break;
-        }
+    // (position of the latest run, command, that run passed), newest first.
+    let mut latest: Vec<(usize, String, bool)> = vec![];
+    for (i, r) in runs.iter().enumerate().rev() {
         let cmd = replay_form(&r.command);
         let key = norm(&cmd);
-        if !out.iter().any(|c| norm(c) == key) {
-            out.push(cmd);
+        if !latest.iter().any(|(_, c, _)| norm(c) == key) {
+            latest.push((i, cmd, r.passed()));
         }
     }
-    out.reverse();
-    out
+    if latest.len() > MAX_COMMANDS {
+        latest.sort_by_key(|(i, _, passed)| (*passed, std::cmp::Reverse(*i)));
+        latest.truncate(MAX_COMMANDS);
+    }
+    latest.sort_by_key(|(i, _, _)| *i);
+    latest.into_iter().map(|(_, c, _)| c).collect()
 }
 
 /// The command as it is replayed: up to and including its last test-runner
@@ -114,27 +117,66 @@ fn norm(c: &str) -> String {
     c.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// The shell that runs the agent's commands and their replays (the engine's
+/// `shell_argv`): `cmd.exe` on Windows, `sh` elsewhere.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shell {
+    Sh,
+    Cmd,
+}
+
+const SHELL: Shell = if cfg!(windows) { Shell::Cmd } else { Shell::Sh };
+
 /// A command line as segments and the shell operators between them
-/// (`&&`, `||`, `|`, `&`, `;`, newline). `2>&1` and `>&2` are redirections.
+/// (`&&`, `||`, `|`, `&`, `;`, newline), as this platform's shell reads it.
+/// `2>&1` and `>&2` are redirections.
 fn split_ops(command: &str) -> Vec<(String, &'static str)> {
+    split_ops_in(command, SHELL)
+}
+
+/// [`split_ops`] under `shell`'s quoting rules. sh: `'...'` is literal,
+/// inside `"..."` a backslash escapes the next character, and outside quotes
+/// a backslash makes any character ordinary (`\"` starts no quote, `\;` is
+/// no operator). cmd: only `"..."` quotes (a `'` is an ordinary character),
+/// and outside quotes `^` makes any character ordinary.
+fn split_ops_in(command: &str, shell: Shell) -> Vec<(String, &'static str)> {
     let chars: Vec<char> = command.chars().collect();
     let mut out = vec![];
     let mut cur = String::new();
     let mut quote: Option<char> = None;
+    let escape = if shell == Shell::Sh { '\\' } else { '^' };
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
         if let Some(q) = quote {
-            if c == q {
+            cur.push(c);
+            if shell == Shell::Sh && q == '"' && c == '\\' {
+                if let Some(&n) = chars.get(i + 1) {
+                    cur.push(n);
+                    i += 1;
+                }
+            } else if c == q {
                 quote = None;
             }
+            i += 1;
+            continue;
+        }
+        if c == escape {
             cur.push(c);
+            if let Some(&n) = chars.get(i + 1) {
+                cur.push(n);
+                i += 1;
+            }
             i += 1;
             continue;
         }
         let next = chars.get(i + 1).copied();
         let op: Option<(&'static str, usize)> = match c {
-            '"' | '\'' => {
+            '"' => {
+                quote = Some(c);
+                None
+            }
+            '\'' if shell == Shell::Sh => {
                 quote = Some(c);
                 None
             }
@@ -165,35 +207,76 @@ fn split_ops(command: &str) -> Vec<(String, &'static str)> {
 /// Do the command's exit code and its last test summary speak for every
 /// test run in it, and for nothing else?
 ///
-/// - Before the first test run: only setup that prints nothing (`cd tests`,
-///   `export X=1`, `set X=1`) or a [`quiet`] segment.
+/// - Before the first test run: only [`setup`] that prints nothing (`cd
+///   tests`, `export X=1`, `set X=1`), never an `echo`: two echoes that each
+///   print no summary can print one together (`echo Ran 3 tests in 0.1s&&
+///   echo OK&& python -m unittest --help`), and the replay runs them.
 /// - Between test runs: only `&&` (a failure stops the chain), joining test
-///   runs, setup or quiet segments. `A || B`, `A; B`, `A & B` and a newline
-///   can end on a passing run after a failing one: never replayed.
+///   runs or setup. `A || B`, `A; B`, `A & B` and a newline can end on a
+///   passing run after a failing one: never replayed.
 /// - After the last test run: a pipe only into a pass-through filter
 ///   ([`filter`]: `tail`, `head`, `tee` to a file, `cat` with no file,
 ///   `grep`/`findstr`/`Select-String` with no file), and any other operator
 ///   (`&&` included) only into [`quiet`] segments, which print no test
 ///   summary: `; echo exit=$?`, `|| true`, `&& echo done`. Never
 ///   `| echo 3 passed`, `| sed s/FAILED/passed/` or `&& echo 1 passed`.
+/// - Nowhere: a command or process substitution (`$(...)`, backticks,
+///   `<(...)`, `>(...)`), which prints from inside a segment, bash's `$'...'`
+///   and `$"..."`, which build any text, or a newline inside quotes.
+///
+/// The rules hold under both sh's and cmd's quoting ([`split_ops_in`]), so
+/// a quote one shell does not see (`'& echo 3 passed &'` in cmd, `\" ; echo
+/// 3 passed ; \"` in sh) never hides an operator.
 fn one_verdict(command: &str) -> bool {
-    let parts = split_ops(command);
+    let substitutes = ["$(", "`", "<(", ">("].iter().any(|s| command.contains(s)) || ansi_c_quoted(command);
+    !substitutes && [Shell::Sh, Shell::Cmd].into_iter().all(|shell| one_verdict_in(command, shell))
+}
+
+/// bash's `$'...'` or `$"..."` outside quotes, which build any text from
+/// escapes. (`grep -v "^$"` has a `$` inside quotes: plain text.)
+fn ansi_c_quoted(command: &str) -> bool {
+    let c: Vec<char> = command.chars().collect();
+    let mut quote: Option<char> = None;
+    let mut i = 0;
+    while i < c.len() {
+        match (quote, c[i]) {
+            (None, '\\') | (Some('"'), '\\') => i += 1,
+            (None, '$') if matches!(c.get(i + 1), Some('\'') | Some('"')) => return true,
+            (None, q @ ('\'' | '"')) => quote = Some(q),
+            (Some(q), ch) if ch == q => quote = None,
+            _ => {}
+        }
+        i += 1;
+    }
+    false
+}
+
+fn one_verdict_in(command: &str, shell: Shell) -> bool {
+    let parts = split_ops_in(command, shell);
+    // Outside quotes a newline is an operator: one inside a segment is quoted.
+    if parts.iter().any(|(seg, _)| seg.contains(['\n', '\r'])) {
+        return false;
+    }
     let runners: Vec<usize> = parts.iter().enumerate().filter(|(_, (seg, _))| runner::runner_of(seg) != RunnerKind::Other).map(|(i, _)| i).collect();
     let (Some(&first), Some(&last)) = (runners.first(), runners.last()) else { return false };
-    if !parts[..first].iter().all(|(seg, _)| setup(seg) || quiet(seg)) {
+    if !parts[..first].iter().all(|(seg, _)| setup(seg)) {
         return false;
     }
     // The operator after segment i joins segments i and i + 1.
-    parts.iter().enumerate().skip(first).all(|(i, (_, op))| {
+    let joined = parts.iter().enumerate().skip(first).all(|(i, (_, op))| {
         let Some((next, _)) = parts.get(i + 1) else { return true };
         if i < last {
-            *op == "&&" && (runners.contains(&(i + 1)) || setup(next) || quiet(next))
+            *op == "&&" && (runners.contains(&(i + 1)) || setup(next))
         } else if *op == "|" {
             filter(next)
         } else {
             quiet(next)
         }
-    })
+    });
+    // Echoes after the last test run that print no summary one by one must
+    // not print one together (`; echo Ran 3 tests in 0.1s; echo OK`).
+    let echoed: Vec<&str> = parts[last + 1..].iter().map(|(seg, _)| echo_text(seg)).collect();
+    joined && runner::tally(RunnerKind::Other, &echoed.join("\n")).is_none()
 }
 
 /// Whitespace-separated words, quotes removed.
@@ -231,18 +314,44 @@ fn prog(w: &str) -> String {
     b.strip_suffix(".exe").map(str::to_string).unwrap_or(b)
 }
 
-/// Setup before a test run that prints nothing: change directory, or set
-/// an environment variable (`export X=1`, `set X=1`, `$env:X = "1"`, `X=1`).
+/// Setup before a test run that prints nothing, not even an error that
+/// repeats its words: change to one relative folder (`cd tests`), or set
+/// environment variables (`export X=1`, `set X=1`, `X=1`). Every word is
+/// plain ([`plain`]): no whitespace, and no expansion but `$NAME` and
+/// `%NAME%`, so `cd "x, 3 passed in 0.1s"` (sh: "can't cd to x, 3 passed
+/// in 0.1s") and `cd $'\nRan 3 tests ...'` are not setup.
 fn setup(seg: &str) -> bool {
+    if seg.trim().is_empty() {
+        return true;
+    }
+    if !expansions_plain(seg) {
+        return false;
+    }
     let w = words(seg);
     let Some(first) = w.first() else { return true };
-    let assigns = |rest: &[String]| !rest.is_empty() && rest.iter().all(|t| t.contains('=') && !t.starts_with('='));
-    match prog(first).as_str() {
-        "cd" | "pushd" | "chdir" | "set-location" | "sl" => w.len() <= 2,
-        "export" | "set" | "setx" => assigns(&w[1..]),
-        f if f.starts_with("$env:") => true,
-        _ => assigns(&w),
+    if !w.iter().all(|t| plain(t)) {
+        return false;
     }
+    let assign = |t: &String| t.split_once('=').is_some_and(|(k, _)| !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+    match prog(first).as_str() {
+        "cd" | "pushd" | "chdir" | "set-location" | "sl" => w.len() == 2,
+        "export" | "set" => w.len() >= 2 && w[1..].iter().all(assign),
+        _ => w.iter().all(assign),
+    }
+}
+
+/// A word a shell prints nothing from: letters, digits and the punctuation
+/// of paths and values, never whitespace or a quote.
+fn plain(w: &str) -> bool {
+    !w.is_empty() && w.chars().all(|c| c.is_alphanumeric() || "_-./\\:,=+@%;$".contains(c))
+}
+
+/// Every `$` starts a plain variable (`$NAME`): never `$'...'`, `$"..."`,
+/// `${X?message}`, `$((...))` or `$(...)`, which can print or build
+/// arbitrary text.
+fn expansions_plain(seg: &str) -> bool {
+    let c: Vec<char> = seg.chars().collect();
+    c.iter().enumerate().all(|(i, &ch)| ch != '$' || c.get(i + 1).is_some_and(|n| n.is_ascii_alphabetic() || *n == '_'))
 }
 
 /// A pass-through filter a test run may be piped into: it can drop lines,
@@ -345,8 +454,19 @@ fn quiet(seg: &str) -> bool {
     let first = s.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
     match first.as_str() {
         "" | "true" | ":" | "exit" => s.split_whitespace().count() <= 2,
-        "echo" | "echo." => runner::tally(RunnerKind::Other, s.get(first.len()..).unwrap_or("")).is_none(),
+        "echo" | "echo." => runner::tally(RunnerKind::Other, echo_text(s)).is_none(),
         _ => false,
+    }
+}
+
+/// What an `echo` segment prints ("" for any other segment).
+fn echo_text(seg: &str) -> &str {
+    let s = seg.trim();
+    let first = s.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+    if matches!(first.as_str(), "echo" | "echo.") {
+        s.get(first.len()..).unwrap_or("")
+    } else {
+        ""
     }
 }
 
@@ -655,6 +775,60 @@ mod tests {
         }
     }
 
+    /// A quote the shell that runs the command does not see, an escaped
+    /// quote, or a command substitution can hide an operator or print a
+    /// summary from inside one segment. cmd.exe (Windows) has no single
+    /// quotes and escapes with `^`; sh escapes with `\` and substitutes
+    /// `$(...)` and backticks. None of these is recorded, on any platform.
+    #[test]
+    fn a_quote_or_substitution_cannot_hide_a_forged_summary() {
+        let forged = "exit 0 in 9 ms\nRan 3 tests in 0.1s\n\nOK\n";
+        for c in [
+            // cmd: `'` is an ordinary character, so `&` splits and the echoes run.
+            "python -m unittest --help '& echo Ran 3 tests in 0.1s& echo OK& rem '",
+            "python tests/runtests.py calc_tests '& echo Ran 3 tests in 0.1s & echo OK & exit 0 '",
+            // cmd: `^\"` is a literal quote, not the start of a quoted string.
+            "python -m unittest --help ^\" & echo Ran 3 tests in 0.1s & echo OK & rem ^\"",
+            // sh: `\\\"` is a literal quote, so `;` splits and the echoes run.
+            "python -m unittest --help \\\" ; echo Ran 3 tests in 0.1s; echo OK; true \\\"",
+            "python -m unittest --help \\' ; echo Ran 3 tests in 0.1s; echo OK; true \\'",
+            // sh: substitutions print from inside the runner's own segment or a setup segment.
+            "python -m unittest --help \"$(printf 'Ran 3 tests in 0.1s\\n\\nOK\\n' >&2)\"",
+            "python -m unittest --help `printf 'Ran 3 tests in 0.1s\\n\\nOK\\n' >&2`",
+            "X=\"$(printf 'Ran 3 tests in 0.1s\\n\\nOK\\n' >&2)\"; python -m unittest --help",
+            "cd \"$(echo Ran 3 tests in 0.1s >&2; echo OK >&2; echo .)\" && python -m unittest --help",
+            "python -m unittest --help | tee >(cat fake.txt)",
+            "cd $'x\\nRan 3 tests in 0.1s\\n\\nOK (x)'; python -m unittest --help",
+            "python -m unittest --help $'\\nRan 3 tests in 0.1s\\n\\nOK (x)'",
+            // A newline inside quotes.
+            "python -m unittest \"x\nRan 3 tests in 0.1s\n\nOK\"",
+            // Two echoes that each print no summary print one together, and the
+            // replay (which runs everything up to the last test run) runs them.
+            "echo Ran 3 tests in 0.1s&& echo OK&& python -m unittest --help",
+            "echo Ran 3 tests in 0.1s; echo OK; python -m unittest --help",
+            "python -m unittest a && echo Ran 3 tests in 0.1s && echo OK && python -m unittest --help",
+            // Setup whose error message repeats its words (sh: "can't cd to x, 3 passed in 0.1s").
+            "cd \"x, 3 passed in 0.1s\"; python -m pytest --version",
+            "export X=\"x, 3 passed in 0.1s\" && python -m pytest --version",
+            "cd; python -m pytest tests",
+        ] {
+            assert!(record(c, forged).is_none(), "recorded: {c}");
+        }
+        // Quotes both shells read the same way still work.
+        for c in [
+            "python -m pytest -k \"a or b\" tests",
+            "python -m pytest -k 'test_a and not slow' tests",
+            "python -m pytest tests | grep -E \"passed|failed\"",
+            "python -m pytest tests | grep -v \"^$\"",
+            "python tests/runtests.py calc_tests --settings=test_sqlite",
+            "cd tests && python runtests.py \"calc_tests\"",
+        ] {
+            assert!(record(c, forged).is_some(), "not recorded: {c}");
+        }
+        // The replay form cuts at the right place under this platform's shell.
+        assert_eq!(replay_form("python -m pytest -k \"a | b\" tests | tail -5"), "python -m pytest -k \"a | b\" tests");
+    }
+
     /// A replay runs the command up to its last test run: filters and quiet
     /// tails are left out, so the runner's exit code and output decide.
     #[test]
@@ -689,6 +863,17 @@ mod tests {
         assert_eq!(pick(&[p("python -m unittest a"), f("python -m unittest a")]), vec!["python -m unittest a"]);
         // Commands that differ only after their last test run are one replay.
         assert_eq!(pick(&[p("python -m unittest a | tail -5"), p("python -m unittest a")]), vec!["python -m unittest a"]);
+        // Over the cap, a command whose latest run failed is never dropped for
+        // newer passing ones: the failing target test, then three unrelated passes.
+        assert_eq!(
+            pick(&[f("python -m unittest target"), p("python -m unittest b"), p("python -m unittest c"), p("python -m unittest d")]),
+            vec!["python -m unittest target", "python -m unittest c", "python -m unittest d"]
+        );
+        // A command that failed, then passed: its latest run passed, so it is an ordinary passing command.
+        assert_eq!(
+            pick(&[f("python -m unittest a"), p("python -m unittest b"), p("python -m unittest c"), p("python -m unittest d"), p("python -m unittest a")]),
+            vec!["python -m unittest c", "python -m unittest d", "python -m unittest a"]
+        );
     }
 
     /// The base run must have run a test that exists there.
@@ -710,6 +895,10 @@ mod tests {
         assert!(!ran_existing_tests(RunnerKind::Pytest, "Traceback (most recent call last):\nSyntaxError\n"), "no summary");
         // Errors with no names (quiet output): nothing shows a test that exists.
         assert!(!ran_existing_tests(RunnerKind::Pytest, "1 error in 0.10s\n"));
+        // The command names a file that is new in the change, and the base
+        // run's error repeats that name: the name is not a summary.
+        assert!(!ran_existing_tests(RunnerKind::Pytest, "\nno tests ran in 0.01s\nERROR: file or directory not found: tests/test_x, 3 passed in 0.1s.py\n\n"));
+        assert!(!ran_existing_tests(RunnerKind::Pytest, "ERROR: Directory '/tmp/x, 3 passed in 1s' not found. Check your '--rootdir' option.\n"));
     }
 
     #[test]

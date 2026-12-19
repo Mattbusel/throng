@@ -1912,6 +1912,14 @@ mod tests {
         assert_eq!(v.outcome, verdict::Outcome::VerifiedChange, "no template: the proof gate does not fail the change");
         assert!(v.gates.iter().any(|g| g.name == "proof" && g.status == "not_run"), "{:?}", v.gates);
         assert!(o.check.ends_with("[proof: not run]"), "{}", o.check);
+        // The gate cannot start at all (the workspace is gone): not_run with the error.
+        let gone = repo.path().join("no-such-workspace");
+        let mut o = outcome(true);
+        prove(&gone, "goal", &prov(), None, Some(data.path().to_path_buf()), &mut o).await;
+        let (st, r) = o.proof.clone().expect("a proof entry when the gate errors");
+        assert_eq!(st, Status::NotRun, "{r:?}");
+        assert!(r.discarded[0].reason.starts_with("not run: the proof gate could not run:"), "{r:?}");
+        assert!(o.verdict(&prov()).gates.iter().any(|g| g.name == "proof" && g.status == "not_run"));
     }
 
     /// A repository with no check makes an "unchecked" run that

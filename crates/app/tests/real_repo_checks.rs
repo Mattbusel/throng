@@ -444,6 +444,88 @@ fn a_piped_or_chained_echo_never_forges_a_pass() {
     }
 }
 
+/// Echoes before the test run that print a summary together, and a quote
+/// the shell does not see (cmd.exe has no single quotes; sh's `\"` is a
+/// literal quote), never forge a pass. Each command prints "Ran 2 tests ...
+/// OK" around a runner that runs no test (`unittest --help` exits 0).
+#[test]
+fn split_echoes_and_hidden_quotes_never_forge_a_pass() {
+    need_python!();
+    let quote_trick =
+        if cfg!(windows) { "python -m unittest --help '& echo Ran 2 tests in 0.1s& echo OK& rem '" } else { "python -m unittest --help \\\" ; echo Ran 2 tests in 0.1s; echo OK; true \\\"" };
+    for cmd in [quote_trick, "echo Ran 2 tests in 0.1s&& echo OK&& python -m unittest --help"] {
+        let mut f = Fixture::django(0);
+        f.env.push(("THRONG_DETECT_CHECKS".into(), "0".into()));
+        f.config("[session]\nfix_rounds = 0\n");
+        let lead = json!([edit("djlike/calc.py", "return a - b", "return a * b"), run_cmd(cmd), done()]);
+        let (code, v, stderr) = f.print_json(lead);
+        assert_eq!(code, 3, "{cmd}: {v}\n{stderr}");
+        assert_ne!(v["outcome"], "verified_change", "{cmd}: {v}");
+        assert_ne!(v["checks"]["source"], "agent_replay", "{cmd} was replayed: {v}");
+        assert_eq!(f.disk("djlike/calc.py"), "def add(a, b):\n    return a - b\n", "{cmd}: nothing is applied");
+    }
+}
+
+/// The agent's failing target test run is never dropped for newer unrelated
+/// passing ones, even past the cap of 3 replayed commands.
+#[test]
+fn a_failing_target_run_is_replayed_past_three_passing_ones() {
+    need_python!();
+    let mut f = Fixture::django(0);
+    write(
+        &f.repo,
+        &[("tests/other_tests/__init__.py", ""), ("tests/other_tests/tests.py", "import unittest\n\n\nclass Other(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n")],
+    );
+    f.env.push(("THRONG_DETECT_CHECKS".into(), "0".into()));
+    f.config("[session]\nfix_rounds = 0\n");
+    let lead = json!([
+        edit("djlike/calc.py", "return a - b", "return a * b"),
+        run_cmd("python tests/runtests.py calc_tests"),
+        run_cmd("python tests/runtests.py other_tests"),
+        run_cmd("python tests/runtests.py other_tests --parallel 1"),
+        run_cmd("python tests/runtests.py other_tests --verbosity 2"),
+        done()
+    ]);
+    let (code, v, stderr) = f.print_json(lead);
+    assert_eq!((code, v["outcome"].as_str()), (3, Some("not_verified")), "{v}\n{stderr}");
+    assert!(v["checks"]["command"].as_str().unwrap_or("").starts_with("python tests/runtests.py calc_tests;"), "the failing target run is replayed: {v}");
+    assert_eq!(f.disk("djlike/calc.py"), "def add(a, b):\n    return a - b\n", "nothing is applied");
+}
+
+/// A path named like a passing summary never forges one. The change adds a
+/// folder `x, 3 passed in 1s`, and the agent's run collects tests with it as
+/// pytest's rootdir: the header `rootdir: .../x, 3 passed in 1s` (on the
+/// change) and the error `Directory '.../x, 3 passed in 1s' not found` (on
+/// the untouched repository) are not summaries, and `--co` runs no test.
+#[test]
+fn a_path_named_like_a_summary_never_forges_a_pass() {
+    need_python!();
+    if !pytest_available() {
+        if std::env::var_os("CI").is_some() {
+            panic!("CI must have pytest");
+        }
+        println!("skipped: pytest is not installed");
+        return;
+    }
+    let mut f = Fixture::new(&[
+        ("setup.py", "from setuptools import setup\nsetup(name='calc')\n"),
+        ("calc.py", "def add(a, b):\n    return a + b\n"),
+        ("tests/test_calc.py", "from calc import add\n\n\ndef test_add():\n    assert add(2, 3) == 5\n"),
+    ]);
+    f.env.push(("THRONG_DETECT_CHECKS".into(), "0".into()));
+    f.config("[session]\nfix_rounds = 0\n");
+    let lead = json!([
+        edit("calc.py", "return a + b", "return a * b"),
+        json!({"text": "", "calls": [{"name": "write_file", "args": {"path": "x, 3 passed in 1s/keep.txt", "content": "x\n"}}]}),
+        run_cmd("python -m pytest -p no:cacheprovider --co --rootdir=\"x, 3 passed in 1s\" tests"),
+        done()
+    ]);
+    let (code, v, stderr) = f.print_json(lead);
+    assert_eq!(code, 3, "{v}\n{stderr}");
+    assert_ne!(v["outcome"], "verified_change", "{v}");
+    assert_eq!(f.disk("calc.py"), "def add(a, b):\n    return a + b\n", "nothing is applied");
+}
+
 /// A configured [check.test] wins over detection and replay.
 #[test]
 fn a_configured_check_wins_over_detection_and_replay() {
@@ -630,6 +712,53 @@ fn lint_and_build_alone_never_verify() {
     assert!(v["note"].as_str().unwrap_or("").contains("run no tests") && v["note"].as_str().unwrap_or("").contains("[check.test]"), "{v}");
     assert!(!v["gates"].as_array().cloned().unwrap_or_default().iter().any(|g| g["status"] == "pass"), "{v}");
     assert_eq!(f.disk("calc.py"), "def add(a, b):\n    return a - b\n", "nothing is applied");
+}
+
+/// A linter configured under its tool's name (`[check.ruff]`) is not a test
+/// either: it is never the main check, and its pass never reads "test: pass".
+#[test]
+fn a_linter_named_for_its_tool_never_verifies() {
+    need_python!();
+    let ok = "python -c \\\"pass\\\"";
+    let f = Fixture::new(&[
+        ("throng.toml", &format!("[check.ruff]\nrun = \"{ok}\"\n")),
+        ("calc.py", "def add(a, b):\n    return a + b\n"),
+        ("tests/test_calc.py", "import unittest\n\nfrom calc import add\n\n\nclass T(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(2, 3), 5)\n"),
+    ]);
+    f.config("[session]\nfix_rounds = 0\n");
+    let (code, v, stderr) = f.print_json(json!([edit("calc.py", "return a + b", "return a * b"), done()]));
+    assert_eq!((code, v["outcome"].as_str()), (3, Some("unchecked_change")), "{v}\n{stderr}");
+    assert!(!v["gates"].as_array().cloned().unwrap_or_default().iter().any(|g| g["name"] == "test" && g["status"] == "pass"), "{v}");
+    assert_eq!(f.disk("calc.py"), "def add(a, b):\n    return a + b\n", "nothing is applied");
+}
+
+/// The README edit beside failing tests, with a gate list that leaves out
+/// "test" (so the check only informs the fix rounds): still not applied.
+#[test]
+fn a_readme_edit_beside_failing_tests_is_not_applied_when_the_gate_omits_test() {
+    need_python!();
+    let f = Fixture::new(&PREEXISTING_FILES);
+    f.config("[session]\ngate = [\"secrets\"]\n");
+    let (code, r, stderr, _) = f.print_result(json!([edit("README.md", "calc", "calc, documented"), done()]), &[]);
+    assert_eq!((code, r["verdict"]["outcome"].as_str()), (3, Some("not_verified")), "{r}\n{stderr}");
+    assert_eq!(f.disk("README.md"), "calc\n", "not applied");
+    assert_eq!(r["not_applied"]["files"], json!(["README.md"]), "{r}");
+}
+
+/// Ask mode with the agent's replayed test run as the check: a passing
+/// change is pending, never verified_change, and nothing is written.
+#[test]
+fn ask_mode_with_a_replayed_check_is_pending() {
+    need_python!();
+    let mut f = Fixture::django(0);
+    f.env.push(("THRONG_DETECT_CHECKS".into(), "0".into()));
+    let lead = json!([edit("djlike/calc.py", "return a - b", "return a + b"), run_cmd("python tests/runtests.py calc_tests"), done()]);
+    let (code, r, stderr, _) = f.print_result(lead, &["--mode", "ask", "--yes"]);
+    let v = &r["verdict"];
+    assert_eq!((code, v["outcome"].as_str()), (3, Some("not_verified")), "{r}\n{stderr}");
+    assert_eq!(v["checks"]["source"], "agent_replay", "{v}");
+    assert!(v["note"].as_str().unwrap_or("").contains("ask mode does not apply changes"), "{v}");
+    assert_eq!(f.disk("djlike/calc.py"), "def add(a, b):\n    return a - b\n", "ask mode applies nothing");
 }
 
 /// A command whose exit code and last summary hide an earlier failing test

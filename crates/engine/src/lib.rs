@@ -2633,14 +2633,72 @@ fn read_custom_profiles(root: &Path) -> Vec<Profile> {
 }
 
 /// Profile names that never run tests: a lint, build, format or type check
-/// (or a security scan) is never the main check.
-pub const NON_TEST_PROFILES: &[&str] =
-    &["lint", "build", "typecheck", "type-check", "types", "tsc", "fmt", "format", "style", "clippy", "vet", "compile", "docs", "doc", "audit", "deny", "secrets", "semgrep", "mutation"];
+/// (or a security scan), by kind or by the tool's own name, is never the
+/// main check.
+pub const NON_TEST_PROFILES: &[&str] = &[
+    "lint",
+    "linter",
+    "build",
+    "typecheck",
+    "type-check",
+    "types",
+    "tsc",
+    "fmt",
+    "format",
+    "style",
+    "clippy",
+    "vet",
+    "compile",
+    "docs",
+    "doc",
+    "audit",
+    "deny",
+    "secrets",
+    "semgrep",
+    "mutation",
+    "ruff",
+    "flake8",
+    "pylint",
+    "pyflakes",
+    "pycodestyle",
+    "mypy",
+    "pyright",
+    "black",
+    "isort",
+    "bandit",
+    "eslint",
+    "prettier",
+    "stylelint",
+    "biome",
+    "oxlint",
+    "golangci-lint",
+    "staticcheck",
+    "gofmt",
+    "rubocop",
+    "shellcheck",
+    "markdownlint",
+    "yamllint",
+    "hadolint",
+    "pre-commit",
+    "precommit",
+    "spellcheck",
+    "codespell",
+];
+
+/// Is `name` a profile that never runs tests? Its name, or the name's first
+/// word (`lint-py`, `typecheck_web`, `eslint:ci`), is a
+/// [`NON_TEST_PROFILES`] entry, in any case.
+pub fn is_non_test_profile(name: &str) -> bool {
+    let n = name.trim().to_ascii_lowercase();
+    let head = n.split(['-', '_', ':', '.', ' ', '/']).next().unwrap_or(&n);
+    NON_TEST_PROFILES.contains(&n.as_str()) || NON_TEST_PROFILES.contains(&head)
+}
 
 /// The main check among `profiles`: the one named "test", else the first
-/// whose name is not a [`NON_TEST_PROFILES`] entry, else none.
+/// that is not a lint, build, format or type check ([`is_non_test_profile`]),
+/// else none.
 pub fn main_profile(profiles: &[Profile]) -> Option<&str> {
-    profiles.iter().find(|p| p.name == "test").or_else(|| profiles.iter().find(|p| !NON_TEST_PROFILES.contains(&p.name.to_ascii_lowercase().as_str()))).map(|p| p.name.as_str())
+    profiles.iter().find(|p| p.name == "test").or_else(|| profiles.iter().find(|p| !is_non_test_profile(&p.name))).map(|p| p.name.as_str())
 }
 
 #[cfg(test)]
