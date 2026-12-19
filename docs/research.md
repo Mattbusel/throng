@@ -19,7 +19,7 @@ This page lists the research built around it. Everything here is **Experimental*
 | Tool forging: a swarm builds a CLI until its acceptance tests pass | `throng forge`, `throng forged` | Experimental | `throng forge --help` | none published |
 | Training data from verified work | `throng export-traces` | Experimental | `throng export-traces --help` | none published |
 | Model throughput and harness overhead | `throng bench-llm`, `throng bench-runtime` | Experimental | `throng bench-llm --help` | none published |
-| Converger | none in any release (branch `converger` only) | Experimental, not shipped | none | Pilot only, no advantage shown yet; not published |
+| Converger | none in any release (branch `converger` only) | Experimental, not shipped | none | none published |
 
 ## How to read the numbers
 
