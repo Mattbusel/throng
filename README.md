@@ -53,7 +53,7 @@ An agent that says "done" while your tests disagree costs you a review and a rev
 
 ## Install
 
-Besides the one-line installers above: `brew install mattbusel/tap/throng`, `scoop bucket add mattbusel https://github.com/Mattbusel/scoop-bucket && scoop install throng`, or `cargo install throng --locked --no-default-features`.
+The one-line installers above and the [GitHub release](https://github.com/Mattbusel/throng/releases/latest) always carry the latest version. Homebrew (`brew install mattbusel/tap/throng`), Scoop (`scoop bucket add mattbusel https://github.com/Mattbusel/scoop-bucket && scoop install throng`) and crates.io (`cargo install throng --locked --no-default-features`) can lag behind it; `throng --version` shows what you have.
 
 Cursor, Windsurf, VSCodium: install **throng** from [Open VSX](https://open-vsx.org/extension/tensorust/throng). VS Code: download the `.vsix` for your platform from the [editor release](https://github.com/Mattbusel/throng/releases/tag/v0.6.0) and run `code --install-extension <file>.vsix`.
 

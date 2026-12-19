@@ -285,7 +285,9 @@ jobs:
   crate-publish:
     name: crates.io publish
     needs: crate
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Held by default (Dec 19 2026): throng releases ship to GitHub, the website and
+    # Open VSX. Set the repository variable PUBLISH_CRATES=true to publish crates again.
+    if: startsWith(github.ref, 'refs/tags/v') && vars.PUBLISH_CRATES == 'true'
     runs-on: ubuntu-latest
     continue-on-error: true
     steps:
@@ -433,7 +435,9 @@ jobs:
   package-managers:
     name: Homebrew and Scoop
     needs: release
-    if: ${{ !cancelled() && needs.release.result == 'success' && !contains(github.ref_name, '-') }}
+    # Held by default (Dec 19 2026), like crates.io: set the repository variable
+    # PUBLISH_PACKAGE_MANAGERS=true to bump the Homebrew tap and Scoop bucket again.
+    if: ${{ !cancelled() && needs.release.result == 'success' && !contains(github.ref_name, '-') && vars.PUBLISH_PACKAGE_MANAGERS == 'true' }}
     uses: ./.github/workflows/package-managers.yml
     with:
       tag: ${{ github.ref_name }}
