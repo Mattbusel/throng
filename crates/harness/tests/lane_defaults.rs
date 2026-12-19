@@ -106,3 +106,49 @@ async fn a_text_protocol_lead_gets_the_tool_protocol_and_its_text_calls_run() {
     assert!(!out.text.contains('<'));
     assert!(out.verdict.is_some_and(|v| v.outcome != Outcome::Error));
 }
+
+/// A text-protocol lane cannot carry native calls, so a `native_tools = true`
+/// setting (or a swarm's native choice made for another role's model) must not
+/// take the tool list out of its prompt: that is the 0.5.20 "no tools" failure.
+#[test]
+fn a_text_protocol_lane_is_never_native() {
+    use throng_harness::llm::native_tools_for;
+    assert!(!native_tools_for("claude-code", Some(true), true), "a setting cannot make the claude-code lane native");
+    assert!(!native_tools_for("claude-code", None, true));
+    assert!(native_tools_for("anthropic", None, true));
+    assert!(!native_tools_for("anthropic", Some(false), true));
+    assert!(native_tools_for("ollama", Some(true), false));
+    assert!(!native_tools_for("ollama", None, false));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn native_tools_true_does_not_take_the_tool_list_from_a_text_lane() {
+    let repo = tempfile::tempdir().unwrap();
+    std::fs::write(repo.path().join("notes.md"), "# notes\nold line\n").unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let mut cfg = EngineConfig::default_in(data.path().to_path_buf());
+    cfg.slots_per_project = 1;
+    let engine = Engine::new(cfg);
+    let sched = Arc::new(LlmScheduler::new());
+    let m = Scripted::register("mock-textlane-native");
+    m.text_tools.store(true, std::sync::atomic::Ordering::Relaxed);
+    m.script("", vec![reply("Nothing to change.")]);
+    let config = Config::parse("[models]\nlead = \"mock-textlane-native/lead\"\n\n[providers.mock-textlane-native]\nnative_tools = true\n").unwrap();
+    let o = SessionOptions {
+        repo: repo.path().to_path_buf(),
+        data_dir: data.path().to_path_buf(),
+        config,
+        mode: Some(Mode::Ask),
+        model: None,
+        resume: None,
+        interactive: false,
+        auto_approve: true,
+        budget_usd: None,
+    };
+    let s = Session::open(o, engine, sched).await.unwrap();
+    s.send("what is in notes.md?").await.unwrap();
+    let reqs = m.requests.lock().clone();
+    assert!(!reqs.is_empty());
+    assert!(!reqs[0].native_tools, "native_tools = true cannot make a text-protocol lane native");
+    assert!(reqs[0].messages[0].content.contains("To use a tool, write a block"), "the call format stays in the prompt");
+}

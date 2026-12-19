@@ -36,6 +36,13 @@ export function verdictText(v: Verdict): string {
 export const turnVerified = (v: Verdict | null | undefined): boolean => v?.outcome === "verified_change";
 
 /**
+ * The verified flag for the Review diff's tag ("verified", "tests fail", or
+ * "not checked yet" for null): null when no check ran on the change or the CLI
+ * sent no verdict, so a change no test judged is never tagged "tests fail".
+ */
+export const reviewVerified = (v: Verdict | null | undefined): boolean | null => (!v || v.outcome === "unchecked_change" ? null : turnVerified(v));
+
+/**
  * The notice for a finished turn when the chat is closed, or null for none:
  * pending edits get an info notice, a turn that is not done a warning.
  */

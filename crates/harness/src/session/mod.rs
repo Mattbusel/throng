@@ -700,18 +700,15 @@ impl Session {
         Ok(lane)
     }
 
-    /// Native tool calls for this model? A `native_tools` setting decides;
-    /// otherwise a text-protocol lane (claude-code) never is, so its prompt
-    /// carries the tool list and the call format, and other models are until
-    /// they turn out not to support tools.
+    /// Native tool calls for this model? A text-protocol lane (claude-code)
+    /// never, even with `native_tools = true`, so its prompt always carries
+    /// the tool list and the call format. Otherwise a `native_tools` setting
+    /// decides, and other models are native until they turn out not to
+    /// support tools.
     fn native_for(&self, spec: &ModelSpec) -> bool {
-        if let Some(n) = self.inner.cfg.provider(&spec.provider).native_tools {
-            return n;
-        }
-        if crate::llm::text_tools_kind(&spec.provider) {
-            return false;
-        }
-        !self.inner.st.lock().native_off.contains(&spec.label())
+        let setting = self.inner.cfg.provider(&spec.provider).native_tools;
+        let default = !self.inner.st.lock().native_off.contains(&spec.label());
+        crate::llm::native_tools_for(&spec.provider, setting, default)
     }
 
     fn num_ctx_for(&self, spec: &ModelSpec) -> Option<u32> {

@@ -293,8 +293,6 @@ fn registry() -> &'static parking_lot::Mutex<std::collections::HashMap<String, A
     R.get_or_init(Default::default)
 }
 
-/// Register a provider instance under a kind name, so `build_provider`
-/// (and every swarm) can use it: embedders, plugins and scripted test providers.
 /// Does a provider kind take its tools through the text protocol (see
 /// [`Provider::text_tools`])? A registered instance (a scripted test lane)
 /// answers for its kind; otherwise only the claude-code lane does.
@@ -305,6 +303,17 @@ pub fn text_tools_kind(kind: &str) -> bool {
     }
 }
 
+/// Native tool calls for a provider kind, given its `native_tools` setting
+/// (None when unset) and the default for other kinds. A text-protocol lane is
+/// never native, whatever the setting or another role's choice says: it cannot
+/// carry native calls (the claude-code lane passes the request's tools
+/// nowhere), so a native request would leave the model with no tools at all.
+pub fn native_tools_for(kind: &str, setting: Option<bool>, default: bool) -> bool {
+    !text_tools_kind(kind) && setting.unwrap_or(default)
+}
+
+/// Register a provider instance under a kind name, so `build_provider`
+/// (and every swarm) can use it: embedders, plugins and scripted test providers.
 pub fn register_provider(kind: &str, p: Arc<dyn Provider>) {
     registry().lock().insert(kind.to_string(), p);
 }

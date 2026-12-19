@@ -391,8 +391,15 @@ impl TurnVerdict {
             "verified" => format!("throng: verified.{check}{stopped}"),
             "not_verified" => {
                 let why = self.note.as_deref().map(|n| format!(" {n}.")).unwrap_or_default();
-                // Ask mode's "Apply anyway": the unverified edits are in the user's files now; say so.
-                let applied = if self.applied.is_empty() { String::new() } else { format!(" Applied anyway, as you chose: {}.", files(&self.applied)) };
+                // The unverified edits are in the user's files now; say so, and why:
+                // ask mode's "Apply anyway" is the user's choice, while verified mode
+                // applies a change its check accepted (no new failures) that the
+                // verdict still does not call verified (tests that failed before fail).
+                let applied = match (self.applied.is_empty(), self.mode) {
+                    (true, _) => String::new(),
+                    (false, Mode::Ask) => format!(" Applied anyway, as you chose: {}.", files(&self.applied)),
+                    (false, _) => format!(" Applied to your files, because the check found no new failure: {}.", files(&self.applied)),
+                };
                 let kept = if self.pending.is_empty() {
                     String::new()
                 } else if self.applied.is_empty() {
@@ -790,6 +797,10 @@ mod tests {
         let v = TurnVerdict::of(&o, Mode::Verified);
         assert_eq!(v.outcome, "not_verified");
         assert!(v.line().contains("1 test failing"), "{}", v.line());
+        // Verified mode applied it (the check accepted it: only failures from before
+        // the change are left). The user chose nothing, and the line says what happened.
+        assert!(!v.line().contains("as you chose"), "{}", v.line());
+        assert!(v.line().contains("Applied to your files, because the check found no new failure: calc.py."), "{}", v.line());
         o.verdict = None;
         assert_eq!(TurnVerdict::of(&o, Mode::Verified).outcome, "not_verified", "no verdict: not verified");
         o.verified = Some(false);

@@ -76,6 +76,11 @@ await test("turn-end notices say 'verified by your tests' only for a verified_ch
   assert.equal(m.turnVerified(ok), true);
   assert.equal(m.turnEndNotice({ pending: [], verified: null, applied: [] }, nv).level, "warning");
   assert.equal(m.turnEndNotice({ pending: [], verified: true, applied: ["a.py"] }, ok), null);
+  // The Review diff's tag: "tests fail" only when a check judged the change.
+  assert.equal(m.reviewVerified(ok), true);
+  assert.equal(m.reviewVerified(nv), false);
+  assert.equal(m.reviewVerified({ outcome: "unchecked_change", exit_code: 3, files_changed: ["a.py"] }), null);
+  assert.equal(m.reviewVerified(undefined), null);
 });
 
 const exe = process.env.THRONG_EXE ?? m.findThrong(undefined, tmpdir())?.path;

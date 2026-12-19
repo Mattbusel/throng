@@ -14,7 +14,7 @@ import { applyFile, parsePatch, type FileDiff } from "../../../ui/src/patch";
 import { startArgs, type ModeRequest } from "../../../ui/src/modes";
 import { ThrongClient } from "./client";
 import { findThrong, INSTALL, installCommand, ThrongServer } from "./server";
-import { turnEndNotice, turnVerified, type Verdict } from "./verdict";
+import { reviewVerified, turnEndNotice, type Verdict } from "./verdict";
 import { html, webviewOptions } from "./webview";
 
 interface ProviderDef {
@@ -315,7 +315,7 @@ function onChatEvent(e: ChatEvent) {
     const notice = sidebar?.visible ? null : turnEndNotice(o, v);
     if (notice?.level === "info") {
       void vscode.window.showInformationMessage(notice.text, "Review", "Apply", "Open chat").then((pick) => {
-        if (pick === "Review" && chat) void showSessionDiff(chat.id, turnVerified(v));
+        if (pick === "Review" && chat) void showSessionDiff(chat.id, reviewVerified(v));
         else if (pick === "Apply") void applyChange();
         else if (pick === "Open chat") void vscode.commands.executeCommand("throng.sidebar.focus");
       });
