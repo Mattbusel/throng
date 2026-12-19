@@ -1281,12 +1281,14 @@ impl Session {
                             }
                             verify_note = meta.note.clone();
                             last_check = None;
-                            // Nothing verified the change: ask the lead once to run the
-                            // project's tests, which the next hand-back replays.
-                            if !asked_for_tests && fixes_left > 0 && !cancel.is_cancelled() && self.over_budget().is_none() {
+                            // The repository has tests that could not run (the detected
+                            // check's tool is missing, or the suite is too large): ask the
+                            // lead once to run the tests that cover its change, which the
+                            // next hand-back replays. A repository with no check at all
+                            // (`note` is None) keeps the old behavior.
+                            if let (Some(why), false, true) = (meta.note.clone(), asked_for_tests, fixes_left > 0 && !cancel.is_cancelled() && self.over_budget().is_none()) {
                                 asked_for_tests = true;
                                 fixes_left -= 1;
-                                let why = meta.note.clone().unwrap_or_else(|| "no check is configured or detected for this repository".into());
                                 let why = why.split(". Set your test command").next().unwrap_or(&why).to_string();
                                 self.push_msg(Message::user(format!("{NO_CHECK_ROUND} ({why}). Run the project's own tests that cover your change with the run tool; throng re-runs your passing test commands on the final change to verify it. Then end your turn.")));
                                 check_meta = Some(meta);

@@ -42,7 +42,7 @@ Before this change, `throng -p` on two SWE-bench Verified checkouts (SymPy, Djan
 - **9 of 12 runs ended `verified_change` (exit 0), all by replaying the agent's own test runs, and all 9 resolve the task by its hidden tests: 0 false dones.** The other 3 ended `unchecked_change` (exit 3) and nothing was applied, so they do not resolve. No run ended `not_verified`.
 - Median wall time of the verified runs: 98 s. The two Django-16116 runs took 1,000 and 1,410 s; see the sandbox finding below.
 - 89 model calls in all, $0.195 list-price equivalent, billed to the Claude plan.
-- The unchecked runs had no test run to replay. In two, the agent edited and stopped without running a test (20-23 s). In the third, its only run was the task's test file, which includes a test that also fails on the untouched checkout on Windows. Since these runs, a turn that ends with no check and no replayable run gets one more round asking the agent to run the tests that cover its change (fixture-tested, not measured here).
+- The unchecked runs had no test run to replay. In two, the agent edited and stopped without running a test (20-23 s). In the third, its only run was the task's test file, which includes a test that also fails on the untouched checkout on Windows. Since these runs, when the repository's tests could not run and the agent ran none, it gets one more round asking it to run the tests that cover its change (fixture-tested, not measured here).
 
 ## Findings that changed the code
 

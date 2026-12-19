@@ -441,13 +441,13 @@ fn pytest_missing_is_unchecked_with_a_note() {
     assert_eq!((c["source"].as_str(), c["unavailable"].as_str(), c["command"].as_str()), (Some("detected"), Some("pytest"), Some("python -m pytest -q")), "{c}");
 }
 
-/// The agent ends its turn without running a test, and no check can run: it
-/// is asked once to run the project's tests, and that run is replayed.
+/// The agent ends its turn without running a test, and the detected check
+/// cannot run (npm's eslint is missing): it is asked once to run the
+/// project's tests, and that run is replayed.
 #[test]
 fn an_agent_that_ran_no_test_is_asked_once_and_its_run_is_replayed() {
     need_python!();
-    let mut f = Fixture::django(0);
-    f.env.push(("THRONG_DETECT_CHECKS".into(), "0".into()));
+    let f = Fixture::django(12);
     let lead = json!([edit("djlike/calc.py", "return a - b", "return a + b"), done(), run_cmd("python tests/runtests.py calc_tests"), done()]);
     let (code, v, stderr) = f.print_json(lead);
     assert_eq!((code, v["outcome"].as_str()), (0, Some("verified_change")), "{v}\n{stderr}");
