@@ -1,0 +1,95 @@
+name: Package managers
+
+# The Homebrew formula (Mattbusel/homebrew-tap, Formula/throng.rb) and the
+# Scoop manifest (Mattbusel/scoop-bucket, bucket/throng.json) for one
+# release, from that release's own .sha256 files (scripts/package-manifests.mjs).
+# release.yml calls it after it publishes a tag, with push on. Run it by hand
+# for a dry run: it prints both diffs and keeps the files as an artifact.
+# Pushing needs a PACKAGE_REPOS_TOKEN secret (contents: write on both repos);
+# without it the job still prints the diffs and uploads the files.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+      push:
+        type: boolean
+        default: false
+    secrets:
+      PACKAGE_REPOS_TOKEN:
+        required: false
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag, e.g. v0.6.0 (empty: the latest release)"
+        type: string
+        default: ""
+      push:
+        description: "Push to the tap and the bucket (needs the PACKAGE_REPOS_TOKEN secret)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  manifests:
+    name: Homebrew formula and Scoop manifest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: release checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TAG" ]; then TAG=$(gh release view -R "$GITHUB_REPOSITORY" --json tagName -q .tagName); fi
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          mkdir -p sums
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D sums -p '*.sha256'
+          ls sums
+      - name: formula, manifest and diffs
+        run: |
+          set -euo pipefail
+          git clone -q --depth 1 https://github.com/Mattbusel/homebrew-tap.git tap
+          git clone -q --depth 1 https://github.com/Mattbusel/scoop-bucket.git bucket
+          node scripts/package-manifests.mjs --version "$TAG" --sums sums --tap tap --bucket bucket
+          mkdir -p out
+          git -C tap diff -- Formula/throng.rb | tee out/homebrew-tap.diff
+          git -C bucket diff -- bucket/throng.json | tee out/scoop-bucket.diff
+          cp tap/Formula/throng.rb bucket/bucket/throng.json out/
+          {
+            echo "### Homebrew and Scoop at $TAG"
+            echo
+            echo '```diff'
+            cat out/homebrew-tap.diff out/scoop-bucket.diff
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-manager-manifests
+          path: out/
+          if-no-files-found: error
+      - name: push
+        if: inputs.push
+        env:
+          TOKEN: ${{ secrets.PACKAGE_REPOS_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TOKEN" ]; then
+            echo "::notice::No PACKAGE_REPOS_TOKEN secret: nothing pushed. The formula, the manifest and their diffs are in the package-manager-manifests artifact."
+            exit 0
+          fi
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          for d in tap bucket; do
+            if git -C "$d" diff --quiet; then echo "$d: already at $TAG"; continue; fi
+            git -C "$d" -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -qam "throng ${TAG#v}"
+            git -C "$d" -c "http.https://github.com/.extraheader=$auth" push -q origin HEAD
+            echo "$d: pushed throng ${TAG#v}"
+          done

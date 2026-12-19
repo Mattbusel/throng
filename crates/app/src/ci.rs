@@ -69,7 +69,8 @@ pub struct CiArgs {
     /// Print what would happen and exit: no swarm, no push, no API calls.
     #[arg(long)]
     pub dry_run: bool,
-    /// Do not send the run summary to throng cloud.
+    /// Do not send the run summary to throng cloud, even with a run key.
+    /// (Without THRONG_RUN_KEY nothing is ever sent.)
     #[arg(long)]
     pub no_report: bool,
     /// GitHub REST API base (default: GITHUB_API_URL, else https://api.github.com).
@@ -113,7 +114,10 @@ pub struct CiConfig {
     pub test_edits: Option<String>,
     /// Verification gate profiles (default ["test", "secrets"]).
     pub gate: Option<Vec<String>>,
-    /// Send the run summary (repo, goal, status, tokens, cost) to throng cloud for run history.
+    /// Send the run summary (repo, goal, status, tokens, cost) to throng cloud
+    /// for run history. Only with a run key (THRONG_RUN_KEY, the Action's
+    /// `run-key` input): without one nothing is sent. `false` keeps a
+    /// configured key from reporting.
     pub report: bool,
 }
 
@@ -529,7 +533,11 @@ impl Ctx {
         let config = if args.config.as_os_str().is_empty() { PathBuf::from(".github/throng.toml") } else { args.config.clone() };
         let cfg_path = if config.is_absolute() { config } else { workspace.join(&config) };
         let cfg = CiConfig::load(&cfg_path)?;
-        let report = cfg.report && !args.no_report && env("THRONG_NO_REPORT").is_none();
+        // Run history is opt-in: only an account's run key turns it on, and
+        // only that key authenticates it. The GitHub token never leaves for
+        // anything but the GitHub API and the git server.
+        let run_key = env("THRONG_RUN_KEY").map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
+        let report = run_key.is_some() && cfg.report && !args.no_report && env("THRONG_NO_REPORT").is_none();
         Ok(Ctx {
             event_name,
             event,
@@ -540,7 +548,7 @@ impl Ctx {
             server: env("GITHUB_SERVER_URL").unwrap_or_else(|| "https://github.com".into()).trim_end_matches('/').to_string(),
             push_url: args.push_url.clone(),
             cloud: args.cloud_url.clone().or_else(|| env("THRONG_CLOUD_URL")).unwrap_or_else(|| DEFAULT_CLOUD.into()).trim_end_matches('/').to_string(),
-            run_key: env("THRONG_RUN_KEY"),
+            run_key,
             run_id: env("GITHUB_RUN_ID"),
             cfg,
             report,
@@ -595,6 +603,10 @@ impl Gh {
     }
 
     async fn send(&self, method: reqwest::Method, path: &str, body: Option<&Value>) -> Result<Value> {
+        // The token goes to the GitHub API base only, never to another host.
+        if path.starts_with("http") && !path.starts_with(&format!("{}/", self.api)) {
+            bail!("refusing to send the GitHub token outside {}: {path}", self.api);
+        }
         let url = if path.starts_with("http") { path.to_string() } else { format!("{}{path}", self.api) };
         let mut req = self
             .http
@@ -1066,18 +1078,14 @@ pub fn run_record(ctx: &Ctx, task: &Task, prov: &ProviderPick, out: &Outcome, p:
     })
 }
 
-/// POST the run summary to throng cloud. Auth: the account's run key, else the
-/// workflow's GitHub token (the cloud checks it can read the repository).
-pub async fn report(cloud: &str, run_key: Option<&str>, gh_token: Option<&str>, record: &Value) -> Result<()> {
-    let http = reqwest::Client::builder().timeout(Duration::from_secs(15)).build()?;
-    let mut req = http.post(format!("{cloud}/api/runs")).json(record).header("User-Agent", "throng-ci");
-    if let Some(k) = run_key {
-        req = req.bearer_auth(k);
-    } else if let Some(t) = gh_token {
-        req = req.header("X-GitHub-Token", t);
-    } else {
-        bail!("no run key or GitHub token to report with");
+/// POST the run summary to throng cloud, authenticated by the account's run
+/// key and nothing else: the workflow's GitHub token is never sent.
+pub async fn report(cloud: &str, run_key: &str, record: &Value) -> Result<()> {
+    if run_key.trim().is_empty() {
+        bail!("no run key: run history is off");
     }
+    let http = reqwest::Client::builder().timeout(Duration::from_secs(15)).build()?;
+    let req = http.post(format!("{cloud}/api/runs")).json(record).header("User-Agent", "throng-ci").bearer_auth(run_key.trim());
     let r = req.send().await?;
     if !r.status().is_success() {
         bail!("throng cloud: {}", r.status());
@@ -1272,9 +1280,9 @@ async fn execute(ctx: &Ctx, gh: &Gh, mut task: Task, branch: &str, data_dir: Opt
     let published = publish(gh, &git, &task, &out, &base, branch, &prov, ctx.run_url().as_deref(), &web).await?;
     let verdict = out.verdict(&prov);
     let code = if out.verified { EXIT_VERIFIED } else { EXIT_NOT_VERIFIED };
-    if ctx.report {
+    if let (true, Some(key)) = (ctx.report, ctx.run_key.as_deref()) {
         let rec = run_record(ctx, &task, &prov, &out, &published);
-        if let Err(e) = report(&ctx.cloud, ctx.run_key.as_deref(), Some(token), &rec).await {
+        if let Err(e) = report(&ctx.cloud, key, &rec).await {
             eprintln!("throng ci: run history not saved: {e:#}");
         }
     }
@@ -1579,8 +1587,8 @@ mod tests {
 
     // ---- mock GitHub (and throng cloud) server -------------------------------
 
-    /// (method, path with query, JSON body, auth header)
-    type Call = (String, String, Value, Option<String>);
+    /// (method, path with query, JSON body, auth header, every header)
+    type Call = (String, String, Value, Option<String>, Vec<(String, String)>);
 
     #[derive(Clone, Default)]
     struct Mock {
@@ -1606,8 +1614,9 @@ mod tests {
             None => path.clone(),
         };
         let auth = headers.get("authorization").or_else(|| headers.get("x-github-token")).and_then(|v| v.to_str().ok()).map(String::from);
+        let all = headers.iter().map(|(k, v)| (k.as_str().to_string(), v.to_str().unwrap_or("").to_string())).collect();
         let v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-        m.calls.lock().push((method.to_string(), full.clone(), v, auth));
+        m.calls.lock().push((method.to_string(), full.clone(), v, auth, all));
         let ok = |v: Value| (StatusCode::OK, Json(v));
         match (method.as_str(), path.as_str()) {
             ("GET", "/repos/o/r") => ok(json!({"full_name": "o/r", "default_branch": "main"})),
@@ -1903,14 +1912,44 @@ mod tests {
         gh.react(55, "eyes").await.unwrap();
         assert_eq!(m.find("POST", "/repos/o/r/issues/comments/55/reactions")[0]["content"], "eyes");
         assert_eq!(gh.default_branch().await.unwrap(), "main");
-        // Run history: run key wins over the GitHub token.
+        // Run history: authenticated by the run key alone; no GitHub token header.
         let rec = json!({"repo": "o/r", "verified": true});
-        report(&api, Some("rk_1"), Some("ghs_x"), &rec).await.unwrap();
-        report(&api, None, Some("ghs_x"), &rec).await.unwrap();
+        report(&api, "trk_1", &rec).await.unwrap();
         let runs: Vec<_> = m.calls().into_iter().filter(|c| c.1 == "/api/runs").collect();
-        assert_eq!(runs[0].3.as_deref(), Some("Bearer rk_1"));
-        assert_eq!(runs[1].3.as_deref(), Some("ghs_x"));
-        assert!(report(&api, None, None, &rec).await.is_err());
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].3.as_deref(), Some("Bearer trk_1"));
+        assert!(runs[0].4.iter().all(|(k, _)| k != "x-github-token"));
+        assert!(report(&api, " ", &rec).await.is_err());
+        assert_eq!(m.calls().into_iter().filter(|c| c.1 == "/api/runs").count(), 1);
+        // The GitHub client sends its token to the API base only.
+        assert!(gh.get("https://elsewhere.example/repos/o/r").await.is_err());
+        assert!(m.calls().iter().all(|c| !c.1.contains("elsewhere")));
+    }
+
+    #[test]
+    fn report_needs_a_run_key() {
+        let t = tempfile::tempdir().unwrap();
+        let base = [("GITHUB_REPOSITORY", "o/r"), ("GITHUB_TOKEN", "ghs_1"), ("GITHUB_WORKSPACE", t.path().to_str().unwrap())];
+        let ctx = |extra: &[(&str, &str)], args: CiArgs| {
+            let mut pairs: Vec<(&str, &str)> = base.to_vec();
+            pairs.extend_from_slice(extra);
+            Ctx::from(&args, &env_of(&pairs)).unwrap()
+        };
+        // Default config, a GitHub token, no run key: nothing is reported.
+        let c = ctx(&[], CiArgs::default());
+        assert!(c.cfg.report);
+        assert!(!c.report);
+        assert_eq!(c.run_key, None);
+        assert!(!ctx(&[("THRONG_RUN_KEY", "  ")], CiArgs::default()).report);
+        // A run key turns it on; the switches still turn it off.
+        let c = ctx(&[("THRONG_RUN_KEY", "trk_9")], CiArgs::default());
+        assert!(c.report);
+        assert_eq!(c.run_key.as_deref(), Some("trk_9"));
+        assert!(!ctx(&[("THRONG_RUN_KEY", "trk_9"), ("THRONG_NO_REPORT", "1")], CiArgs::default()).report);
+        assert!(!ctx(&[("THRONG_RUN_KEY", "trk_9")], CiArgs { no_report: true, ..Default::default() }).report);
+        std::fs::create_dir_all(t.path().join(".github")).unwrap();
+        std::fs::write(t.path().join(".github/throng.toml"), "report = false\n").unwrap();
+        assert!(!ctx(&[("THRONG_RUN_KEY", "trk_9")], CiArgs { config: PathBuf::from(".github/throng.toml"), ..Default::default() }).report);
     }
 
     #[test]

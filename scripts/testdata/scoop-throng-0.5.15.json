@@ -1,0 +1,40 @@
+{
+    "version": "0.5.15",
+    "description": "Coding agents that only hand back changes your build and tests passed (terminal, desktop app, MCP server).",
+    "homepage": "https://github.com/Mattbusel/throng",
+    "license": "MIT",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/Mattbusel/throng/releases/download/v0.5.15/throng-x86_64-pc-windows-msvc.zip",
+            "hash": "a360fdc22733c77287175add1875306b1669e82b4d9c1258ccc0ad67229127d8",
+            "extract_dir": "throng-x86_64-pc-windows-msvc"
+        },
+        "arm64": {
+            "url": "https://github.com/Mattbusel/throng/releases/download/v0.5.0/throng-aarch64-pc-windows-msvc.zip",
+            "hash": "11abfb74eaf59bc50a65fa9788dbcd275ca88ab7d71a4284f2a26b681bc284e6",
+            "extract_dir": "throng-aarch64-pc-windows-msvc"
+        }
+    },
+    "bin": "throng.exe",
+    "checkver": {
+        "github": "https://github.com/Mattbusel/throng"
+    },
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/Mattbusel/throng/releases/download/v$version/throng-x86_64-pc-windows-msvc.zip",
+                "extract_dir": "throng-x86_64-pc-windows-msvc",
+                "hash": {
+                    "url": "$url.sha256"
+                }
+            },
+            "arm64": {
+                "url": "https://github.com/Mattbusel/throng/releases/download/v$version/throng-aarch64-pc-windows-msvc.zip",
+                "extract_dir": "throng-aarch64-pc-windows-msvc",
+                "hash": {
+                    "url": "$url.sha256"
+                }
+            }
+        }
+    }
+}

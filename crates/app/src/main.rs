@@ -12,6 +12,7 @@
 //!   throng serve --port 7878     local bridge: the same UI and API over HTTP (127.0.0.1 only)
 //!   throng ci                    inside GitHub Actions: event -> swarm -> verified pull request
 //!   throng sandbox [--reset-labels]  show the job sandbox; undo its Windows labels
+//!   throng gc [--dry-run] [--max-gb N]   delete idle build slots, least recently used first
 //!   throng --selftest            headless self test
 //!   throng arena pin|run|report|scenarios|replay|promote   adversarial co-evolution (`arena` feature)
 //!   throng evolve --evaluator "<cmd>" --seed <file> --models a,b   verified evolutionary search (docs/evolve.md)
@@ -33,10 +34,12 @@ mod cli;
 mod core;
 mod decide_cli;
 mod discover_cli;
+#[cfg(feature = "node")]
 mod economy_cli;
 mod eval_cli;
 mod evolve_cli;
 mod forge;
+mod gc;
 #[cfg(feature = "desktop")]
 mod gui;
 mod headless;
@@ -48,6 +51,7 @@ mod selftest;
 mod session_api;
 mod setup;
 mod tui;
+#[cfg(feature = "node")]
 mod worker;
 
 use clap::{Parser, Subcommand};
@@ -324,12 +328,36 @@ enum Cmd {
         cmd: discover_cli::DiscoverCmd,
     },
     /// The Economic Node: realized-earnings ledger, opportunity discovery,
-    /// hard policy and the approval queue (docs/economy.md).
+    /// hard policy and the approval queue (docs/economy.md). Node build only.
+    #[cfg(feature = "node")]
     Economy {
         #[command(flatten)]
         common: throng_economy::cli::Common,
         #[command(subcommand)]
         cmd: throng_economy::cli::EconomyCmd,
+    },
+    /// In the node build only (`--features node`).
+    #[cfg(not(feature = "node"))]
+    #[command(hide = true, disable_help_flag = true)]
+    Economy {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Free disk space: delete build-slot folders under the data folder's
+    /// projects/ that no running throng holds, least recently used first,
+    /// until projects/ fits under the cap. Never touches sessions, knowledge,
+    /// the vault or run results.
+    Gc {
+        /// Print what would be deleted; delete nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Cap for projects/ in GB (default: THRONG_GC_MAX_GB, else `[gc]
+        /// max_gb` in the user config, else 50). 0 deletes every idle folder.
+        #[arg(long)]
+        max_gb: Option<f64>,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Discover, screen and plan open-source integrations: discover, import,
     /// probe, plan, status (docs/scout.md).
@@ -340,7 +368,8 @@ enum Cmd {
     /// Join a throng coordinator (throng-router on an OpenWrt router, or any
     /// throng-router) and run the tasks it assigns. The link dials out, is
     /// encrypted and mutually authenticated (Noise XX), and the worker holds
-    /// no API key: model calls go through the coordinator.
+    /// no API key: model calls go through the coordinator. Node build only.
+    #[cfg(feature = "node")]
     Worker {
         /// Invite code from `throng-router invite NAME` (first run only).
         #[arg(long)]
@@ -363,14 +392,29 @@ enum Cmd {
         #[arg(long)]
         relay_key: Option<String>,
     },
+    /// In the node build only (`--features node`).
+    #[cfg(not(feature = "node"))]
+    #[command(hide = true, disable_help_flag = true)]
+    Worker {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Submit jobs to a coordinator and read results over the swarm link
     /// (needs an invite with the submit role): submit, status, jobs, job ID,
-    /// patch ID, report ID, cancel ID.
+    /// patch ID, report ID, cancel ID. Node build only.
+    #[cfg(feature = "node")]
     Remote {
         #[arg(long)]
         join: Option<String>,
         #[arg(long)]
         state: Option<PathBuf>,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// In the node build only (`--features node`).
+    #[cfg(not(feature = "node"))]
+    #[command(hide = true, disable_help_flag = true)]
+    Remote {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
@@ -576,7 +620,15 @@ fn main() {
                     Cmd::Decide { cmd } => decide_cli::run_async(cmd).await,
                     Cmd::Gate(a) => decide_cli::gate(a),
                     Cmd::Discover { cmd } => discover_cli::run(cmd),
+                    #[cfg(feature = "node")]
                     Cmd::Economy { common, cmd } => tokio::task::spawn_blocking(move || economy_cli::run(common, cmd)).await?,
+                    #[cfg(not(feature = "node"))]
+                    Cmd::Economy { .. } => Ok(node_only("economy")),
+                    #[cfg(not(feature = "node"))]
+                    Cmd::Worker { .. } => Ok(node_only("worker")),
+                    #[cfg(not(feature = "node"))]
+                    Cmd::Remote { .. } => Ok(node_only("remote")),
+                    Cmd::Gc { dry_run, max_gb, json } => gc::run(cli.data_dir.clone(), dry_run, max_gb, json),
                     Cmd::Scout { cmd } => scout_cli::run(cmd).await,
                     Cmd::Models { cmd, all, json } => cli::models(cmd, all, json, cli.data_dir.clone()).await,
                     Cmd::Stats { repo, json } => cli::stats(repo, json, cli.data_dir.clone()),
@@ -610,10 +662,12 @@ fn main() {
                         println!("{}", serde_json::to_string_pretty(&forge::listing())?);
                         Ok(0)
                     }
+                    #[cfg(feature = "node")]
                     Cmd::Worker { join, name, slots, state, discover, relay, relay_key } => {
                         let a = worker::WorkerArgs { join, name, slots, state, discover, relay, relay_key };
                         tokio::task::spawn_blocking(move || worker::run(a)).await?
                     }
+                    #[cfg(feature = "node")]
                     Cmd::Remote { join, state, args } => {
                         let a = worker::RemoteArgs { join, state, cmd: args };
                         tokio::task::spawn_blocking(move || worker::remote(a)).await?
@@ -644,6 +698,14 @@ fn main() {
     };
     rt.shutdown_timeout(std::time::Duration::from_secs(2));
     std::process::exit(code);
+}
+
+/// A coordinator or Economic Node command in a build without them: one line
+/// that says which build has it. Exit 2.
+#[cfg(not(feature = "node"))]
+fn node_only(cmd: &str) -> i32 {
+    eprintln!("throng {cmd}: not in this build. It is in the node build: the throng-node-<target> archive of a Linux release, or `cargo install throng --locked --features node`.");
+    2
 }
 
 /// True when started from a terminal (the console is shared with a shell),

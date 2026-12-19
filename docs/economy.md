@@ -8,6 +8,11 @@ any work, routes the work through authorized workers, and scales or kills
 each strategy on what the ledger shows. Generated products, completed tasks
 and estimates never count as success.
 
+`throng economy` is in the node build of throng (`--features node`;
+`throng-node-<target>.tar.gz` on Linux releases from 0.6.0), not in the
+release CLI or desktop builds. The standalone `throng-economy` binary is the
+same node without the `throng decide` scale gate.
+
 ```
 throng economy init [--wallet 0x...] [--identity "Name"] [--postal-address "..."]
 throng economy tick [--discover] [--no-discover] [--no-sync] [--json]

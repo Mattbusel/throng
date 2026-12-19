@@ -137,6 +137,38 @@ With 20 agents on the same project, all 4 rounds pass for every agent: 1,770/1,7
 
 Agents work on snapshots, never your files. By default a built-in guard blocks `git push`, the GitHub CLI, network tools and reads of credential files (`.env`, SSH keys, cloud configs). Commands run offline. Every block is shown in the UI and recorded in the run folder. A verified result lands on a local `throng/<id>` branch and as a patch file. Your working tree changes only when you `/apply`, and only if the files it touches are unchanged since the swarm started.
 
+## Run history from `throng ci` (opt-in)
+
+`throng ci`, and the GitHub Action that runs it, sends a run summary to throng cloud (`https://throng.tensorust.com/api/runs`) only when a run key is set: the `THRONG_RUN_KEY` environment variable, which the Action's `run-key` input sets. Without a run key nothing is sent.
+
+- **When:** once per run, after the pull request, review or comment is posted.
+- **What:** the repository name (`owner/name`), the event, mode and issue or pull request number, the first 500 characters of the goal (issue text; for an autofix run it can include the start of the failed job's log), the status and last check line, agent counts, done claims and false "done"s caught, tests passed and failed, the model ladder, tokens, cost in USD, wall time, provider and model, the pull request URL and branch, the Actions run id and URL, and the throng version. No diff, patch or repository file.
+- **Auth:** the run key alone (`Authorization: Bearer <run key>`). The workflow's GitHub token never goes to throng cloud; `throng ci` uses it only for the GitHub API and for git over HTTPS to the GitHub server.
+- **Turn it off** with a key set: `report = false` in `.github/throng.toml`, `throng ci --no-report`, or `THRONG_NO_REPORT=1`. Or leave the key unset.
+
+Up to 0.5.20, `throng ci` sent this summary by default and, without a run key, authenticated it with the workflow's GitHub token. 0.6.0 stopped both.
+
+## Disk use: build slots and `throng gc`
+
+Every repository throng verifies gets a folder under `projects/` in the data folder (`%LOCALAPPDATA%\throng` on Windows, `~/Library/Application Support/throng` on macOS, `~/.local/share/throng` elsewhere; `THRONG_HOME` overrides). It holds warm build slots, a source copy and a build output folder each, often several GB.
+
+throng keeps `projects/` under a cap, 50 GB by default. When a session or run opens a project and `projects/` is over the cap, throng deletes the least recently used project folders that no running throng holds, until it is under the cap. It spends at most 20 seconds doing so, and measures at most once every 30 minutes. `throng gc` does the same on demand:
+
+```
+throng gc --dry-run          # what would go, nothing deleted
+throng gc --max-gb 20        # down to 20 GB
+throng gc --max-gb 0 --json  # every idle project folder
+```
+
+It never deletes anything outside `projects/`: sessions, knowledge, the vault, run results and the result cache stay. Inside `projects/` it only touches the folders throng names itself (a 16-character hex id, optionally followed by `-i<N>`); any other folder there is left alone and not counted. A running throng holds a lock on each project folder it uses, and those folders are skipped. throng 0.5.x takes no such locks, so while a 0.5.x process is running, every project folder of its engine instance is kept.
+
+- Cap: `THRONG_GC_MAX_GB`, or `[gc] max_gb = 50` in the user config.
+- Automatic run: off with `THRONG_GC=off`, or `[gc] auto = false`.
+
+## Builds without the node commands
+
+The release CLI and desktop builds leave out the commands for a throng-router coordinator and the Economic Node: `throng worker`, `throng remote` and `throng economy`. Running one prints which build has it. They are in the node build: `throng-node-<target>.tar.gz` on Linux releases from 0.6.0 (with the `throng-economy` binary), or `cargo install throng --locked --features node`.
+
 ## Build
 
 ```

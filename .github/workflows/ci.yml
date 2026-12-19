@@ -160,3 +160,81 @@ jobs:
           name: throng-vsix-ci
           path: editors/vscode/throng-universal.vsix
           if-no-files-found: error
+
+  # The release builds leave out the Economic Node and the swarm link
+  # (throng-economy, throng-swarmnet): both live behind the `node` feature,
+  # which must still build. Plus the release tooling: package-manager
+  # manifests and workflow syntax.
+  lean:
+    name: lean binary, node build, release tooling
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: lean
+      - name: release dependency trees have no throng-economy or throng-swarmnet
+        run: |
+          set -euo pipefail
+          # release.yml builds the Linux CLIs with --no-default-features and the desktop builds with the defaults.
+          for flags in "--no-default-features" ""; do
+            tree=$(cargo tree -p throng -e normal --locked --prefix none $flags)
+            if echo "$tree" | grep -E '^throng-(economy|swarmnet) '; then
+              echo "::error::throng ${flags:-(default features)} depends on a node crate"
+              exit 1
+            fi
+            echo "throng ${flags:-(default features)}: $(echo "$tree" | sed 's/ (\*)$//' | sort -u | wc -l) crates, no throng-economy, no throng-swarmnet"
+          done
+          node=$(cargo tree -p throng -e normal --locked --prefix none --no-default-features --features node)
+          echo "$node" | grep -q '^throng-economy ' || { echo "::error::the node feature lost throng-economy"; exit 1; }
+          echo "$node" | grep -q '^throng-swarmnet ' || { echo "::error::the node feature lost throng-swarmnet"; exit 1; }
+      - name: node build (clippy, all targets)
+        run: cargo clippy -p throng --no-default-features --features node --all-targets --locked
+      - name: node build unit tests (worker, economy)
+        run: cargo test -p throng --no-default-features --features node --locked --bin throng -- worker economy
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Homebrew formula and Scoop manifest generation
+        run: node --test scripts/package-manifests.test.mjs
+      - name: workflow syntax (actionlint)
+        run: |
+          set -euo pipefail
+          v=1.7.9
+          curl -fsSL -o al.tgz "https://github.com/rhysd/actionlint/releases/download/v$v/actionlint_${v}_linux_amd64.tar.gz"
+          echo "233b280d05e100837f4af1433c7b40a5dcb306e3aa68fb4f17f8a7f45a7df7b4  al.tgz" | sha256sum -c -
+          tar -xzf al.tgz actionlint
+          ./actionlint -shellcheck= -pyflakes= -color .github/workflows/*.yml
+
+  # The Windows release executable, built exactly as release.yml builds the
+  # x86_64-pc-windows-msvc archive. It may not grow past 0.5.20's.
+  windows-size:
+    name: Windows release exe size
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: web UI (embedded in the release exe)
+        working-directory: ui
+        run: |
+          npm ci
+          npm run build
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-size-x86_64-pc-windows-msvc
+      - name: build (as release.yml)
+        shell: bash
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc -p throng --bin throng
+      - name: size guard
+        shell: bash
+        run: bash scripts/size-guard.sh target/x86_64-pc-windows-msvc/release/throng.exe
