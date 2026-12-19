@@ -9,9 +9,9 @@ Status: **Experimental** in 0.6.0. The protocol flow (initialize, new session, p
 - **Verified mode by default.** Each editor thread is a throng session on the folder you opened. Edits reach your files only after your tests pass on them.
 - **What the editor shows.** The answer streams in as text. Every tool call (read, edit, check, run) appears as an entry, and edits carry their diffs. The todo list appears as the plan, and the hand-back check appears as its own entry.
 - **One outcome line at the end of every turn:**
-  - `throng: verified. Applied calc.py.` The tests passed on the change, and the change is in your files.
+  - `throng: verified. Applied calc.py. Check: PASS test ...` The tests passed on the change, and the change is in your files.
   - `throng: not verified. ...` The check failed. Your files were not changed, and the edits stay in throng's workspace for the next turn.
-  - `throng: no change. No files were edited.`
+  - `throng: no change. No files were edited.` If a check ran, its result follows.
 
   Clients can also read the outcome from the prompt response, in `_meta.throng.outcome` (`verified`, `not_verified` or `no_change`).
 - **Modes.** Pick one in the editor's mode menu:
