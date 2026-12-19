@@ -23,7 +23,10 @@ fn prof(name: &str, cmd: impl Into<String>, inputs: &[&str], extra: &[&str]) -> 
 }
 
 /// Python test suites with more test files than this get no routine check.
-pub const MAX_SUITE_FILES: usize = 300;
+/// Measured on a SWE-bench Verified checkout of Sphinx (101 test files): its
+/// whole pytest suite did not finish in the engine's 20-minute job limit on
+/// Windows; Django (764) and SymPy (579) are far larger.
+pub const MAX_SUITE_FILES: usize = 50;
 
 /// Detect profiles for the project at `root`. The first profile is "test"
 /// when one exists. Returns an empty list when nothing is recognised.
