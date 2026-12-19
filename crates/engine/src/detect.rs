@@ -2,6 +2,13 @@
 //!
 //! Used only when there is no Cargo.toml and no `throng.toml` check; a
 //! `throng.toml` entry always wins.
+//!
+//! Python projects get their own runner: Django's `tests/runtests.py`,
+//! SymPy's `bin/test`, pytest when the project is configured for it or the
+//! Python on PATH can import it, else `python -m unittest` for unittest-style
+//! tests. A suite of more than [`MAX_SUITE_FILES`] test files gets no
+//! routine check ([`large_suite`] says why): running it whole on every
+//! change would take longer than the engine's job limit.
 
 use crate::rust::TestCounts;
 use crate::Profile;
@@ -15,13 +22,21 @@ fn prof(name: &str, cmd: impl Into<String>, inputs: &[&str], extra: &[&str]) -> 
     Profile { name: name.into(), program: cmd.into(), args: vec![], inputs: i, rust_test: false }
 }
 
+/// Python test suites with more test files than this get no routine check.
+pub const MAX_SUITE_FILES: usize = 300;
+
 /// Detect profiles for the project at `root`. The first profile is "test"
 /// when one exists. Returns an empty list when nothing is recognised.
+///
+/// A repository with Python project markers and more `.py` files than
+/// `.js`/`.ts` files is a Python project even when it has a `package.json`
+/// (Django has one for its admin's JavaScript linting).
 pub fn detect_profiles(root: &Path) -> Vec<Profile> {
     let has = |n: &str| root.join(n).exists();
-    let mut v = if has("package.json") {
+    let py = python_markers(root);
+    let mut v = if has("package.json") && !(py && more_python_than_js(root)) {
         node(root)
-    } else if ["pyproject.toml", "setup.py", "setup.cfg", "tox.ini", "pytest.ini", "conftest.py"].iter().any(|f| has(f)) || has_pytest_files(root) {
+    } else if py {
         python(root)
     } else if has("go.mod") {
         go()
@@ -48,8 +63,198 @@ pub fn detect_profiles(root: &Path) -> Vec<Profile> {
 
 /// pytest-style test files (`test_*.py`, `*_test.py`) at the root or in `tests/`.
 fn has_pytest_files(root: &Path) -> bool {
-    let is_test = |n: &str| n.ends_with(".py") && (n.starts_with("test_") || n.ends_with("_test.py"));
-    [root.to_path_buf(), root.join("tests"), root.join("test")].iter().any(|d| std::fs::read_dir(d).map(|rd| rd.flatten().any(|e| is_test(&e.file_name().to_string_lossy()))).unwrap_or(false))
+    !test_files_near_root(root, 1).is_empty()
+}
+
+fn is_test_file(n: &str) -> bool {
+    n.ends_with(".py") && (n.starts_with("test_") || n.ends_with("_test.py") || n == "tests.py")
+}
+
+/// Up to `max` test files at the root, in `tests/` or in `test/`.
+fn test_files_near_root(root: &Path, max: usize) -> Vec<std::path::PathBuf> {
+    let mut out = vec![];
+    for d in [root.to_path_buf(), root.join("tests"), root.join("test")] {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        let mut names: Vec<std::path::PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.file_name().map(|n| is_test_file(&n.to_string_lossy())).unwrap_or(false)).collect();
+        names.sort();
+        for p in names {
+            if out.len() >= max {
+                return out;
+            }
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// Python project markers at the root: packaging or test-runner files.
+fn python_markers(root: &Path) -> bool {
+    let has = |n: &str| root.join(n).exists();
+    ["pyproject.toml", "setup.py", "setup.cfg", "tox.ini", "pytest.ini", "conftest.py"].iter().any(|f| has(f))
+        || root.join("tests").join("runtests.py").is_file()
+        || python_bin_test(root)
+        || has_pytest_files(root)
+}
+
+/// SymPy-style `bin/test`: a Python script (by its shebang or an import).
+fn python_bin_test(root: &Path) -> bool {
+    let Ok(b) = std::fs::read(root.join("bin").join("test")) else { return false };
+    let head = String::from_utf8_lossy(&b[..b.len().min(400)]).to_string();
+    head.lines().next().is_some_and(|l| l.starts_with("#!") && l.contains("python")) || head.contains("import ")
+}
+
+/// Directories a source walk never enters.
+fn skip_dir(name: &str) -> bool {
+    name.starts_with('.') || matches!(name, "node_modules" | "target" | "venv" | "env" | "__pycache__" | "dist" | "build" | "site-packages" | "bower_components")
+}
+
+/// Walk the source tree (at most `limit` files), calling `f` on each file name.
+fn walk_files(root: &Path, limit: usize, f: &mut dyn FnMut(&Path, &str) -> bool) {
+    let mut stack = vec![root.to_path_buf()];
+    let mut seen = 0usize;
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            let Ok(t) = e.file_type() else { continue };
+            if t.is_dir() {
+                if !skip_dir(&name) {
+                    stack.push(e.path());
+                }
+            } else {
+                seen += 1;
+                if seen > limit || !f(&d, &name) {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// More `.py` files than `.js`/`.ts` files in the source tree.
+fn more_python_than_js(root: &Path) -> bool {
+    let (mut py, mut js) = (0usize, 0usize);
+    walk_files(root, 60_000, &mut |_, n| {
+        let ext = n.rsplit('.').next().unwrap_or("");
+        match ext {
+            "py" => py += 1,
+            "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" => js += 1,
+            _ => {}
+        }
+        true
+    });
+    py > js
+}
+
+/// Test files (`test_*.py`, `*_test.py`, `tests.py`) in the tree, counting at most `cap`.
+fn count_test_files(root: &Path, cap: usize) -> usize {
+    let mut n = 0usize;
+    walk_files(root, 200_000, &mut |_, name| {
+        if is_test_file(name) {
+            n += 1;
+        }
+        n <= cap
+    });
+    n
+}
+
+/// Why a Python repository got no routine check: its suite has more than
+/// [`MAX_SUITE_FILES`] test files. None for other repositories.
+pub fn large_suite(root: &Path) -> Option<String> {
+    if !python_markers(root) || root.join("uv.lock").exists() || root.join("poetry.lock").exists() {
+        return None;
+    }
+    let n = count_test_files(root, MAX_SUITE_FILES);
+    (n > MAX_SUITE_FILES).then(|| format!("the project's own suite (`{}`, more than {MAX_SUITE_FILES} test files) is too large to run whole as the routine check", python_runner(root)))
+}
+
+/// The project's configuration or tests use pytest.
+fn pytest_configured(root: &Path) -> bool {
+    let read = |n: &str| std::fs::read_to_string(root.join(n)).unwrap_or_default();
+    if root.join("pytest.ini").exists() || root.join("conftest.py").exists() || root.join("tests").join("conftest.py").exists() {
+        return true;
+    }
+    if read("pyproject.toml").contains("[tool.pytest") || read("setup.cfg").contains("[tool:pytest]") || read("tox.ini").contains("[pytest]") {
+        return true;
+    }
+    test_files_near_root(root, 40).iter().any(|p| std::fs::read_to_string(p).map(|t| t.contains("import pytest") || t.contains("from pytest")).unwrap_or(false))
+}
+
+/// The unittest command for a repository whose tests are unittest-style
+/// (`import unittest`, `TestCase`), or None.
+fn unittest_command(root: &Path) -> Option<String> {
+    let files = test_files_near_root(root, 40);
+    let uses_unittest = |p: &std::path::PathBuf| std::fs::read_to_string(p).map(|t| t.contains("unittest") || t.contains("TestCase")).unwrap_or(false);
+    let hit = files.iter().find(|p| uses_unittest(p))?;
+    let dir = hit.parent().unwrap_or(root);
+    if dir == root || dir.join("__init__.py").exists() {
+        Some("python -m unittest".into())
+    } else {
+        // A tests folder that is not a package: discovery has to start in it.
+        Some(format!("python -m unittest discover -s {}", dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "tests".into())))
+    }
+}
+
+/// Can the Python on PATH import pytest? Asked once per PATH.
+fn pytest_importable(root: &Path) -> bool {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+    let key = std::env::var("PATH").unwrap_or_default();
+    if let Some(v) = CACHE.get_or_init(Default::default).lock().ok().and_then(|m| m.get(&key).copied()) {
+        return v;
+    }
+    let mut c = std::process::Command::new("python");
+    c.args(["-c", "import pytest"]).current_dir(root).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000);
+    }
+    let ok = match c.spawn() {
+        Ok(mut child) => {
+            let t0 = std::time::Instant::now();
+            loop {
+                match child.try_wait() {
+                    Ok(Some(s)) => break s.success(),
+                    Ok(None) if t0.elapsed() < std::time::Duration::from_secs(20) => std::thread::sleep(std::time::Duration::from_millis(20)),
+                    _ => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break false;
+                    }
+                }
+            }
+        }
+        Err(_) => false,
+    };
+    if let Ok(mut m) = CACHE.get_or_init(Default::default).lock() {
+        m.insert(key, ok);
+    }
+    ok
+}
+
+/// The test command of a Python project: its own runner (Django's
+/// `tests/runtests.py`, SymPy's `bin/test`), else pytest when the project
+/// uses it or the Python on PATH has it, else unittest discovery for
+/// unittest-style tests, else pytest (which then reports itself missing).
+pub fn python_runner(root: &Path) -> String {
+    if root.join("tests").join("runtests.py").is_file() {
+        let settings = if root.join("tests").join("test_sqlite.py").is_file() { " --settings=test_sqlite" } else { "" };
+        return format!("python tests/runtests.py{settings} --parallel 1");
+    }
+    if python_bin_test(root) {
+        return "python bin/test".into();
+    }
+    if pytest_configured(root) {
+        return "python -m pytest -q".into();
+    }
+    if let Some(u) = unittest_command(root) {
+        if !pytest_importable(root) {
+            return u;
+        }
+    }
+    "python -m pytest -q".into()
 }
 
 fn has_ext(root: &Path, exts: &[&str]) -> bool {
@@ -116,13 +321,18 @@ fn python(root: &Path) -> Vec<Profile> {
     let has = |n: &str| root.join(n).exists();
     let py = ["pyproject.toml", "setup.py", "setup.cfg", "tox.ini", "pytest.ini", "requirements*.txt", "uv.lock", "poetry.lock", "**/*.py", "conftest.py"];
     let test = if has("uv.lock") {
-        "uv run pytest -q"
+        Some("uv run pytest -q".to_string())
     } else if has("poetry.lock") {
-        "poetry run pytest -q"
+        Some("poetry run pytest -q".to_string())
+    } else if large_suite(root).is_some() {
+        None
     } else {
-        "python -m pytest -q"
+        Some(python_runner(root))
     };
-    let mut v = vec![prof("test", test, &py, &[])];
+    let mut v = vec![];
+    if let Some(t) = test {
+        v.push(prof("test", t, &py, &[]));
+    }
     let pyproject = std::fs::read_to_string(root.join("pyproject.toml")).unwrap_or_default();
     if pyproject.contains("[tool.ruff") || has("ruff.toml") || has(".ruff.toml") {
         v.push(prof("lint", "ruff check .", &py, &["ruff.toml", ".ruff.toml"]));
@@ -148,6 +358,10 @@ pub fn parse_pytest_counts(out: &str) -> Option<TestCounts> {
     let mut found = None;
     for line in out.lines() {
         let l = line.trim().trim_matches('=').trim();
+        // SymPy's summary also ends in ` in 0.1 seconds`.
+        if l.starts_with("tests finished:") {
+            continue;
+        }
         let body = match l.rfind(" in ") {
             Some(i) if l[i + 4..].trim_start().starts_with(|c: char| c.is_ascii_digit()) => &l[..i],
             _ => continue,
@@ -234,12 +448,68 @@ pub fn parse_jest_counts(out: &str) -> Option<TestCounts> {
     found
 }
 
+/// unittest (and Django's runner): `Ran 72 tests in 1.2s` then `OK (skipped=2)`
+/// or `FAILED (failures=1, errors=2)`.
+pub fn parse_unittest_counts(out: &str) -> Option<TestCounts> {
+    let lines: Vec<&str> = out.lines().map(str::trim).collect();
+    let mut found = None;
+    for (i, l) in lines.iter().enumerate() {
+        let Some(rest) = l.strip_prefix("Ran ") else { continue };
+        let mut it = rest.split_whitespace();
+        let Some(n) = it.next().and_then(|n| n.parse::<u32>().ok()) else { continue };
+        if !matches!(it.next(), Some("test") | Some("tests")) {
+            continue;
+        }
+        let Some(verdict) = lines[i + 1..].iter().find(|l| !l.is_empty()) else { continue };
+        let (word, detail) = match verdict.find('(') {
+            Some(p) => (verdict[..p].trim(), verdict[p + 1..].trim_end_matches(')')),
+            None => (verdict.trim(), ""),
+        };
+        if !matches!(word, "OK" | "FAILED" | "NO TESTS RAN") {
+            continue;
+        }
+        let mut c = TestCounts::default();
+        for kv in detail.split(',') {
+            let mut p = kv.splitn(2, '=');
+            let (k, v) = (p.next().unwrap_or("").trim(), p.next().and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(0));
+            match k {
+                "failures" | "errors" | "unexpected successes" => c.failed += v,
+                "skipped" => c.ignored += v,
+                _ => {}
+            }
+        }
+        c.passed = n.saturating_sub(c.failed + c.ignored);
+        found = Some(c);
+    }
+    found
+}
+
+/// SymPy's `bin/test`: `== tests finished: 4 passed, 1 failed, 1 exceptions, in 0.1 seconds ==`.
+pub fn parse_sympy_counts(out: &str) -> Option<TestCounts> {
+    let i = out.rfind("tests finished:")?;
+    let rest = &out[i + "tests finished:".len()..];
+    let end = rest.find("seconds").unwrap_or(rest.len());
+    let body: String = rest[..end].chars().map(|c| if c == '\n' || c == '\r' || c == '=' { ' ' } else { c }).collect();
+    let mut c = TestCounts::default();
+    for part in body.split(',') {
+        let mut it = part.split_whitespace();
+        let Some(n) = it.next().and_then(|n| n.parse::<u32>().ok()) else { continue };
+        match it.collect::<Vec<_>>().join(" ").as_str() {
+            "passed" | "expected to fail but passed" => c.passed += n,
+            "failed" | "exceptions" | "exception" => c.failed += n,
+            "skipped" | "expected to fail" => c.ignored += n,
+            _ => {}
+        }
+    }
+    Some(c)
+}
+
 /// Try every non-Rust summary format.
 pub fn parse_counts(out: &str) -> Option<TestCounts> {
     // vitest and jest color their summary even when piped (FORCE_COLOR, CI
     // detection); "\x1b[32m1 passed\x1b[39m" must still count.
     let out = &strip_ansi(out);
-    parse_pytest_counts(out).or_else(|| parse_jest_counts(out)).or_else(|| parse_go_counts(out))
+    parse_pytest_counts(out).or_else(|| parse_jest_counts(out)).or_else(|| parse_go_counts(out)).or_else(|| parse_unittest_counts(out)).or_else(|| parse_sympy_counts(out))
 }
 
 /// `s` without ANSI escape sequences (CSI `ESC [ ... letter` and OSC).

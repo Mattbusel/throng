@@ -26,6 +26,7 @@ fn check_json_prints_one_object_with_the_same_exit_codes() {
     let v: serde_json::Value = serde_json::from_slice(&pass.stdout).unwrap_or_else(|e| panic!("stdout is not one JSON object ({e}): {}", String::from_utf8_lossy(&pass.stdout)));
     assert_eq!(v["ok"], true);
     assert_eq!(v["profile"], "test");
+    assert_eq!(v["source"], "configured", "a throng.toml check is configured");
     assert!(v["summary"].is_string());
     assert_eq!(v["units"][0]["ok"], true);
 

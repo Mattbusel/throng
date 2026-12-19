@@ -17,6 +17,7 @@ pub mod cost;
 pub mod markup;
 pub mod mock;
 pub mod permission;
+pub mod replay;
 pub mod routing;
 pub mod store;
 pub mod tools;
@@ -290,6 +291,29 @@ struct State {
     title: String,
     /// The last check the lead ran itself in the current turn.
     lead_check: Option<CheckBrief>,
+    /// Test commands the lead ran through `run` in the current turn, for
+    /// replay when the repository's check cannot run.
+    agent_runs: Vec<replay::AgentRun>,
+}
+
+/// Where a hand-back check came from, and what stood in for it.
+#[derive(Clone, Debug, Default)]
+struct CheckMeta {
+    /// configured | detected | agent_replay (`verdict::SOURCE_*`).
+    source: &'static str,
+    /// The check's command line; for a replay, the replayed commands.
+    command: String,
+    /// The tool the detected check's runner needed and did not find.
+    unavailable: Option<String>,
+    /// Why nothing could run on the change, when nothing did.
+    note: Option<String>,
+    /// The replayed commands and their results.
+    replay: Vec<verdict::ReplayRun>,
+}
+
+/// A profile's command line ("" when the project has no such profile).
+fn profile_command(project: &Project, profile: &str) -> String {
+    project.profile(profile).map(|p| std::iter::once(p.program.as_str()).chain(p.args.iter().map(|a| a.as_str())).collect::<Vec<_>>().join(" ")).unwrap_or_default()
 }
 
 struct Inner {
@@ -484,6 +508,7 @@ impl Session {
                 turn_running: false,
                 title,
                 lead_check: None,
+                agent_runs: vec![],
             }),
             turn_lock: tokio::sync::Mutex::new(()),
             cancel: Mutex::new(Token::default()),
@@ -1114,6 +1139,7 @@ impl Session {
         let (cost0, tally0) = {
             let mut st = self.inner.st.lock();
             st.lead_check = None;
+            st.agent_runs.clear();
             (st.ledger.usd(), st.ledger.total.clone())
         };
         let (ws0, title_empty) = {
@@ -1142,6 +1168,7 @@ impl Session {
         let mut nudges = 0;
         let mut steps = 0;
         let mut last_check: Option<CheckBrief> = None;
+        let mut check_meta: Option<CheckMeta> = None;
         let mut verify_note: Option<String> = None;
         let mut proof_turn = self.proof_turn();
         loop {
@@ -1239,10 +1266,24 @@ impl Session {
                         let st = self.inner.st.lock();
                         (st.project.clone(), st.ws.clone())
                     };
-                    match self.inner.engine.check(&project, &ws, project.default_profile(), "session", Priority::Blocking, false).await {
-                        Ok(r) => {
+                    match self.final_check(&project, &ws).await {
+                        Ok((None, meta)) => {
+                            // The check could not run and nothing stood in for it:
+                            // the change is unchecked, never "failing".
+                            if let Some(n) = &meta.note {
+                                self.notice("warn", n.clone());
+                            }
+                            verify_note = meta.note.clone();
+                            last_check = None;
+                            check_meta = Some(meta);
+                        }
+                        Ok((Some(r), meta)) => {
+                            check_meta = Some(meta.clone());
+                            let replayed = meta.source == verdict::SOURCE_REPLAY;
                             let mut b = CheckBrief::from(&r, "session");
-                            let (mut good, mut note, mut detail) = self.judge(&r).await;
+                            // A replay has no allowance for failures the untouched
+                            // repository has too: every replayed command must pass.
+                            let (mut good, mut note, mut detail) = if replayed { (r.ok, None, if r.ok { String::new() } else { r.summary.clone() }) } else { self.judge(&r).await };
                             let gate = self.inner.cfg.gate();
                             let primary_ok = good;
                             if !gate.iter().any(|g| g == "test" || g == project.default_profile()) {
@@ -1303,6 +1344,15 @@ impl Session {
                                 pt.status = crate::proof::Status::NotRun;
                                 if good && self.mode() == Mode::Verified {
                                     let goal = pt.goal.clone();
+                                    if let (Some(tool), None) = (&meta.unavailable, &pt.exam) {
+                                        // The proof tests need the runner the check is missing.
+                                        let why = format!("not run: {tool} is not installed, so proof tests cannot run");
+                                        pt.exam = Some(crate::proof::Exam {
+                                            examiner_model: pt.examiner.label(),
+                                            discarded: vec![crate::proof::Discarded { name: "examiner".into(), reason: why }],
+                                            ..Default::default()
+                                        });
+                                    }
                                     self.proof_examine(pt, &goal, &project, cancel).await;
                                     if let Some(run) = self.proof_gate(pt, &project, &ws).await {
                                         let n = pt.exam.as_ref().map(|e| e.kept.len()).unwrap_or(0);
@@ -1344,7 +1394,15 @@ impl Session {
                             if !good && fixes_left > 0 && !cancel.is_cancelled() && self.over_budget().is_none() {
                                 fixes_left -= 1;
                                 self.note_lead_check(false);
-                                let mut fb = format!("[throng] The verification engine ran `{}` on your changes and it FAILED: {}\n", r.profile, status_of(&r));
+                                let mut fb = if replayed {
+                                    format!(
+                                        "[throng] The verification engine replayed your own test command{} on your final changes and it FAILED: {}\n",
+                                        if meta.replay.len() == 1 { "" } else { "s" },
+                                        r.summary
+                                    )
+                                } else {
+                                    format!("[throng] The verification engine ran `{}` on your changes and it FAILED: {}\n", r.profile, status_of(&r))
+                                };
                                 for u in b.units.iter().filter(|u| !u.ok).take(3) {
                                     fb.push_str(&format!("--- {} (exit {}) failing: {}\n{}\n", u.unit, u.exit_code, u.failing.join(", "), compact::head_tail(&u.output_tail, 3000)));
                                 }
@@ -1438,7 +1496,7 @@ impl Session {
         self.persist_pending();
         out.cost_usd = self.inner.st.lock().ledger.usd() - cost0;
         let stale = matches!((&last_check, out.stopped.is_some()), (Some(c), true) if !throng_engine::tree::hex(&ws.id()).starts_with(&c.state_id));
-        let v = self.turn_verdict(&out, last_check.as_ref(), stale, &tally0, t_start.elapsed().as_millis() as u64);
+        let v = self.turn_verdict(&out, last_check.as_ref(), stale, &tally0, t_start.elapsed().as_millis() as u64, check_meta.as_ref());
         // The legacy flag says what the verdict says: true only for a verified
         // change (a README edit beside failing tests is not one). Still null
         // when the turn changed nothing.
@@ -1451,7 +1509,8 @@ impl Session {
 
     /// The verdict of a finished turn: outcome and exit code from what the
     /// turn changed and what the checks found, plus files, checks and cost.
-    fn turn_verdict(&self, out: &TurnOutcome, final_check: Option<&CheckBrief>, final_stale: bool, tally0: &cost::Tally, duration_ms: u64) -> verdict::Verdict {
+    #[allow(clippy::too_many_arguments)]
+    fn turn_verdict(&self, out: &TurnOutcome, final_check: Option<&CheckBrief>, final_stale: bool, tally0: &cost::Tally, duration_ms: u64, meta: Option<&CheckMeta>) -> verdict::Verdict {
         let (project, lead_check, spent) = {
             let st = self.inner.st.lock();
             (st.project.clone(), st.lead_check.clone(), st.ledger.total.since(tally0))
@@ -1460,22 +1519,60 @@ impl Session {
         let mut files: Vec<String> = out.changed.iter().chain(&out.applied).chain(&out.pending).cloned().collect();
         files.sort();
         files.dedup();
+        let default = project.default_profile().to_string();
+        let default_cmd = profile_command(&project, &default);
+        // The lead's own `check` of a detected check whose runner could not start.
+        let lead_unavailable = match (final_check, meta) {
+            (None, None) if !project.is_configured(&default) => {
+                lead_check.as_ref().and_then(|c| c.units.iter().filter(|u| !u.ok).find_map(|u| crate::runner::unavailable(&default_cmd, u.exit_code, &u.output_tail)))
+            }
+            _ => None,
+        };
+        let unavailable_note = match meta {
+            Some(m) if final_check.is_none() => m.note.clone(),
+            _ => None,
+        }
+        .or_else(|| lead_unavailable.as_ref().map(|t| format!("the check `{default_cmd}` could not run: {t} is not installed. {}", verdict::CONFIGURE_HINT)));
+        let replayed = final_check.is_some() && meta.is_some_and(|m| m.source == verdict::SOURCE_REPLAY);
         let facts = verdict::TurnFacts {
             mode: self.mode(),
             error: out.stopped.as_deref().is_some_and(|s| s.starts_with("error")),
             files: files.clone(),
             applied: !out.applied.is_empty(),
-            has_check: !project.profiles.is_empty(),
+            has_check: !project.profiles.is_empty() || replayed,
             final_check,
             final_stale,
             lead_check: lead_check.as_ref(),
             stopped: out.stopped.as_deref(),
+            unavailable: unavailable_note.as_deref(),
         };
-        let (outcome, note) = verdict::decide(&facts);
+        let (outcome, mut note) = verdict::decide(&facts);
+        if let (true, Some(m), Some(c)) = (replayed && outcome == verdict::Outcome::NotVerified && !final_stale, meta, final_check) {
+            let failing: Vec<verdict::ReplayRun> = m.replay.iter().filter(|r| !r.candidate.passes()).cloned().collect();
+            if !failing.is_empty() && c.units.iter().any(|u| !u.ok) {
+                note = Some(replay::summary(false, &failing));
+            }
+        }
         let mut v = verdict::Verdict::new(outcome);
         if let Some(c) = final_check.or(lead_check.as_ref()) {
-            let command = project.profile(&c.profile).map(|p| std::iter::once(p.program.as_str()).chain(p.args.iter().map(|a| a.as_str())).collect::<Vec<_>>().join(" ")).unwrap_or_default();
+            let (command, source) = match meta {
+                Some(m) if final_check.is_some() => (m.command.clone(), m.source),
+                _ => (profile_command(&project, &c.profile), if project.is_configured(&c.profile) { verdict::SOURCE_CONFIGURED } else { verdict::SOURCE_DETECTED }),
+            };
             v = v.with_check(c, &command);
+            v.checks.source = source.into();
+            if let (Some(m), true) = (meta, final_check.is_some()) {
+                v.checks.replay = m.replay.clone();
+                v.checks.unavailable = m.unavailable.clone();
+            }
+        }
+        let missing = meta.and_then(|m| m.unavailable.clone()).filter(|_| final_check.is_none()).or(lead_unavailable);
+        if let Some(tool) = missing {
+            // No test ran: the detected check's runner could not start.
+            let command = meta.map(|m| m.command.clone()).unwrap_or(default_cmd);
+            v.checks = verdict::Checks { command, ran: false, source: verdict::SOURCE_DETECTED.into(), unavailable: Some(tool), ..Default::default() };
+            v.gates.clear();
+            v.evidence = "none".into();
         }
         if let Some(n) = note {
             v = v.with_note(n);
@@ -1488,6 +1585,59 @@ impl Session {
             v = v.with_proof(*status, report.clone());
         }
         v
+    }
+
+    /// The hand-back check of `ws`: the repository's configured check, else the
+    /// detected one. When the detected check cannot run (its tool or module is
+    /// missing) or there is none, the lead's own passing test runs are
+    /// replayed in the engine's build slot instead (`replay`). `(None, meta)`:
+    /// nothing could run, and `meta.note` says why (None: no check at all).
+    async fn final_check(&self, project: &Arc<Project>, ws: &WorkspaceState) -> Result<(Option<throng_engine::CheckResult>, CheckMeta)> {
+        let profile = project.default_profile().to_string();
+        let mut meta = CheckMeta { source: verdict::SOURCE_DETECTED, command: profile_command(project, &profile), ..Default::default() };
+        if project.profile(&profile).is_some() {
+            let r = self.inner.engine.check(project, ws, &profile, "session", Priority::Blocking, false).await?;
+            if project.is_configured(&profile) {
+                meta.source = verdict::SOURCE_CONFIGURED;
+                return Ok((Some(r), meta));
+            }
+            match self.unavailable_tool(project, &r, &meta.command).await {
+                None => return Ok((Some(r), meta)),
+                Some(tool) => {
+                    self.notice("warn", format!("the check `{}` could not run: {tool} is not installed", meta.command));
+                    meta.unavailable = Some(tool);
+                }
+            }
+        }
+        let commands = replay::pick(&self.inner.st.lock().agent_runs);
+        if commands.is_empty() {
+            let none = "and the agent ran no passing test command to replay";
+            meta.note = match &meta.unavailable {
+                Some(tool) => Some(format!("the check `{}` could not run: {tool} is not installed, {none}. {}", meta.command, verdict::CONFIGURE_HINT)),
+                None => throng_engine::detect::large_suite(&project.base.root).map(|why| format!("{why}, {none}. {}", verdict::CONFIGURE_HINT)),
+            };
+            return Ok((None, meta));
+        }
+        let n = commands.len();
+        self.notice("info", format!("replaying your agent's test run{} on the change: {}", if n == 1 { "" } else { "s" }, commands.join("; ")));
+        let (r, runs) = replay::replay(&self.inner.engine, project, ws, &commands, "session").await;
+        meta.source = verdict::SOURCE_REPLAY;
+        meta.command = commands.join("; ");
+        meta.replay = runs;
+        Ok((Some(r), meta))
+    }
+
+    /// The tool a detected check's runner needed and did not find, when the
+    /// untouched repository's run of the same check is missing it too: a
+    /// change that deletes a script the check runs is a failing change.
+    async fn unavailable_tool(&self, project: &Arc<Project>, r: &throng_engine::CheckResult, command: &str) -> Option<String> {
+        if r.ok {
+            return None;
+        }
+        let tool = r.units.iter().filter(|u| !u.ok).find_map(|u| crate::runner::unavailable(command, u.exit_code, &u.output))?;
+        let base = WorkspaceState::new(project.base.clone());
+        let b = self.inner.engine.check(project, &base, &r.profile, "session", Priority::Blocking, false).await.ok()?;
+        b.units.iter().any(|u| !u.ok && crate::runner::unavailable(command, u.exit_code, &u.output).is_some()).then_some(tool)
     }
 
     /// The proof gate for a turn starting now, when it applies: on in the
@@ -1778,6 +1928,9 @@ impl Session {
                 }
                 let before = self.workspace();
                 let r = self.file_tool(c).await;
+                if let Some(run) = replay::record(&cmd, &r.1) {
+                    self.inner.st.lock().agent_runs.push(run);
+                }
                 if mode == Mode::Plan {
                     self.inner.st.lock().ws = before;
                 }

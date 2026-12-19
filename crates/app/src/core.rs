@@ -904,13 +904,30 @@ impl Core {
 
     /// A check of a directory through the shared engine, with full per-test detail.
     pub async fn engine_check_full(&self, repo: &std::path::Path, profile: Option<&str>, agent: &str) -> Result<throng_engine::CheckResult> {
+        Ok(self.check_with_project(repo, profile, agent).await?.1)
+    }
+
+    async fn check_with_project(&self, repo: &std::path::Path, profile: Option<&str>, agent: &str) -> Result<(Arc<throng_engine::Project>, throng_engine::CheckResult)> {
         let base = throng_harness::repo::snapshot(repo, &self.engine.instance_dir())?;
         let name = repo.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
         let project = self.engine.open_project(&base, &name)?;
         self.engine.ensure_ready(&project).await?;
         let st = throng_engine::tree::WorkspaceState::new(project.base.clone());
         let prof = profile.unwrap_or(project.default_profile()).to_string();
-        self.engine.check_accept(&project, &st, &prof, agent, throng_engine::Priority::Blocking).await
+        let r = self.engine.check_accept(&project, &st, &prof, agent, throng_engine::Priority::Blocking).await?;
+        Ok((project, r))
+    }
+
+    /// A check of a directory, with where it came from (`configured`: the
+    /// repository's throng.toml, else `detected`) and, when a detected
+    /// check's runner could not start, the tool it is missing.
+    pub async fn engine_check_sourced(&self, repo: &std::path::Path, profile: Option<&str>, agent: &str) -> Result<(CheckBrief, CheckOrigin)> {
+        let (project, r) = self.check_with_project(repo, profile, agent).await?;
+        let command = project.profile(&r.profile).map(|p| std::iter::once(p.program.as_str()).chain(p.args.iter().map(|a| a.as_str())).collect::<Vec<_>>().join(" ")).unwrap_or_default();
+        let configured = project.is_configured(&r.profile);
+        let unavailable = if configured { None } else { r.units.iter().filter(|u| !u.ok).find_map(|u| throng_harness::runner::unavailable(&command, u.exit_code, &u.output)) };
+        let source = if configured { throng_harness::session::verdict::SOURCE_CONFIGURED } else { throng_harness::session::verdict::SOURCE_DETECTED };
+        Ok((CheckBrief::from(&r, agent), CheckOrigin { source, command, unavailable }))
     }
 
     pub async fn env_info(&self) -> Value {
@@ -941,6 +958,17 @@ impl Core {
             "detected": detected_model(reachable).await,
         })
     }
+}
+
+/// Where a check came from, for `throng check --json` and `throng_verify`.
+#[derive(Clone, Debug)]
+pub struct CheckOrigin {
+    /// configured | detected
+    pub source: &'static str,
+    /// The check's command line.
+    pub command: String,
+    /// The tool a detected check's runner needed and did not find.
+    pub unavailable: Option<String>,
 }
 
 /// What the app should start on when nothing is chosen: a key, a signed-in

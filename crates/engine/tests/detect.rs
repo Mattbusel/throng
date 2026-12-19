@@ -132,3 +132,85 @@ fn bare_pytest_files_are_detected() {
     let none = dir(&[("main.py", "print(1)")]);
     assert!(detect_profiles(none.path()).is_empty());
 }
+
+fn tree(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let d = tempfile::tempdir().unwrap();
+    for (n, c) in files {
+        let p = d.path().join(n);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, c).unwrap();
+    }
+    d
+}
+
+/// Django's shape: a package.json whose test script lints JavaScript, and
+/// Python's own runner in tests/runtests.py. The runner is the check.
+#[test]
+fn python_repo_with_a_package_json_uses_its_own_runner() {
+    let d = tree(&[
+        ("package.json", r#"{"scripts":{"test":"eslint ."}}"#),
+        ("setup.py", "from setuptools import setup\nsetup()\n"),
+        ("tests/runtests.py", "import sys\n"),
+        ("tests/test_sqlite.py", "DATABASES = {}\n"),
+        ("tests/basic/tests.py", "import unittest\n"),
+        ("pkg/__init__.py", ""),
+        ("pkg/models.py", ""),
+        ("pkg/static/admin.js", ""),
+    ]);
+    let p = detect_profiles(d.path());
+    assert_eq!(get(&p, "test").program, "python tests/runtests.py --settings=test_sqlite --parallel 1");
+    assert!(p.iter().all(|p| !p.program.starts_with("npm")), "{:?}", cmds(&p));
+    // A JavaScript project with a stray setup.py stays a node project.
+    let js = tree(&[("package.json", r#"{"scripts":{"test":"jest"}}"#), ("setup.py", ""), ("a.js", ""), ("b.ts", ""), ("c.js", "")]);
+    assert_eq!(detect_profiles(js.path())[0].program, "npm run test --silent");
+}
+
+/// SymPy's shape: bin/test is a Python script and the runner.
+#[test]
+fn sympy_bin_test_is_the_runner() {
+    let d = tree(&[("setup.py", ""), ("bin/test", "#!/usr/bin/env python\nimport sys\n"), ("pkg/tests/test_a.py", "def test_a():\n    assert True\n")]);
+    assert_eq!(detect_profiles(d.path())[0].program, "python bin/test");
+    // A shell bin/test is not a Python runner.
+    let sh = tree(&[("setup.py", ""), ("bin/test", "#!/bin/sh\nexit 0\n"), ("pytest.ini", "")]);
+    assert_eq!(detect_profiles(sh.path())[0].program, "python -m pytest -q");
+}
+
+/// A project configured for pytest keeps pytest, installed or not: when it is
+/// missing the check says so instead of silently running nothing.
+#[test]
+fn pytest_configured_projects_keep_pytest() {
+    for marker in [("pytest.ini", "[pytest]\n"), ("conftest.py", ""), ("pyproject.toml", "[tool.pytest.ini_options]\n")] {
+        let d = tree(&[marker, ("tests/test_a.py", "import unittest\n")]);
+        assert_eq!(detect_profiles(d.path())[0].program, "python -m pytest -q", "{}", marker.0);
+    }
+    let d = tree(&[("setup.py", ""), ("tests/test_a.py", "import pytest\n\ndef test_a():\n    assert True\n")]);
+    assert_eq!(detect_profiles(d.path())[0].program, "python -m pytest -q");
+}
+
+/// More than MAX_SUITE_FILES test files: no routine check, and a reason.
+#[test]
+fn a_large_python_suite_gets_no_routine_check() {
+    let d = tree(&[("setup.py", ""), ("tests/runtests.py", "")]);
+    for i in 0..=MAX_SUITE_FILES {
+        let p = d.path().join("tests").join(format!("app{}", i / 50)).join(format!("test_{i}.py"));
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, "").unwrap();
+    }
+    assert!(detect_profiles(d.path()).iter().all(|p| p.name != "test"));
+    let why = large_suite(d.path()).unwrap();
+    assert!(why.contains("python tests/runtests.py --parallel 1") && why.contains("too large"), "{why}");
+    let small = tree(&[("setup.py", ""), ("tests/runtests.py", ""), ("tests/test_a.py", "")]);
+    assert!(large_suite(small.path()).is_none());
+}
+
+#[test]
+fn parses_unittest_and_sympy() {
+    let c = parse_counts("........\nRan 72 tests in 1.234s\n\nOK (skipped=2)\n").unwrap();
+    assert_eq!((c.passed, c.failed, c.ignored), (70, 0, 2));
+    let c = parse_counts("Ran 5 tests in 0.01s\n\nFAILED (failures=1, errors=2)\n").unwrap();
+    assert_eq!((c.passed, c.failed), (2, 3));
+    let c = parse_counts("sympy/core/tests/test_a.py[4] ....  [OK]\n\n===== tests finished: 4 passed, in 0.10 seconds =====\n").unwrap();
+    assert_eq!((c.passed, c.failed), (4, 0));
+    let c = parse_counts("== tests finished: 3 passed, 1 failed, 1 exceptions, in 0.2 seconds ==\n").unwrap();
+    assert_eq!((c.passed, c.failed), (3, 2));
+}

@@ -317,6 +317,9 @@ pub struct Project {
     pub profiles: Vec<Profile>,
     /// OS sandbox level of the project's jobs.
     pub sandbox: sandbox::Level,
+    /// Profiles that come from the repository's `throng.toml` (the rest are
+    /// built in or detected).
+    configured: Vec<String>,
     dir: PathBuf,
     model: Mutex<Option<Arc<RustModel>>>,
     ready: tokio::sync::OnceCell<std::result::Result<(), String>>,
@@ -351,6 +354,12 @@ impl Project {
 
     pub fn default_profile(&self) -> &str {
         self.profiles.first().map(|p| p.name.as_str()).unwrap_or("test")
+    }
+
+    /// Does the profile come from the repository's `throng.toml` (a
+    /// configured check) rather than built-in Rust profiles or detection?
+    pub fn is_configured(&self, profile: &str) -> bool {
+        self.configured.iter().any(|c| c == profile)
     }
 
     fn free_capacity(&self) -> usize {
@@ -781,6 +790,9 @@ impl Engine {
             // Handled by the mutation module, not run as a command.
             profiles.push(p("mutation", &["test"]));
         }
+        // A throng.toml check is configured unless a built-in profile of the
+        // same name comes first (lookups take the first profile by name).
+        let configured: Vec<String> = read_custom_profiles(&base.root).into_iter().map(|p| p.name).filter(|n| !profiles.iter().any(|b| &b.name == n)).collect();
         profiles.extend(generic_profiles(&base.root, kind == ProjectKind::Rust));
         // Several throng processes (desktop app, terminal, MCP) can share one
         // data dir: the result cache is shared, build slots are per process.
@@ -816,6 +828,7 @@ impl Engine {
             kind,
             profiles,
             sandbox: level,
+            configured,
             dir,
             model: Mutex::new(None),
             ready: tokio::sync::OnceCell::new(),
@@ -2233,14 +2246,21 @@ struct CustomCheck {
 /// `throng.toml` at the repo root declares checks for any language:
 /// `[check.test] run = "npm test"  inputs = ["src/**", "package.json"]`.
 /// Custom `throng.toml` checks; when there are none and the project is not
-/// Rust, fall back to ecosystem detection.
+/// Rust, fall back to ecosystem detection (unless `THRONG_DETECT_CHECKS=0`).
 pub fn generic_profiles(root: &Path, rust: bool) -> Vec<Profile> {
     let v = read_custom_profiles(root);
-    if v.is_empty() && !rust {
+    if v.is_empty() && !rust && detection_enabled() {
         detect::detect_profiles(root)
     } else {
         v
     }
+}
+
+/// Check detection for repositories without a `throng.toml` check. On unless
+/// `THRONG_DETECT_CHECKS` is `0`, `off`, `false` or `no`: then only
+/// configured checks (and the agent's replayed test runs) verify a change.
+pub fn detection_enabled() -> bool {
+    !matches!(std::env::var("THRONG_DETECT_CHECKS").map(|v| v.trim().to_ascii_lowercase()).as_deref(), Ok("0" | "off" | "false" | "no"))
 }
 
 fn read_custom_profiles(root: &Path) -> Vec<Profile> {
