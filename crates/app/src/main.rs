@@ -3,7 +3,7 @@
 //!   throng                       in a terminal: a conversation with the lead agent on the current repo
 //!                                double-clicked: the desktop app
 //!   throng --resume [ID]         continue the latest (or a given) session on this repo
-//!   throng -p "goal" [--json]    one turn, no UI; exit 0 verified, 3 not verified, 1 error
+//!   throng -p "goal" [--json]    one turn, no UI; exit 0 verified or answered, 3 not verified/unchecked/no change, 1 error, 2 usage
 //!   throng doctor                what is installed, which model throng will use, how to fix gaps
 //!   throng app                   open the desktop app (builds with the `desktop` feature)
 //!   throng mcp                   MCP server on stdio (for Claude Code and other agents)
@@ -455,8 +455,30 @@ impl AppArgs {
     }
 }
 
+/// `-p ... --json` on a command line clap rejects: the run still ends with one
+/// JSON `result` line (a usage error, exit 2). Help and version output are not errors.
+fn json_usage_error(args: &[String], e: &clap::Error) -> Option<serde_json::Value> {
+    let print = args.iter().skip(1).any(|a| a == "-p" || a == "--print" || a.starts_with("--print="));
+    let json = args.iter().skip(1).any(|a| a == "--json");
+    if !(print && json && e.use_stderr()) {
+        return None;
+    }
+    let msg = e.to_string();
+    let first = msg.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("invalid arguments");
+    Some(headless::error_result(first.trim_start_matches("error: "), throng_harness::session::verdict::EXIT_USAGE, None))
+}
+
 fn main() {
-    let cli = Cli::parse();
+    let cli = match Cli::try_parse() {
+        Ok(c) => c,
+        Err(e) => {
+            let args: Vec<String> = std::env::args_os().map(|a| a.to_string_lossy().into_owned()).collect();
+            if let Some(r) = json_usage_error(&args, &e) {
+                println!("{r}");
+            }
+            e.exit()
+        }
+    };
     #[cfg(feature = "arena")]
     if let Some(Cmd::Arena { cmd }) = &cli.cmd {
         // The arena's own hidden job desktop, never the one throng shares.
@@ -498,6 +520,8 @@ fn main() {
     });
     #[cfg(not(feature = "desktop"))]
     let gui_code: Option<i32> = None;
+    // `-p --json` ends every run with one JSON `result` line, errors before the turn included.
+    let json_result = cli.print.is_some() && cli.json;
     let code = if let Some(c) = gui_code {
         c
     } else {
@@ -511,6 +535,12 @@ fn main() {
                     None => None,
                 };
                 let mut model = cli.model.as_deref().and_then(throng_harness::session::config::ModelSpec::parse);
+                // The interactive session needs a terminal: without one, say so
+                // in one plain line and exit 2 instead of drawing to nobody.
+                if repl && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                    eprintln!("throng: stdin is not a terminal, so there is no session to open. Run one task without a terminal with: throng -p \"<goal>\" (add --json for a machine-readable result)");
+                    return Ok(throng_harness::session::verdict::EXIT_USAGE);
+                }
                 if cli.print.is_some() || repl {
                     if let Some(m) = setup::ensure_model(cli.repo.as_deref(), model.as_ref())? {
                         model = Some(m);
@@ -603,6 +633,9 @@ fn main() {
             match res {
                 Ok(c) => c,
                 Err(e) => {
+                    if json_result {
+                        println!("{}", headless::error_result(&format!("{e:#}"), 1, None));
+                    }
                     eprintln!("throng: {e:#}");
                     1
                 }

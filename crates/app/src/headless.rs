@@ -1,13 +1,20 @@
 //! `throng -p "goal"`: one turn of the lead, no terminal UI. Prints the final
 //! answer (or, with `--json`, every session event as a JSON line and a final
-//! `result` line). Exit codes: 0 verified (or nothing to verify), 3 not
-//! verified, 1 error. This is what `throng ci` and the GitHub Action build on.
+//! `result` line whose `verdict` field is the turn's verdict, schema
+//! `throng.verdict/1`). Every run ends with exactly one `result` line under
+//! `--json`, errors included.
+//!
+//! Exit codes follow the verdict (`throng_harness::session::verdict`):
+//! 0 verified change, or an answer in ask/plan mode; 3 not verified, changed
+//! without a check, or no change (verified mode asks for a change); 1 error
+//! (no model, provider failure, bad arguments); 2 usage error.
 
 use crate::core::Core;
 use serde_json::json;
 use std::io::{IsTerminal, Read, Write};
 use std::path::PathBuf;
 use throng_harness::session::config::ModelSpec;
+use throng_harness::session::verdict::{self, Outcome, Verdict};
 use throng_harness::session::{Mode, Session, SessionEvent, SessionOptions, TurnOutcome};
 
 pub struct PrintArgs {
@@ -21,17 +28,40 @@ pub struct PrintArgs {
     pub repo: Option<PathBuf>,
 }
 
-/// Exit code for an outcome: 0 verified or nothing to verify, 3 not verified, 1 error.
+/// Exit code of a turn: its verdict's. A turn without a verdict (never from
+/// `Session::send`) exits 0 only when its change was verified.
 pub fn exit_code(o: &TurnOutcome) -> i32 {
-    if o.stopped.as_deref().map(|s| s.starts_with("error")).unwrap_or(false) {
-        return 1;
+    if let Some(v) = &o.verdict {
+        return v.exit_code;
     }
-    match o.verified {
-        Some(false) => 3,
-        Some(true) => 0,
-        None if o.stopped.is_some() && !o.pending.is_empty() => 3,
-        None => 0,
+    if o.stopped.as_deref().is_some_and(|s| s.starts_with("error")) {
+        return verdict::EXIT_ERROR;
     }
+    if o.verified == Some(true) {
+        verdict::EXIT_OK
+    } else {
+        verdict::EXIT_NOT_DONE
+    }
+}
+
+/// The `--json` result line of a run that ended without a turn (no model, bad
+/// arguments, the session could not open): an error verdict.
+pub fn error_result(message: &str, code: i32, model: Option<&ModelSpec>) -> serde_json::Value {
+    let mut v = Verdict::error(message, code);
+    if let Some(m) = model {
+        v.model = m.label();
+    }
+    json!({"type": "result", "exit_code": code, "error": message, "verdict": v})
+}
+
+/// Report an error that ends the run: the `--json` result line on stdout, the
+/// message on stderr. Returns the exit code.
+fn fail(json_out: bool, message: &str, code: i32, model: Option<&ModelSpec>) -> i32 {
+    if json_out {
+        println!("{}", error_result(message, code, model));
+    }
+    eprintln!("throng: {message}");
+    code
 }
 
 pub async fn run(data_dir: Option<PathBuf>, a: PrintArgs) -> anyhow::Result<i32> {
@@ -42,7 +72,7 @@ pub async fn run(data_dir: Option<PathBuf>, a: PrintArgs) -> anyhow::Result<i32>
         prompt = s;
     }
     if prompt.trim().is_empty() {
-        anyhow::bail!("-p needs a prompt (or - to read it from stdin)");
+        return Ok(fail(a.json, "-p needs a prompt (or - to read it from stdin)", verdict::EXIT_USAGE, a.model.as_ref()));
     }
     let core = Core::new(data_dir);
     let data = core.engine.config().data_dir.clone();
@@ -59,12 +89,7 @@ pub async fn run(data_dir: Option<PathBuf>, a: PrintArgs) -> anyhow::Result<i32>
     o.auto_approve = a.yes;
     let session = match Session::open(o, core.engine.clone(), core.sched.clone()).await {
         Ok(s) => s,
-        Err(e) => {
-            if a.json {
-                println!("{}", json!({"type": "result", "exit_code": 1, "error": format!("{e:#}")}));
-            }
-            return Err(e);
-        }
+        Err(e) => return Ok(fail(a.json, &format!("{e:#}"), verdict::EXIT_ERROR, a.model.as_ref())),
     };
     let mut rx = session.subscribe();
     let json_out = a.json;
@@ -110,17 +135,17 @@ pub async fn run(data_dir: Option<PathBuf>, a: PrintArgs) -> anyhow::Result<i32>
     match r {
         Ok(outcome) => {
             let code = exit_code(&outcome);
+            let v = outcome.verdict.clone();
+            if v.as_ref().is_some_and(|v| v.outcome == Outcome::UncheckedChange) {
+                eprintln!("throng: {}", verdict::ADD_CHECK_HINT);
+            }
             if a.json {
-                println!("{}", json!({"type": "result", "exit_code": code, "session": session.id(), "outcome": outcome, "cost": session.ledger()}));
+                println!("{}", json!({"type": "result", "exit_code": code, "session": session.id(), "outcome": outcome, "cost": session.ledger(), "verdict": v}));
             } else {
                 println!("{}", outcome.text.trim());
-                let verdict = match outcome.verified {
-                    Some(true) => outcome.verify_note.clone().filter(|n| n.starts_with("verified")).unwrap_or_else(|| "verified".to_string()),
-                    Some(false) => match &outcome.verify_note {
-                        Some(n) => format!("NOT verified ({n})"),
-                        None => "NOT verified".to_string(),
-                    },
-                    None => "no changes".to_string(),
+                let line = match &v {
+                    Some(v) => v.line(),
+                    None => format!("{} · ${:.4}", if outcome.verified == Some(true) { "verified" } else { "NOT verified" }, outcome.cost_usd),
                 };
                 let applied = if outcome.applied.is_empty() { String::new() } else { format!(" · applied {}", outcome.applied.join(", ")) };
                 let pending = if outcome.pending.is_empty() {
@@ -128,16 +153,11 @@ pub async fn run(data_dir: Option<PathBuf>, a: PrintArgs) -> anyhow::Result<i32>
                 } else {
                     format!(" · {} file(s) not applied (session {}; throng --resume {} to continue)", outcome.pending.len(), session.id(), session.id())
                 };
-                eprintln!("throng: {verdict}{applied}{pending} · ${:.4}{}", outcome.cost_usd, outcome.stopped.as_ref().map(|s| format!(" · stopped: {s}")).unwrap_or_default());
+                eprintln!("throng: {line}{applied}{pending}");
             }
             Ok(code)
         }
-        Err(e) => {
-            if a.json {
-                println!("{}", json!({"type": "result", "exit_code": 1, "error": format!("{e:#}")}));
-            }
-            Err(e)
-        }
+        Err(e) => Ok(fail(a.json, &format!("{e:#}"), verdict::EXIT_ERROR, a.model.as_ref())),
     }
 }
 
@@ -147,15 +167,21 @@ mod tests {
 
     #[test]
     fn exit_codes() {
+        // Without a verdict, only a verified change exits 0: a no-op does not.
         let mut o = TurnOutcome::default();
-        assert_eq!(exit_code(&o), 0);
+        assert_eq!(exit_code(&o), 3);
         o.verified = Some(true);
         assert_eq!(exit_code(&o), 0);
         o.verified = Some(false);
         assert_eq!(exit_code(&o), 3);
         o.stopped = Some("error: boom".into());
         assert_eq!(exit_code(&o), 1);
-        let o = TurnOutcome { stopped: Some("budget".into()), pending: vec!["a".into()], ..Default::default() };
-        assert_eq!(exit_code(&o), 3);
+        // The verdict decides when there is one.
+        for (out, code) in [(Outcome::NoChange, 3), (Outcome::Answered, 0), (Outcome::VerifiedChange, 0), (Outcome::Error, 1)] {
+            let o = TurnOutcome { verdict: Some(Box::new(Verdict::new(out))), ..Default::default() };
+            assert_eq!(exit_code(&o), code, "{out:?}");
+        }
+        let r = error_result("no model found", 1, None);
+        assert_eq!((r["type"].as_str(), r["exit_code"].as_i64(), r["verdict"]["outcome"].as_str()), (Some("result"), Some(1), Some("error")));
     }
 }

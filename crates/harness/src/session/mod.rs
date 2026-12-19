@@ -19,6 +19,7 @@ pub mod permission;
 pub mod routing;
 pub mod store;
 pub mod tools;
+pub mod verdict;
 
 use crate::agent::parse_text_calls;
 use crate::events::{AgentState, CheckBrief, SwarmEvent};
@@ -112,6 +113,12 @@ pub struct StatusInfo {
     pub cache_hit_pct: f64,
     pub pending_files: usize,
     pub turn_running: bool,
+    /// Tokens of every call so far (in, out, cache read and write).
+    #[serde(default)]
+    pub tokens: u64,
+    /// Who pays for the calls: claude-plan | chatgpt-plan | api | local.
+    #[serde(default)]
+    pub billed_to: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -134,6 +141,10 @@ pub struct TurnOutcome {
     pub stopped: Option<String>,
     pub steps: usize,
     pub cost_usd: f64,
+    /// The turn's verdict (outcome, exit code, checks, files, cost). Front
+    /// ends read it from the `session.turn` end event's `verdict` field.
+    #[serde(skip)]
+    pub verdict: Option<Box<verdict::Verdict>>,
 }
 
 /// Everything a front end renders. Serialized with a `type` tag.
@@ -142,8 +153,16 @@ pub struct TurnOutcome {
 pub enum SessionEvent {
     #[serde(rename = "session.started")]
     Started { session: String, repo: String, model: String, mode: Mode, resumed: bool, messages: usize },
+    /// phase: start or end. The end event carries the turn's verdict
+    /// (schema `throng.verdict/1`), an error verdict when the turn failed.
     #[serde(rename = "session.turn")]
-    Turn { phase: String, text: String, outcome: Option<TurnOutcome> },
+    Turn {
+        phase: String,
+        text: String,
+        outcome: Option<TurnOutcome>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        verdict: Option<Box<verdict::Verdict>>,
+    },
     /// phase: delta (streamed text) or final (the whole message).
     #[serde(rename = "session.message")]
     Message { phase: String, role: String, text: String },
@@ -229,6 +248,8 @@ struct State {
     last_prompt_tokens: u64,
     turn_running: bool,
     title: String,
+    /// The last check the lead ran itself in the current turn.
+    lead_check: Option<CheckBrief>,
 }
 
 struct Inner {
@@ -470,6 +491,7 @@ impl Session {
                 last_prompt_tokens: 0,
                 turn_running: false,
                 title,
+                lead_check: None,
             }),
             turn_lock: tokio::sync::Mutex::new(()),
             cancel: Mutex::new(Token::default()),
@@ -647,6 +669,8 @@ impl Session {
             cache_hit_pct: if es.requests > 0 { served as f64 / es.requests as f64 * 100.0 } else { 0.0 },
             pending_files: st.ws.overlay.len(),
             turn_running: st.turn_running,
+            tokens: st.ledger.total.tokens(),
+            billed_to: cost::billed_to(&lead.provider).to_string(),
         }
     }
 
@@ -746,7 +770,9 @@ impl Session {
         let over = p.price_in.zip(p.price_out);
         let (usd, total, budget) = {
             let mut st = self.inner.st.lock();
-            let usd = st.ledger.record(agent, &spec.provider, &spec.model, &resp.usage, over);
+            // Plan lanes report what the call cost at list price (`total_cost_usd`).
+            let reported = cost::plan_lane_model(&spec.provider, &spec.model).and_then(|_| resp.raw.as_ref()?.get("total_cost_usd")?.as_f64());
+            let usd = st.ledger.record_reported(agent, &spec.provider, &spec.model, &resp.usage, over, reported);
             if agent == "lead" && resp.usage.prompt_tokens() > 0 {
                 st.last_prompt_tokens = resp.usage.prompt_tokens() + resp.usage.output_tokens;
             }
@@ -1056,18 +1082,20 @@ impl Session {
         let cancel = Token::default();
         *self.inner.cancel.lock() = cancel.clone();
         self.inner.st.lock().turn_running = true;
-        self.emit(SessionEvent::Turn { phase: "start".into(), text: text.to_string(), outcome: None });
+        self.emit(SessionEvent::Turn { phase: "start".into(), text: text.to_string(), outcome: None, verdict: None });
         let r = self.turn(text, &cancel).await;
         self.inner.st.lock().turn_running = false;
         match &r {
             Ok(o) => {
-                self.emit(SessionEvent::Turn { phase: "end".into(), text: o.text.clone(), outcome: Some(o.clone()) });
+                self.emit(SessionEvent::Turn { phase: "end".into(), text: o.text.clone(), outcome: Some(o.clone()), verdict: o.verdict.clone() });
                 let ledger = self.inner.st.lock().ledger.clone();
                 self.inner.store.append(&Entry::Cost { ledger });
             }
             Err(e) => {
                 self.notice("error", format!("{e:#}"));
-                self.emit(SessionEvent::Turn { phase: "end".into(), text: String::new(), outcome: None });
+                let mut v = verdict::Verdict::error(format!("{e:#}"), verdict::EXIT_ERROR);
+                v.model = self.model("lead").label();
+                self.emit(SessionEvent::Turn { phase: "end".into(), text: String::new(), outcome: None, verdict: Some(Box::new(v)) });
             }
         }
         self.emit_status();
@@ -1083,7 +1111,12 @@ impl Session {
         if let Err(e) = self.refresh_base().await {
             self.notice("warn", format!("could not re-read the repo: {e:#}"));
         }
-        let cost0 = self.inner.st.lock().ledger.usd();
+        let t_start = Instant::now();
+        let (cost0, tally0) = {
+            let mut st = self.inner.st.lock();
+            st.lead_check = None;
+            (st.ledger.usd(), st.ledger.total.clone())
+        };
         let (ws0, title_empty) = {
             let st = self.inner.st.lock();
             (st.ws.clone(), st.title.is_empty())
@@ -1370,7 +1403,47 @@ impl Session {
         }
         self.persist_pending();
         out.cost_usd = self.inner.st.lock().ledger.usd() - cost0;
+        let stale = matches!((&last_check, out.stopped.is_some()), (Some(c), true) if !throng_engine::tree::hex(&ws.id()).starts_with(&c.state_id));
+        out.verdict = Some(Box::new(self.turn_verdict(&out, last_check.as_ref(), stale, &tally0, t_start.elapsed().as_millis() as u64)));
         Ok(out)
+    }
+
+    /// The verdict of a finished turn: outcome and exit code from what the
+    /// turn changed and what the checks found, plus files, checks and cost.
+    fn turn_verdict(&self, out: &TurnOutcome, final_check: Option<&CheckBrief>, final_stale: bool, tally0: &cost::Tally, duration_ms: u64) -> verdict::Verdict {
+        let (project, lead_check, spent) = {
+            let st = self.inner.st.lock();
+            (st.project.clone(), st.lead_check.clone(), st.ledger.total.since(tally0))
+        };
+        let lead = self.model("lead");
+        let mut files: Vec<String> = out.changed.iter().chain(&out.applied).chain(&out.pending).cloned().collect();
+        files.sort();
+        files.dedup();
+        let facts = verdict::TurnFacts {
+            mode: self.mode(),
+            error: out.stopped.as_deref().is_some_and(|s| s.starts_with("error")),
+            files: files.clone(),
+            applied: !out.applied.is_empty(),
+            has_check: !project.profiles.is_empty(),
+            final_check,
+            final_stale,
+            lead_check: lead_check.as_ref(),
+            stopped: out.stopped.as_deref(),
+        };
+        let (outcome, note) = verdict::decide(&facts);
+        let mut v = verdict::Verdict::new(outcome);
+        if let Some(c) = final_check.or(lead_check.as_ref()) {
+            let command = project.profile(&c.profile).map(|p| std::iter::once(p.program.as_str()).chain(p.args.iter().map(|a| a.as_str())).collect::<Vec<_>>().join(" ")).unwrap_or_default();
+            v = v.with_check(c, &command);
+        }
+        if let Some(n) = note {
+            v = v.with_note(n);
+        }
+        v.files_changed = files;
+        v.cost = verdict::Cost::from_tally(&spent, cost::billed_to(&lead.provider));
+        v.model = lead.label();
+        v.duration_ms = duration_ms;
+        v
     }
 
     /// Locked policy: drop changes to existing test files from the session's
@@ -1500,6 +1573,7 @@ impl Session {
             bus: self.inner.bus.clone(),
             emit: Arc::new(move |e| {
                 if let SwarmEvent::Check { check, .. } = e {
+                    me.inner.st.lock().lead_check = Some(check.clone());
                     me.emit(SessionEvent::Check { check, source: "lead".into() });
                 }
             }),

@@ -364,7 +364,12 @@ pub fn vault_read(repo: PathBuf, path: &str, data_dir: Option<PathBuf>) -> anyho
 pub fn stats(repo: PathBuf, json_out: bool, data_dir: Option<PathBuf>) -> anyhow::Result<i32> {
     let dir = data_dir.unwrap_or_else(throng_engine::default_data_dir);
     let k = throng_harness::knowledge::Knowledge::open(&dir, &repo);
-    let view = k.cost_curve_view();
+    let mut view = k.cost_curve_view();
+    // Who pays for each provider kind: plan lanes (Claude Code on a Claude
+    // plan) show list-price equivalents billed to the plan.
+    let billed: serde_json::Map<String, serde_json::Value> =
+        view["models"].as_object().into_iter().flatten().map(|(kind, _)| (kind.clone(), serde_json::json!(throng_harness::session::cost::billed_to(kind)))).collect();
+    view["billed_to"] = serde_json::Value::Object(billed);
     if json_out {
         println!("{}", serde_json::to_string_pretty(&view)?);
         return Ok(0);
@@ -385,8 +390,15 @@ pub fn stats(repo: PathBuf, json_out: bool, data_dir: Option<PathBuf>) -> anyhow
     }
     if let Some(models) = view["models"].as_object() {
         for (kind, ms) in models {
+            let b = throng_harness::session::cost::billed_to(kind);
             for (m, st) in ms.as_object().into_iter().flatten() {
-                println!("  {kind:<9} {m:<40} {} attempts {} verified  {} tokens  ${:.4}", st["attempts"], st["verified"], st["tokens"], st["cost_usd"].as_f64().unwrap_or(0.0));
+                println!(
+                    "  {kind:<9} {m:<40} {} attempts {} verified  {} tokens  {}",
+                    st["attempts"],
+                    st["verified"],
+                    st["tokens"],
+                    throng_harness::session::cost::usd_label(st["cost_usd"].as_f64().unwrap_or(0.0), b)
+                );
             }
         }
     }

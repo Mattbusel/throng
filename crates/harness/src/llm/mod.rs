@@ -259,6 +259,11 @@ impl ProviderConfig {
 }
 
 pub fn build_provider(cfg: &ProviderConfig) -> Result<Arc<dyn Provider>> {
+    // A registered instance stands in for its kind, built-in kinds included,
+    // so tests can script a `claude-code` lane without a Claude Code process.
+    if let Some(p) = registered(&cfg.kind) {
+        return Ok(p);
+    }
     Ok(match cfg.kind.as_str() {
         "ollama" => Arc::new(ollama::Ollama::new(cfg.base_url.clone())),
         "openai" => Arc::new(openai::OpenAi::new(cfg.base_url.clone(), cfg.api_key.clone(), cfg.price_in.zip(cfg.price_out))?),
@@ -271,7 +276,6 @@ pub fn build_provider(cfg: &ProviderConfig) -> Result<Arc<dyn Provider>> {
             let headers = p.headers.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
             Arc::new(openai::OpenAi::with_options(p.name, p.resolve_base(cfg), key, cfg.price_in.zip(cfg.price_out), headers))
         }
-        k if registered(k).is_some() => registered(k).unwrap(),
         k => anyhow::bail!("unknown provider kind '{k}' (use ollama, openai, anthropic, gemini or claude-code)"),
     })
 }

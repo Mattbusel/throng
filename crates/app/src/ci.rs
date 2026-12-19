@@ -13,7 +13,9 @@
 //! and `workflow_dispatch` / `repository_dispatch` with a goal.
 //!
 //! Exit codes: 0 verified (or nothing to do), 3 no verified change, 1 error.
-//! stdout carries one JSON summary; progress goes to stderr.
+//! stdout carries one JSON summary with a `verdict` field (schema
+//! `throng.verdict/1`, see `throng_harness::session::verdict`); progress goes
+//! to stderr.
 
 use crate::core::Core;
 use anyhow::{anyhow, bail, Context, Result};
@@ -25,6 +27,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use throng_harness::events::{AgentState, SwarmEvent};
+use throng_harness::session::cost::{billed_to, plan_note};
+use throng_harness::session::verdict::{self, Verdict};
 use throng_harness::SwarmResult;
 
 pub const EXIT_VERIFIED: i32 = 0;
@@ -797,6 +801,12 @@ pub struct Outcome {
     pub false_done_caught: usize,
     /// The worker models, cheapest first, when a cost ladder ran.
     pub ladder: Vec<String>,
+    /// Uncached prompt tokens and cache reads, part of `tokens`.
+    pub input_tokens: u64,
+    pub cache_read_tokens: u64,
+    /// The engine's final check, for the verdict.
+    #[serde(skip)]
+    pub check_brief: Option<throng_harness::events::CheckBrief>,
 }
 
 impl Outcome {
@@ -821,6 +831,35 @@ impl Outcome {
             done_claims: r.done_claims,
             false_done_caught: r.false_done_caught,
             ladder: vec![],
+            input_tokens: r.input_tokens,
+            cache_read_tokens: r.cache_read_tokens,
+            check_brief: r.verified.clone(),
+        }
+    }
+
+    /// The run's verdict: verified_change when the engine verified the
+    /// change, not_verified when a change failed its check, no_change when
+    /// no change came back. Plan-billed runs (Claude Code on a Claude plan)
+    /// report a list-price equivalent.
+    pub fn verdict(&self, p: &ProviderPick) -> Verdict {
+        let files = self.patch.as_deref().map(verdict::files_in_patch).unwrap_or_default();
+        let cost = verdict::Cost {
+            tokens_in: self.input_tokens,
+            // A swarm reports one total: output and cache writes are what is left of it.
+            tokens_out: self.tokens.saturating_sub(self.input_tokens + self.cache_read_tokens),
+            cache_read: self.cache_read_tokens,
+            cache_write: 0,
+            usd_list_equivalent: self.cost_usd,
+            billed_to: billed_to(&p.kind).to_string(),
+        };
+        verdict::for_swarm(self.verified, self.check_brief.as_ref(), files, cost, &format!("{}/{}", p.kind, p.model), self.wall_ms)
+    }
+
+    /// "$0.84 list-price equivalent, billed to your Claude plan" or "$0.84".
+    fn cost_words(&self, p: &ProviderPick) -> String {
+        match plan_note(billed_to(&p.kind)) {
+            Some(n) => format!("${:.2} {n}", self.cost_usd),
+            None => format!("${:.2}", self.cost_usd),
         }
     }
 
@@ -839,14 +878,17 @@ impl Outcome {
         let gates = if self.gates.is_empty() { "test".to_string() } else { format!("test, {}", self.gates.join(", ")) };
         let run = run_url.map(|u| format!("\n| Run log | {u} |")).unwrap_or_default();
         let (msg, color) = crate::badge::message(self.verified, self.tests_passed, self.tests_failed, self.units);
+        let v = self.verdict(p);
         format!(
-            "### Verification receipt\n\n{}\n\n| | |\n|---|---|\n| Tests | {tests} |\n| Gate | {gates} |\n| Workers | {} started, {} verified; false \"done\" caught: {} of {} |\n| Models | {models} |\n| Cost | ${:.2}, {} tokens, {} |{run}\n\n{}",
+            "### Verification receipt\n\n{}\n\n| | |\n|---|---|\n| Verdict | `{}` (exit {}) |\n| Tests | {tests} |\n| Gate | {gates} |\n| Workers | {} started, {} verified; false \"done\" caught: {} of {} |\n| Models | {models} |\n| Cost | {}, {} tokens, {} |{run}\n\n{}",
             crate::badge::static_markdown(&msg, color),
+            v.outcome.as_str(),
+            v.exit_code,
             self.agents,
             self.verified_agents,
             self.false_done_caught,
             self.done_claims,
-            self.cost_usd,
+            self.cost_words(p),
             thousands(self.tokens),
             duration(self.wall_ms),
             BADGE_LINE
@@ -855,13 +897,13 @@ impl Outcome {
 
     fn stats(&self, p: &ProviderPick) -> String {
         format!(
-            "Agents: {} ({} verified; false \"done\" caught: {} of {}). Tokens: {}. Cost: ${:.2} ({} {}). Time: {}.",
+            "Agents: {} ({} verified; false \"done\" caught: {} of {}). Tokens: {}. Cost: {} ({} {}). Time: {}.",
             self.agents,
             self.verified_agents,
             self.false_done_caught,
             self.done_claims,
             thousands(self.tokens),
-            self.cost_usd,
+            self.cost_words(p),
             p.kind,
             p.model,
             duration(self.wall_ms)
@@ -1134,7 +1176,8 @@ pub async fn run(args: CiArgs, data_dir: Option<PathBuf>) -> Result<i32> {
                 let run_line = ctx.run_url().map(|u| format!("\n\nRun log: {u}")).unwrap_or_default();
                 let _ = gh.comment(n, &format!("throng stopped with an error: {}{run_line}", clip(&format!("{e:#}"), 600))).await;
             }
-            emit(&json!({"status": "error", "error": format!("{e:#}")}));
+            let msg = format!("{e:#}");
+            emit(&json!({"status": "error", "error": msg, "exit_code": EXIT_ERROR, "verdict": Verdict::error(&msg, EXIT_ERROR)}));
             Err(e)
         }
     }
@@ -1227,6 +1270,7 @@ async fn execute(ctx: &Ctx, gh: &Gh, mut task: Task, branch: &str, data_dir: Opt
     let out = run_swarm(&ctx.workspace, &task, &ctx.cfg, &prov, data_dir).await?;
     let web = format!("{}/{}", ctx.server, ctx.repo);
     let published = publish(gh, &git, &task, &out, &base, branch, &prov, ctx.run_url().as_deref(), &web).await?;
+    let verdict = out.verdict(&prov);
     let code = if out.verified { EXIT_VERIFIED } else { EXIT_NOT_VERIFIED };
     if ctx.report {
         let rec = run_record(ctx, &task, &prov, &out, &published);
@@ -1259,6 +1303,7 @@ async fn execute(ctx: &Ctx, gh: &Gh, mut task: Task, branch: &str, data_dir: Opt
         "provider": prov.kind,
         "model": prov.model,
         "exit_code": code,
+        "verdict": verdict,
     });
     write_outputs(&summary);
     emit(&summary);
@@ -1644,11 +1689,33 @@ mod tests {
             done_claims: 3,
             false_done_caught: 1,
             ladder: vec!["claude-code/haiku".into(), "claude-code/sonnet".into()],
+            input_tokens: 100_000,
+            cache_read_tokens: 20_000,
+            check_brief: None,
         }
     }
 
     fn prov() -> ProviderPick {
         ProviderPick { kind: "claude-code".into(), model: "sonnet".into(), source: "CLAUDE_CODE_OAUTH_TOKEN".into() }
+    }
+
+    #[test]
+    fn verdict_follows_the_swarm_and_bills_the_plan() {
+        let v = outcome(true).verdict(&prov());
+        assert_eq!((v.outcome.as_str(), v.exit_code), ("verified_change", EXIT_VERIFIED));
+        assert_eq!(v.files_changed, vec!["lib.rs".to_string()]);
+        // The plan pays unless Claude Code would bill a key or a cloud provider from this environment.
+        assert_eq!(v.cost.billed_to, billed_to("claude-code"));
+        assert_eq!((v.cost.tokens_in, v.cost.cache_read, v.cost.tokens_out), (100_000, 20_000, 3_456));
+        assert!((v.cost.usd_list_equivalent - 0.8421).abs() < 1e-9);
+        assert_eq!(v.model, "claude-code/sonnet");
+        let v = outcome(false).verdict(&prov());
+        assert_eq!((v.outcome.as_str(), v.exit_code), ("not_verified", EXIT_NOT_VERIFIED));
+        let none = Outcome { patch: None, ..outcome(false) };
+        assert_eq!(none.verdict(&prov()).outcome.as_str(), "no_change");
+        let api = ProviderPick { kind: "anthropic".into(), model: "claude-sonnet-5-5".into(), source: "ANTHROPIC_API_KEY".into() };
+        assert_eq!(outcome(true).verdict(&api).cost.billed_to, "api");
+        assert!(!outcome(true).receipt(&api, None).contains("billed to your"));
     }
 
     #[tokio::test]
@@ -1684,7 +1751,9 @@ mod tests {
         assert!(body.contains("| Gate | test, secrets ok |"), "{body}");
         assert!(body.contains("| Workers | 3 started, 2 verified; false \"done\" caught: 1 of 3 |"), "{body}");
         assert!(body.contains("claude-code/haiku, then claude-code/sonnet"), "{body}");
-        assert!(body.contains("| Cost | $0.84, 123,456 tokens, 6m 12s |"), "{body}");
+        let plan = plan_note(billed_to("claude-code")).map(|n| format!(" {n}")).unwrap_or_default();
+        assert!(body.contains(&format!("| Cost | $0.84{plan}, 123,456 tokens, 6m 12s |")), "{body}");
+        assert!(body.contains("| Verdict | `verified_change` (exit 0) |"), "{body}");
         assert!(body.contains("| Run log | https://github.com/o/r/actions/runs/1 |"), "{body}");
         assert!(body.contains("Verified by [throng](https://github.com/Mattbusel/throng)"), "{body}");
         assert!(body.contains("[![verified by throng: 41/41 tests](https://img.shields.io/badge/verified%20by%20throng-41%2F41%20tests-2ea44f)](https://github.com/Mattbusel/throng)"), "{body}");

@@ -137,10 +137,16 @@ fn ago(ms: u64) -> String {
 
 fn status_bits(st: &StatusInfo) -> String {
     let mut parts = vec![st.model.clone(), st.mode.clone(), format!("ctx {:.0}%", st.context_pct)];
+    let plan = throng_harness::session::cost::plan_note(&st.billed_to).map(|n| format!(" {n}")).unwrap_or_default();
+    // "$0.0012 of $5.00 list-price equivalent, billed to your Claude plan":
+    // the budget follows the amount, the plan note ends the part.
     parts.push(match st.budget_usd {
-        Some(b) => format!("${:.4} of ${b:.2}", st.cost_usd),
-        None => format!("${:.4}", st.cost_usd),
+        Some(b) => format!("${:.4} of ${b:.2}{plan}", st.cost_usd),
+        None => format!("${:.4}{plan}", st.cost_usd),
     });
+    if st.tokens > 0 {
+        parts.push(format!("{} tok", throng_harness::session::cost::thousands(st.tokens)));
+    }
     if st.agents_running > 0 {
         parts.push(format!("{} agents", st.agents_running));
     }
@@ -463,9 +469,10 @@ impl View {
                 }
             }
             SessionEvent::Status { status } => self.status = status,
-            SessionEvent::Cost { usd, budget_usd, .. } => {
+            SessionEvent::Cost { usd, budget_usd, tokens, .. } => {
                 self.status.cost_usd = usd;
                 self.status.budget_usd = budget_usd;
+                self.status.tokens = tokens;
             }
             SessionEvent::Permission { id, kind, detail } => {
                 self.end_text();
@@ -1028,5 +1035,21 @@ impl Tui {
             }
             Err(e) => println!("{RED}{e:#}{RESET}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_line_labels_plan_billed_spend_after_the_budget() {
+        let st =
+            StatusInfo { model: "claude-code/haiku".into(), mode: "verified".into(), cost_usd: 0.0012, budget_usd: Some(5.0), tokens: 6951, billed_to: "claude-plan".into(), ..Default::default() };
+        let s = status_bits(&st);
+        assert!(s.contains("$0.0012 of $5.00 list-price equivalent, billed to your Claude plan"), "{s}");
+        assert!(s.contains("6,951 tok"), "{s}");
+        let api = StatusInfo { cost_usd: 0.5, billed_to: "api".into(), ..Default::default() };
+        assert!(!status_bits(&api).contains("billed to"), "{}", status_bits(&api));
     }
 }
