@@ -1,0 +1,539 @@
+//! Checks that work on real repositories, through the real binary:
+//! `throng -p --json` with a scripted lead (`THRONG_TEST_SCRIPT`) on three
+//! fixture shapes measured on SWE-bench Verified tasks:
+//!
+//! - Django-like: a `package.json` whose test script runs a linter that is
+//!   not installed, and Python's own runner in `tests/runtests.py`.
+//! - SymPy-like: the project's runner is `bin/test`, and the Python on PATH
+//!   has no pytest.
+//! - pytest-missing: a repository configured for pytest whose Python has no
+//!   pytest.
+//!
+//! "No pytest" is real: those runs put a fresh virtual environment without
+//! pytest first on PATH. The Django-like package is "installed" the way a
+//! SWE-bench checkout installs Django (editable, pointing at the user's
+//! checkout): PYTHONPATH names the repository, and its runtests.py, like
+//! Django's, does not add the repository to sys.path itself.
+
+use serde_json::{json, Value};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+const EXE: &str = env!("CARGO_BIN_EXE_throng");
+const MODEL: &str = "mock-realrepo/lead";
+
+fn python_available() -> bool {
+    Command::new("python").args(["-c", "import sys; assert sys.version_info >= (3, 8)"]).output().map(|o| o.status.success()).unwrap_or(false)
+}
+
+macro_rules! need_python {
+    () => {
+        if !python_available() {
+            if std::env::var_os("CI").is_some() {
+                panic!("CI must have python 3.8+ on PATH");
+            }
+            println!("skipped: python is not available");
+            return;
+        }
+    };
+}
+
+// ------------------------------------------------------------------ fixtures
+
+const DJANGO_RUNTESTS: &str = r#"import os, sys, unittest
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+labels = [a for a in sys.argv[1:] if not a.startswith("-") and not a.isdigit()]
+loader = unittest.TestLoader()
+suite = unittest.TestSuite()
+for start in ([os.path.join(HERE, l) for l in labels] or [HERE]):
+    suite.addTests(loader.discover(start, pattern="tests.py", top_level_dir=HERE))
+import djlike
+print("Testing against djlike installed in", os.path.dirname(os.path.abspath(djlike.__file__)))
+result = unittest.TextTestRunner(verbosity=1).run(suite)
+sys.exit(0 if result.wasSuccessful() else 1)
+"#;
+
+const DJANGO_TESTS: &str = "import unittest\n\nfrom djlike.calc import add\n\n\nclass AddTests(unittest.TestCase):\n    def test_zero(self):\n        self.assertEqual(add(2, 0), 2)\n\n    def test_sum(self):\n        self.assertEqual(add(2, 3), 5)\n";
+
+const SYMPY_BIN_TEST: &str = r#"#!/usr/bin/env python
+import importlib, os, sys, time, traceback
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+args = [a.replace("\\", "/") for a in sys.argv[1:] if not a.startswith("-")]
+files = []
+for d, _, names in os.walk(os.path.join(ROOT, "mypkg")):
+    for n in sorted(names):
+        if n.startswith("test_") and n.endswith(".py"):
+            rel = os.path.relpath(os.path.join(d, n), ROOT).replace(os.sep, "/")
+            if not args or any(a in rel for a in args):
+                files.append(rel)
+t0 = time.time()
+passed = failed = exc = 0
+reports = []
+for rel in sorted(files):
+    mod = importlib.import_module(rel[:-3].replace("/", "."))
+    tests = [getattr(mod, n) for n in sorted(dir(mod)) if n.startswith("test_") and callable(getattr(mod, n))]
+    marks = ""
+    for t in tests:
+        try:
+            t()
+            passed += 1
+            marks += "."
+        except AssertionError:
+            failed += 1
+            marks += "F"
+            reports.append((rel, t.__name__, traceback.format_exc()))
+        except Exception:
+            exc += 1
+            marks += "E"
+            reports.append((rel, t.__name__, traceback.format_exc()))
+    print("%s[%d] %s  %s" % (rel, len(tests), marks, "[FAIL]" if ("F" in marks or "E" in marks) else "[OK]"))
+for rel, name, tb in reports:
+    print("_" * 60)
+    print((" %s:%s " % (rel, name)).center(60, "_"))
+    print(tb)
+parts = ["%d passed" % passed] + (["%d failed" % failed] if failed else []) + (["%d exceptions" % exc] if exc else [])
+print((" tests finished: %s, in %.2f seconds " % (", ".join(parts), time.time() - t0)).center(78, "="))
+sys.exit(1 if failed or exc else 0)
+"#;
+
+struct Fixture {
+    _tmp: tempfile::TempDir,
+    root: PathBuf,
+    repo: PathBuf,
+    /// Prepended to PATH for throng (a Python without pytest), if any.
+    path_first: Option<PathBuf>,
+    env: Vec<(String, String)>,
+}
+
+fn write(base: &Path, files: &[(&str, &str)]) {
+    for (n, c) in files {
+        let p = base.join(n);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, c).unwrap();
+    }
+}
+
+impl Fixture {
+    fn new(files: &[(&str, &str)]) -> Fixture {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        let repo = root.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        write(&repo, files);
+        std::fs::create_dir_all(root.join("home")).unwrap();
+        std::fs::write(root.join("home").join("config.toml"), "").unwrap();
+        Fixture { _tmp: tmp, root, repo, path_first: None, env: vec![] }
+    }
+
+    /// Django's shape. `js` extra JavaScript files make it look like a node
+    /// project to detection (as the measured Django checkout did to 0.6).
+    fn django(js: usize) -> Fixture {
+        let mut files: Vec<(String, String)> = vec![
+            ("package.json".into(), r#"{"name": "djlike", "scripts": {"test": "eslint ."}}"#.into()),
+            ("setup.py".into(), "from setuptools import setup\nsetup(name='djlike')\n".into()),
+            ("djlike/__init__.py".into(), String::new()),
+            ("djlike/calc.py".into(), "def add(a, b):\n    return a - b\n".into()),
+            ("djlike/static/admin.js".into(), "// admin\n".into()),
+            ("tests/runtests.py".into(), DJANGO_RUNTESTS.into()),
+            ("tests/test_sqlite.py".into(), "DATABASES = {}\n".into()),
+            ("tests/calc_tests/__init__.py".into(), String::new()),
+            ("tests/calc_tests/tests.py".into(), DJANGO_TESTS.into()),
+        ];
+        for i in 0..js {
+            files.push((format!("djlike/static/extra{i}.js"), "// js\n".into()));
+        }
+        let refs: Vec<(&str, &str)> = files.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+        let mut f = Fixture::new(&refs);
+        // Installed in editable mode: the package resolves to the user's checkout.
+        let repo = f.repo.to_string_lossy().to_string();
+        f.env.push(("PYTHONPATH".into(), repo));
+        f
+    }
+
+    fn sympy() -> Fixture {
+        let mut f = Fixture::new(&[
+            ("setup.py", "from setuptools import setup\nsetup(name='mypkg')\n"),
+            ("bin/test", SYMPY_BIN_TEST),
+            ("mypkg/__init__.py", ""),
+            ("mypkg/calc.py", "def add(a, b):\n    return a - b\n"),
+            ("mypkg/tests/__init__.py", ""),
+            ("mypkg/tests/test_calc.py", "from mypkg.calc import add\n\n\ndef test_zero():\n    assert add(2, 0) == 2\n\n\ndef test_sum():\n    assert add(2, 3) == 5\n"),
+        ]);
+        f.without_pytest();
+        f
+    }
+
+    fn pytest_missing() -> Fixture {
+        let mut f = Fixture::new(&[
+            ("pytest.ini", "[pytest]\n"),
+            ("calc.py", "def add(a, b):\n    return a - b\n"),
+            ("tests/test_calc.py", "from calc import add\n\n\ndef test_zero():\n    assert add(2, 0) == 2\n"),
+        ]);
+        f.without_pytest();
+        f
+    }
+
+    /// Put a fresh virtual environment (no pytest, no pip) first on PATH.
+    fn without_pytest(&mut self) {
+        let venv = self.root.join("nopytest");
+        let o = Command::new("python").args(["-m", "venv", "--without-pip"]).arg(&venv).output().unwrap();
+        assert!(o.status.success(), "python -m venv failed: {}", String::from_utf8_lossy(&o.stderr));
+        let bin = venv.join(if cfg!(windows) { "Scripts" } else { "bin" });
+        let py = bin.join(if cfg!(windows) { "python.exe" } else { "python" });
+        let probe = Command::new(&py).args(["-c", "import pytest"]).output().unwrap();
+        assert!(!probe.status.success(), "the fixture venv must not have pytest");
+        self.path_first = Some(bin);
+    }
+
+    fn config(&self, text: &str) {
+        std::fs::write(self.root.join("home").join("config.toml"), text).unwrap();
+    }
+
+    /// throng, isolated from the user's config, data and keys.
+    fn throng(&self) -> Command {
+        let sp = self.root.join("script.json");
+        let mut c = Command::new(EXE);
+        c.current_dir(&self.repo)
+            .env("THRONG_HOME", self.root.join("home").join("data"))
+            .env("THRONG_CONFIG", self.root.join("home").join("config.toml"))
+            .env("THRONG_CLAUDE", self.root.join("no-claude").join(if cfg!(windows) { "claude.exe" } else { "claude" }))
+            .env("OLLAMA_HOST", "127.0.0.1:9")
+            .env("CLAUDE_CONFIG_DIR", self.root.join("no-claude"))
+            .env("THRONG_TEST_SCRIPT", &sp)
+            .env_remove("CLAUDE_CODE_OAUTH_TOKEN")
+            .env_remove("THRONG_DETECT_CHECKS")
+            .stdin(Stdio::null());
+        for (k, _) in std::env::vars() {
+            if k.ends_with("_API_KEY") {
+                c.env_remove(k);
+            }
+        }
+        if let Some(bin) = &self.path_first {
+            let mut paths = vec![bin.clone()];
+            paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
+            c.env("PATH", std::env::join_paths(paths).unwrap());
+        }
+        for (k, v) in &self.env {
+            c.env(k, v);
+        }
+        c
+    }
+
+    /// `throng check --json`: (exit code, the JSON object).
+    fn check_json(&self) -> (i32, Value) {
+        let mut c = self.throng();
+        c.args(["check", "--json", "--repo"]).arg(&self.repo);
+        let o = run(c, 300);
+        let stdout = String::from_utf8_lossy(&o.stdout).to_string();
+        let v = serde_json::from_str(stdout.trim()).unwrap_or_else(|e| panic!("not one JSON object ({e}): {stdout}\n{}", String::from_utf8_lossy(&o.stderr)));
+        (o.status.code().unwrap_or(-1), v)
+    }
+
+    /// `throng -p <goal> --json` with the scripted lead: (exit code, verdict, stderr).
+    fn print_json(&self, lead: Value) -> (i32, Value, String) {
+        let (code, v, stderr, _) = self.print_json_full(lead);
+        (code, v, stderr)
+    }
+
+    /// Also the stdout event lines.
+    fn print_json_full(&self, lead: Value) -> (i32, Value, String, String) {
+        let script = json!({"kind": "mock-realrepo", "scripts": [{"match": "You are throng", "replies": lead}]});
+        std::fs::write(self.root.join("script.json"), script.to_string()).unwrap();
+        let mut c = self.throng();
+        c.args(["-p", "add(a, b) must return the sum a + b.", "--json", "--model", MODEL, "--repo"]).arg(&self.repo);
+        let o = run(c, 300);
+        let stdout = String::from_utf8_lossy(&o.stdout).to_string();
+        let stderr = String::from_utf8_lossy(&o.stderr).to_string();
+        let results: Vec<Value> = stdout.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(|v| v["type"] == "result").collect();
+        assert_eq!(results.len(), 1, "exactly one result line\nstdout:\n{stdout}\nstderr:\n{stderr}");
+        // The session's turn event carries the same verdict.
+        let turn_end = stdout.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find(|v| v["phase"] == "end" && v.get("verdict").is_some());
+        if let Some(t) = turn_end {
+            assert_eq!(t["verdict"]["checks"], results[0]["verdict"]["checks"], "the session event and the result line carry the same checks");
+        }
+        (o.status.code().unwrap_or(-1), results[0]["verdict"].clone(), stderr, stdout)
+    }
+}
+
+fn run(mut c: Command, secs: u64) -> Output {
+    let mut child = c.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut out = child.stdout.take().unwrap();
+    let mut err = child.stderr.take().unwrap();
+    let o = std::thread::spawn(move || {
+        let mut v = vec![];
+        let _ = out.read_to_end(&mut v);
+        v
+    });
+    let e = std::thread::spawn(move || {
+        let mut v = vec![];
+        let _ = err.read_to_end(&mut v);
+        v
+    });
+    let t0 = Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break s;
+        }
+        if t0.elapsed() > Duration::from_secs(secs) {
+            let _ = child.kill();
+            panic!("throng still running after {secs} s");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    Output { status, stdout: o.join().unwrap(), stderr: e.join().unwrap() }
+}
+
+fn edit(path: &str, old: &str, new: &str) -> Value {
+    json!({"text": "", "calls": [{"name": "edit_file", "args": {"path": path, "old": old, "new": new}}]})
+}
+
+fn run_cmd(cmd: &str) -> Value {
+    json!({"text": "", "calls": [{"name": "run", "args": {"command": cmd}}]})
+}
+
+fn done() -> Value {
+    json!({"text": "Fixed add."})
+}
+
+// --------------------------------------------------------------------- tests
+
+/// Detection picks Django's own runner over the package.json linter, and the
+/// npm check never shows up as a failing test.
+#[test]
+fn django_like_detection_picks_runtests() {
+    need_python!();
+    let f = Fixture::django(0);
+    let (code, v, stderr) = f.print_json(json!([edit("djlike/calc.py", "return a - b", "return a + b"), done()]));
+    assert_eq!((code, v["outcome"].as_str()), (0, Some("verified_change")), "{v}\n{stderr}");
+    assert_eq!(v["checks"]["source"], "detected");
+    assert_eq!(v["checks"]["command"], "python tests/runtests.py --settings=test_sqlite --parallel 1");
+    assert_eq!((v["checks"]["passed"].as_u64(), v["checks"]["failed"].as_u64()), (Some(2), Some(0)), "{v}");
+    assert!(!v.to_string().contains("npm") && !v.to_string().contains("eslint"), "{v}");
+}
+
+/// Detection off: the agent's own runtests command is replayed in the
+/// engine and verifies the change; the verdict says where it came from.
+#[test]
+fn django_like_replays_the_agents_runtests_when_detection_is_off() {
+    need_python!();
+    let mut f = Fixture::django(0);
+    f.env.push(("THRONG_DETECT_CHECKS".into(), "0".into()));
+    let lead = json!([edit("djlike/calc.py", "return a - b", "return a + b"), run_cmd("python tests/runtests.py calc_tests"), done()]);
+    let (code, v, stderr) = f.print_json(lead);
+    assert_eq!((code, v["outcome"].as_str()), (0, Some("verified_change")), "{v}\n{stderr}");
+    assert_eq!(v["checks"]["source"], "agent_replay");
+    assert_eq!(v["checks"]["command"], "python tests/runtests.py calc_tests");
+    assert_eq!(v["checks"]["replay"][0]["runner"], "django_runtests");
+    // The slot's code is tested, not the installed (user's) copy: test_sum passes only with the change.
+    assert_eq!(v["checks"]["replay"][0]["candidate"]["passed"], 2, "{v}");
+    assert_eq!((v["checks"]["replay"][0]["base"]["passed"].as_u64(), v["checks"]["replay"][0]["base"]["failed"].as_u64()), (Some(1), Some(1)), "the base run is recorded: {v}");
+    assert!(!v.to_string().contains("eslint"), "{v}");
+}
+
+/// The measured Django failure: detection sees a node project, its npm check
+/// cannot run (eslint is missing), and the agent's runtests run verifies.
+#[test]
+fn an_unavailable_npm_check_falls_back_to_the_agents_test_run() {
+    need_python!();
+    let f = Fixture::django(12);
+    let lead = json!([edit("djlike/calc.py", "return a - b", "return a + b"), run_cmd("python tests/runtests.py calc_tests"), done()]);
+    let (code, v, stderr) = f.print_json(lead);
+    assert_eq!((code, v["outcome"].as_str()), (0, Some("verified_change")), "{v}\n{stderr}");
+    assert_eq!(v["checks"]["source"], "agent_replay");
+    let missing = v["checks"]["unavailable"].as_str().unwrap_or("");
+    assert!(missing == "eslint" || missing == "npm", "{v}");
+    assert_eq!(v["checks"]["failed"], 0, "{v}");
+}
+
+/// A change that breaks the agent's own test after it passed: the replay
+/// fails on the candidate, so the change is not verified.
+#[test]
+fn django_like_replay_fails_a_change_that_breaks_the_agents_test() {
+    need_python!();
+    let mut f = Fixture::django(0);
+    f.env.push(("THRONG_DETECT_CHECKS".into(), "0".into()));
+    f.config("[session]\nfix_rounds = 0\n");
+    let lead = json!([edit("djlike/calc.py", "return a - b", "return a + b"), run_cmd("python tests/runtests.py calc_tests"), edit("djlike/calc.py", "return a + b", "return a * b"), done()]);
+    let (code, v, stderr) = f.print_json(lead);
+    assert_eq!((code, v["outcome"].as_str()), (3, Some("not_verified")), "{v}\n{stderr}");
+    assert_eq!(v["checks"]["source"], "agent_replay");
+    assert_eq!(v["checks"]["replay"][0]["candidate"]["failed"], 2, "{v}");
+    assert!(v["note"].as_str().unwrap_or("").contains("does not pass on the change"), "{v}");
+    let calc = std::fs::read_to_string(f.repo.join("djlike").join("calc.py")).unwrap();
+    assert!(calc.contains("a - b"), "nothing is applied: {calc}");
+}
+
+/// `echo ok` and a run of zero tests never verify a change.
+#[test]
+fn echo_and_zero_test_runs_never_verify() {
+    need_python!();
+    let mut f = Fixture::django(0);
+    f.env.push(("THRONG_DETECT_CHECKS".into(), "0".into()));
+    let lead = json!([edit("djlike/calc.py", "return a - b", "return a + b"), run_cmd("echo ok"), run_cmd("python -m unittest discover -s tests -p nomatch_*.py"), done()]);
+    let (code, v, stderr) = f.print_json(lead);
+    assert_eq!((code, v["outcome"].as_str()), (3, Some("unchecked_change")), "{v}\n{stderr}");
+    assert_ne!(v["checks"]["source"], "agent_replay", "{v}");
+}
+
+/// A configured [check.test] wins over detection and replay.
+#[test]
+fn a_configured_check_wins_over_detection_and_replay() {
+    need_python!();
+    let f = Fixture::django(0);
+    std::fs::write(f.repo.join("throng.toml"), "[check.test]\nrun = \"python -c \\\"raise SystemExit(3)\\\"\"\n").unwrap();
+    f.config("[session]\nfix_rounds = 0\n");
+    let lead = json!([edit("djlike/calc.py", "return a - b", "return a + b"), run_cmd("python tests/runtests.py calc_tests"), done()]);
+    let (code, v, stderr) = f.print_json(lead);
+    assert_eq!((code, v["outcome"].as_str()), (3, Some("not_verified")), "{v}\n{stderr}");
+    assert_eq!(v["checks"]["source"], "configured");
+    assert_eq!(v["checks"]["command"], "python -c \"raise SystemExit(3)\"");
+    assert!(v["checks"].get("replay").is_none(), "{v}");
+}
+
+/// SymPy's shape with no pytest installed: bin/test is the check; a right
+/// change is verified, a wrong one is not.
+#[test]
+fn sympy_like_bin_test_verifies_right_and_rejects_wrong() {
+    need_python!();
+    let f = Fixture::sympy();
+    let (code, v, stderr) = f.print_json(json!([edit("mypkg/calc.py", "return a - b", "return a + b"), done()]));
+    assert_eq!((code, v["outcome"].as_str()), (0, Some("verified_change")), "{v}\n{stderr}");
+    assert_eq!(v["checks"]["command"], "python bin/test");
+    assert_eq!(v["checks"]["source"], "detected");
+    assert_eq!((v["checks"]["passed"].as_u64(), v["checks"]["failed"].as_u64()), (Some(2), Some(0)), "{v}");
+
+    let f = Fixture::sympy();
+    f.config("[session]\nfix_rounds = 0\n");
+    let (code, v, stderr) = f.print_json(json!([edit("mypkg/calc.py", "return a - b", "return 5"), done()]));
+    assert_eq!((code, v["outcome"].as_str()), (3, Some("not_verified")), "{v}\n{stderr}");
+    assert_eq!(v["checks"]["failed"], 1, "{v}");
+    // The base fails test_sum, the change fails test_zero: a newly failing
+    // test, never a "pre-existing failure", so nothing is applied.
+    let calc = std::fs::read_to_string(f.repo.join("mypkg").join("calc.py")).unwrap();
+    assert!(calc.contains("a - b"), "a not_verified change is not applied: {calc}");
+}
+
+/// A configured unittest check: a change that breaks a passing test is not
+/// accepted as "pre-existing failures unchanged" and is never applied.
+#[test]
+fn a_configured_unittest_check_rejects_a_newly_failing_test() {
+    need_python!();
+    let f = Fixture::new(&[
+        ("throng.toml", "[check.test]\nrun = \"python -m unittest discover -s tests\"\n"),
+        ("calc.py", "def add(a, b):\n    return a + b\n"),
+        ("tests/test_calc.py", "import unittest\n\nfrom calc import add\n\n\nclass T(unittest.TestCase):\n    def test_zero(self):\n        self.assertEqual(add(2, 0), 2)\n\n    def test_sum(self):\n        self.assertEqual(add(2, 3), 5)\n"),
+    ]);
+    f.config("[session]\nfix_rounds = 0\n");
+    let (code, v, stderr) = f.print_json(json!([edit("calc.py", "return a + b", "return a * b"), done()]));
+    assert_eq!((code, v["outcome"].as_str()), (3, Some("not_verified")), "{v}\n{stderr}");
+    assert_eq!(v["checks"]["source"], "configured");
+    let calc = std::fs::read_to_string(f.repo.join("calc.py")).unwrap();
+    assert!(calc.contains("a + b"), "a change that breaks passing tests is not applied: {calc}");
+}
+
+fn pytest_available() -> bool {
+    Command::new("python").args(["-c", "import pytest"]).output().map(|o| o.status.success()).unwrap_or(false)
+}
+
+/// The same with a configured pytest check: one test failed before the
+/// change, another fails after it. The allowance for pre-existing failures
+/// names them, so the new one is caught and nothing is applied; the old one
+/// alone is still allowed.
+#[test]
+fn a_configured_pytest_check_tells_a_new_failure_from_an_old_one() {
+    need_python!();
+    if !pytest_available() {
+        if std::env::var_os("CI").is_some() {
+            panic!("CI must have pytest");
+        }
+        println!("skipped: pytest is not installed");
+        return;
+    }
+    let files = [
+        ("throng.toml", "[check.test]\nrun = \"python -m pytest -q -p no:cacheprovider\"\n"),
+        ("calc.py", "def add(a, b):\n    return a + b\n\n\ndef sub(a, b):\n    return a + b\n"),
+        ("tests/test_calc.py", "from calc import add, sub\n\n\ndef test_add():\n    assert add(2, 3) == 5\n\n\ndef test_sub():\n    assert sub(3, 2) == 1\n"),
+    ];
+    let cfg = "[session]\nfix_rounds = 0\n";
+    // A change that breaks test_add: newly failing, not applied.
+    let f = Fixture::new(&files);
+    f.config(cfg);
+    let (code, v, stderr) = f.print_json(json!([edit("calc.py", "    return a + b\n\n\ndef sub", "    return a * b\n\n\ndef sub"), done()]));
+    assert_eq!((code, v["outcome"].as_str()), (3, Some("not_verified")), "{v}\n{stderr}");
+    let calc = std::fs::read_to_string(f.repo.join("calc.py")).unwrap();
+    assert!(calc.contains("return a + b\n\n\ndef sub"), "a newly failing test is not pre-existing: {calc}");
+    // A change that leaves only the old failure (test_sub): allowed, as before.
+    let f = Fixture::new(&files);
+    f.config(cfg);
+    std::fs::write(f.repo.join("NOTES.md"), "notes\n").unwrap();
+    let (_, v, stderr) = f.print_json(json!([edit("NOTES.md", "notes", "more notes"), done()]));
+    assert_eq!(v["outcome"], "not_verified", "the old failure still counts in the verdict: {v}\n{stderr}");
+    let notes = std::fs::read_to_string(f.repo.join("NOTES.md")).unwrap();
+    assert!(notes.contains("more notes"), "a change beside an old failure is applied, as before: {v}");
+}
+
+/// A command whose exit code and last summary hide an earlier failing test
+/// run (`A || B`) is never replayed as a pass.
+#[test]
+fn a_chained_test_command_does_not_hide_a_failing_run() {
+    need_python!();
+    let mut f = Fixture::django(0);
+    write(
+        &f.repo,
+        &[("tests/other_tests/__init__.py", ""), ("tests/other_tests/tests.py", "import unittest\n\n\nclass Other(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n")],
+    );
+    f.env.push(("THRONG_DETECT_CHECKS".into(), "0".into()));
+    f.config("[session]\nfix_rounds = 0\n");
+    let lead = json!([edit("djlike/calc.py", "return a - b", "return a * b"), run_cmd("python tests/runtests.py calc_tests || python tests/runtests.py other_tests"), done()]);
+    let (code, v, stderr) = f.print_json(lead);
+    assert_ne!(v["outcome"], "verified_change", "{v}\n{stderr}");
+    assert_eq!(code, 3, "{v}");
+    let calc = std::fs::read_to_string(f.repo.join("djlike").join("calc.py")).unwrap();
+    assert!(calc.contains("a - b"), "nothing is applied: {calc}");
+}
+
+/// A pytest repository whose Python has no pytest: the change is unchecked
+/// (exit 3) with a note that names pytest and how to configure a check,
+/// never "not verified, 1 test failing".
+#[test]
+fn pytest_missing_is_unchecked_with_a_note() {
+    need_python!();
+    let f = Fixture::pytest_missing();
+    let check = json!({"text": "", "calls": [{"name": "check", "args": {}}]});
+    let (code, v, stderr, stdout) = f.print_json_full(json!([check, edit("calc.py", "return a - b", "return a + b"), done()]));
+    assert_eq!((code, v["outcome"].as_str()), (3, Some("unchecked_change")), "{v}\n{stderr}");
+    // The lead's own check call says its runner is missing, not that a test failed.
+    let told = stdout
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .any(|e| e["name"] == "check" && e["phase"] == "end" && e["output"].as_str().unwrap_or("").contains("could not run: pytest is not installed. This is not a test failure"));
+    assert!(told, "{stdout}");
+    let note = v["note"].as_str().unwrap_or("");
+    assert!(note.contains("pytest is not installed") && note.contains("[check.test]") && note.contains("throng.toml"), "{note}");
+    assert_eq!(v["checks"]["unavailable"], "pytest");
+    assert_eq!(v["checks"]["ran"], false);
+    assert_eq!(v["checks"]["failed"], 0);
+    assert_eq!(v["evidence"], "none");
+    // `throng check --json` says where the check came from and what is missing.
+    let (code, c) = f.check_json();
+    assert_eq!(code, 2, "{c}");
+    assert_eq!((c["source"].as_str(), c["unavailable"].as_str(), c["command"].as_str()), (Some("detected"), Some("pytest"), Some("python -m pytest -q")), "{c}");
+}
+
+/// The agent ends its turn without running a test, and the detected check
+/// cannot run (npm's eslint is missing): it is asked once to run the
+/// project's tests, and that run is replayed.
+#[test]
+fn an_agent_that_ran_no_test_is_asked_once_and_its_run_is_replayed() {
+    need_python!();
+    let f = Fixture::django(12);
+    let lead = json!([edit("djlike/calc.py", "return a - b", "return a + b"), done(), run_cmd("python tests/runtests.py calc_tests"), done()]);
+    let (code, v, stderr) = f.print_json(lead);
+    assert_eq!((code, v["outcome"].as_str()), (0, Some("verified_change")), "{v}\n{stderr}");
+    assert_eq!(v["checks"]["source"], "agent_replay");
+    assert_eq!(v["checks"]["replay"][0]["candidate"]["passed"], 2, "{v}");
+}

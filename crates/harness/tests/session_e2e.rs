@@ -372,3 +372,25 @@ async fn ask_user_waits_for_the_answer() {
     let reqs = m.requests.lock();
     assert!(reqs[1].messages.iter().any(|x| x.content.contains("The user answered: fixed")));
 }
+
+/// A repository with no check profile: the lead is told that its own passing
+/// test runs are what verifies the change (they are replayed at hand-back).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_lead_learns_its_test_runs_verify_a_repo_without_a_check() {
+    let e = env();
+    std::fs::remove_file(e.repo.path().join("throng.toml")).unwrap();
+    let m = Scripted::register("mock-noprofile");
+    m.script(LEAD, vec![reply("Nothing to do.")]);
+    let s = Session::open(opts(&e, "mock-noprofile", Mode::Ask, ""), e.engine.clone(), e.sched.clone()).await.unwrap();
+    s.send("what does value.txt hold?").await.unwrap();
+    let system = m.requests.lock()[0].messages[0].content.clone();
+    assert!(system.contains(&format!("Check profiles: {}", throng_harness::session::context::NO_CHECK_PROFILES)), "{system}");
+
+    let e = env();
+    let m = Scripted::register("mock-withprofile");
+    m.script(LEAD, vec![reply("Nothing to do.")]);
+    let s = Session::open(opts(&e, "mock-withprofile", Mode::Ask, ""), e.engine.clone(), e.sched.clone()).await.unwrap();
+    s.send("what does value.txt hold?").await.unwrap();
+    let system = m.requests.lock()[0].messages[0].content.clone();
+    assert!(system.contains("Check profiles: test (default test)"), "{system}");
+}

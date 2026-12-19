@@ -6,3 +6,4 @@
 /.throng
 *.log
 /crates/app/ui-dist
+__pycache__/

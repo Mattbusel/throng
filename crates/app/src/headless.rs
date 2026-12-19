@@ -14,7 +14,7 @@ use serde_json::json;
 use std::io::{IsTerminal, Read, Write};
 use std::path::PathBuf;
 use throng_harness::session::config::ModelSpec;
-use throng_harness::session::verdict::{self, Outcome, Verdict};
+use throng_harness::session::verdict::{self, Verdict};
 use throng_harness::session::{Mode, Session, SessionEvent, SessionOptions, TurnOutcome};
 
 pub struct PrintArgs {
@@ -161,8 +161,8 @@ pub async fn run(data_dir: Option<PathBuf>, a: PrintArgs) -> anyhow::Result<i32>
         Ok(outcome) => {
             let code = exit_code(&outcome);
             let v = outcome.verdict.clone();
-            if v.as_ref().is_some_and(|v| v.outcome == Outcome::UncheckedChange) {
-                eprintln!("throng: {}", verdict::ADD_CHECK_HINT);
+            if let Some(hint) = v.as_deref().and_then(verdict::unchecked_hint) {
+                eprintln!("throng: {hint}");
             }
             if a.json {
                 println!("{}", json!({"type": "result", "exit_code": code, "session": session.id(), "outcome": outcome, "cost": session.ledger(), "verdict": v}));
@@ -189,6 +189,7 @@ pub async fn run(data_dir: Option<PathBuf>, a: PrintArgs) -> anyhow::Result<i32>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use throng_harness::session::verdict::Outcome;
 
     #[test]
     fn exit_codes() {

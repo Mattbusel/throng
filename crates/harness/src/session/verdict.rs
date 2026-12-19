@@ -34,6 +34,18 @@ pub const EXIT_NOT_DONE: i32 = 3;
 /// The one line that tells people how to give a repository a check.
 pub const ADD_CHECK_HINT: &str = "no check is configured for this repository, so the change could not be verified. Add one to throng.toml: [check.test] then run = \"<your test command>\"";
 
+/// How to choose the check yourself, appended to the note when the check
+/// could not run.
+pub const CONFIGURE_HINT: &str = "Set your test command in throng.toml: [check.test] then run = \"<your test command>\"";
+
+/// `checks.source`: the check came from the repository's `throng.toml`.
+pub const SOURCE_CONFIGURED: &str = "configured";
+/// `checks.source`: throng detected the check (built-in Rust profiles, ecosystem detection).
+pub const SOURCE_DETECTED: &str = "detected";
+/// `checks.source`: no configured check and the detected one could not run
+/// (or there was none), so the engine re-ran the agent's own test commands.
+pub const SOURCE_REPLAY: &str = "agent_replay";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
@@ -89,12 +101,57 @@ pub struct Gate {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Checks {
     /// The check's command (or profile name when the command is not known).
+    /// For `agent_replay`, the replayed commands joined by `; `.
     pub command: String,
     pub ran: bool,
     /// Tests passed and failed, summed over the check's units. A unit whose
     /// output has no test counts counts as one test.
     pub passed: u64,
     pub failed: u64,
+    /// configured | detected | agent_replay (see the `SOURCE_*` constants).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
+    /// The tool or module the detected check needed and did not find (its
+    /// runner could not start). The check did not run: `ran` is false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<String>,
+    /// `agent_replay`: each replayed command, on the change and, for the
+    /// record, on the untouched repository.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replay: Vec<ReplayRun>,
+}
+
+/// One of the agent's test commands, replayed by the engine.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ReplayRun {
+    pub command: String,
+    /// The runner it starts (`crate::runner::RunnerKind`), e.g. `django_runtests`.
+    pub runner: String,
+    /// On the change: decides the verdict.
+    pub candidate: RunCounts,
+    /// On the untouched repository: recorded, never required to fail (the
+    /// goal may be a refactor).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<RunCounts>,
+}
+
+/// A command's exit code and the tests its runner reported.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RunCounts {
+    pub exit_code: i32,
+    pub passed: u64,
+    /// Failed by assertion or by error.
+    pub failed: u64,
+    pub skipped: u64,
+    /// The runner reported its tests (false: no summary, so no test counts).
+    pub counted: bool,
+}
+
+impl RunCounts {
+    /// Exited 0 and ran at least one test, none failing.
+    pub fn passes(&self) -> bool {
+        self.exit_code == 0 && self.counted && self.passed > 0 && self.failed == 0
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -209,6 +266,10 @@ impl Verdict {
         if let Some(n) = &self.note {
             s.push_str(&format!(" ({n})"));
         }
+        if self.checks.source == SOURCE_REPLAY {
+            let verb = if self.outcome == Outcome::VerifiedChange { "verified by replaying" } else { "replayed" };
+            s.push_str(&format!(" · {verb} your agent's test run: {}", self.checks.command));
+        }
         if self.checks.ran {
             s.push_str(&format!(" · check: {} passed, {} failed", self.checks.passed, self.checks.failed));
         }
@@ -270,7 +331,19 @@ pub fn checks_of(c: &CheckBrief, command: &str) -> Checks {
             failed += if u.ok { f } else { f.max(1) };
         }
     }
-    Checks { command: if command.is_empty() { c.profile.clone() } else { command.to_string() }, ran: true, passed, failed }
+    Checks { command: if command.is_empty() { c.profile.clone() } else { command.to_string() }, ran: true, passed, failed, ..Default::default() }
+}
+
+/// The line `-p` prints on stderr for an `unchecked_change`: how to give the
+/// repository a check. The note already says it when the check could not run.
+pub fn unchecked_hint(v: &Verdict) -> Option<String> {
+    if v.outcome != Outcome::UncheckedChange {
+        return None;
+    }
+    if v.note.as_deref().is_some_and(|n| n.contains("throng.toml")) {
+        return None;
+    }
+    Some(ADD_CHECK_HINT.to_string())
 }
 
 /// The main check and each gate profile with its status.
@@ -323,6 +396,10 @@ pub struct TurnFacts<'a> {
     pub lead_check: Option<&'a CheckBrief>,
     /// Why the turn stopped early, if it did.
     pub stopped: Option<&'a str>,
+    /// Why no check could run on the change (its runner is missing, or the
+    /// suite is too large to run whole) when nothing stood in for it. The
+    /// change is then unchecked, never "failing".
+    pub unavailable: Option<&'a str>,
 }
 
 /// The outcome of a session turn and a one-line reason.
@@ -336,9 +413,14 @@ pub fn decide(f: &TurnFacts) -> (Outcome, Option<String>) {
     if f.files.is_empty() {
         let last = f.final_check.or(f.lead_check);
         return match last {
-            Some(c) if !passes(c) => (Outcome::NotVerified, Some(format!("the check fails ({}) and no file was changed", failing_words(c)))),
+            Some(c) if !passes(c) && f.unavailable.is_none() => (Outcome::NotVerified, Some(format!("the check fails ({}) and no file was changed", failing_words(c)))),
             _ => (Outcome::NoChange, Some(stopped_or("no file was changed", f.stopped))),
         };
+    }
+    if f.final_check.is_none() {
+        if let Some(why) = f.unavailable {
+            return (Outcome::UncheckedChange, Some(why.to_string()));
+        }
     }
     if !f.has_check {
         return (Outcome::UncheckedChange, Some("no check is configured for this repository".into()));
@@ -462,6 +544,7 @@ mod tests {
             final_stale: false,
             lead_check: lc,
             stopped: None,
+            unavailable: None,
         }
     }
 
@@ -492,6 +575,13 @@ mod tests {
         let mut f = facts(Mode::Verified, &[], None, None);
         f.error = true;
         assert_eq!(decide(&f).0, Outcome::Error);
+        // A check whose runner could not start: unchecked, never failing.
+        let mut f = facts(Mode::Verified, &["a"], None, Some(&fail));
+        f.unavailable = Some("the check `python -m pytest -q` could not run: pytest is not installed");
+        assert_eq!(decide(&f), (Outcome::UncheckedChange, Some("the check `python -m pytest -q` could not run: pytest is not installed".into())));
+        let mut f = facts(Mode::Verified, &[], None, Some(&fail));
+        f.unavailable = Some("x");
+        assert_eq!(decide(&f).0, Outcome::NoChange);
         for (o, c) in [(Outcome::VerifiedChange, 0), (Outcome::Answered, 0), (Outcome::NotVerified, 3), (Outcome::UncheckedChange, 3), (Outcome::NoChange, 3), (Outcome::Error, 1)] {
             assert_eq!(o.exit_code(), c, "{o:?}");
             assert_eq!(serde_json::to_value(o).unwrap(), serde_json::json!(o.as_str()));
@@ -508,6 +598,13 @@ mod tests {
         assert_eq!(j["exit_code"], 3);
         assert_eq!(j["evidence"], "existing_tests");
         assert_eq!(j["checks"], serde_json::json!({"command": "pytest -q", "ran": true, "passed": 4, "failed": 1}));
+        let mut r = Verdict::new(Outcome::VerifiedChange).with_check(&check(true, vec![unit(true, 72, 0)]), "python tests/runtests.py aggregation");
+        r.checks.source = SOURCE_REPLAY.into();
+        let j2 = serde_json::to_value(&r).unwrap();
+        assert_eq!(j2["checks"]["source"], "agent_replay");
+        assert!(r.line().contains("verified by replaying your agent's test run: python tests/runtests.py aggregation"), "{}", r.line());
+        r.outcome = Outcome::NotVerified;
+        assert!(r.line().contains("replayed your agent's test run: python tests/runtests.py aggregation") && !r.line().contains("verified by"), "{}", r.line());
         assert_eq!(j["gates"][0], serde_json::json!({"name": "test", "status": "fail"}));
         for k in ["tokens_in", "tokens_out", "cache_read", "cache_write", "usd_list_equivalent", "billed_to"] {
             assert!(j["cost"].get(k).is_some(), "cost.{k}");

@@ -317,6 +317,9 @@ pub struct Project {
     pub profiles: Vec<Profile>,
     /// OS sandbox level of the project's jobs.
     pub sandbox: sandbox::Level,
+    /// Profiles that come from the repository's `throng.toml` (the rest are
+    /// built in or detected).
+    configured: Vec<String>,
     dir: PathBuf,
     model: Mutex<Option<Arc<RustModel>>>,
     ready: tokio::sync::OnceCell<std::result::Result<(), String>>,
@@ -351,6 +354,12 @@ impl Project {
 
     pub fn default_profile(&self) -> &str {
         self.profiles.first().map(|p| p.name.as_str()).unwrap_or("test")
+    }
+
+    /// Does the profile come from the repository's `throng.toml` (a
+    /// configured check) rather than built-in Rust profiles or detection?
+    pub fn is_configured(&self, profile: &str) -> bool {
+        self.configured.iter().any(|c| c == profile)
     }
 
     fn free_capacity(&self) -> usize {
@@ -781,6 +790,9 @@ impl Engine {
             // Handled by the mutation module, not run as a command.
             profiles.push(p("mutation", &["test"]));
         }
+        // A throng.toml check is configured unless a built-in profile of the
+        // same name comes first (lookups take the first profile by name).
+        let configured: Vec<String> = read_custom_profiles(&base.root).into_iter().map(|p| p.name).filter(|n| !profiles.iter().any(|b| &b.name == n)).collect();
         profiles.extend(generic_profiles(&base.root, kind == ProjectKind::Rust));
         // Several throng processes (desktop app, terminal, MCP) can share one
         // data dir: the result cache is shared, build slots are per process.
@@ -816,6 +828,7 @@ impl Engine {
             kind,
             profiles,
             sandbox: level,
+            configured,
             dir,
             model: Mutex::new(None),
             ready: tokio::sync::OnceCell::new(),
@@ -1660,6 +1673,7 @@ impl Engine {
                 self.emit(EngineEvent::JobPhase { job: id, phase: "command".into() });
                 let offline = self.inner.cfg.offline && !*network;
                 let mut env = self.job_env(slot, offline, threads);
+                env.push(slot_python_path(&slot.src));
                 env.extend(extra.iter().cloned());
                 if *link_deps {
                     link_dependency_dirs(&job.project.base.root, &slot.src);
@@ -1697,7 +1711,10 @@ impl Engine {
             Payload::Check { units } => {
                 let profile = job.project.profile(&job.shared.lock().profile).cloned();
                 let Some(profile) = profile else { return (false, 0) };
-                let env = self.job_env(slot, self.inner.cfg.offline, threads);
+                let mut env = self.job_env(slot, self.inner.cfg.offline, threads);
+                if !job.project.is_configured(&profile.name) {
+                    env.push(slot_python_path(&slot.src));
+                }
                 obj.set_sandbox(self.job_sandbox(&job.project, slot, self.inner.cfg.offline, false).await);
                 if profile.rust_test && job.project.model().is_some() {
                     self.execute_rust_test(job, slot, obj, units, &env, &cancel, &agent, id).await
@@ -2168,6 +2185,23 @@ pub fn offline_env() -> Vec<(String, String)> {
 }
 
 /// Commands are run through the platform shell so agents can use pipes.
+/// `PYTHONPATH` for a job in a slot: the slot's tree (and its `src/` folder)
+/// before anything else. A package installed in editable mode points at the
+/// user's checkout; without this, `python tests/runtests.py` or `python
+/// bin/x` in the slot would import the user's files instead of the version
+/// being checked. `python -m ...` already puts the slot first.
+pub fn slot_python_path(src: &Path) -> (String, String) {
+    let mut paths = vec![src.to_path_buf()];
+    if src.join("src").is_dir() {
+        paths.push(src.join("src"));
+    }
+    if let Some(prev) = std::env::var_os("PYTHONPATH") {
+        paths.extend(std::env::split_paths(&prev).filter(|p| !p.as_os_str().is_empty()));
+    }
+    let joined = std::env::join_paths(paths).map(|j| j.to_string_lossy().to_string()).unwrap_or_else(|_| src.to_string_lossy().to_string());
+    ("PYTHONPATH".to_string(), joined)
+}
+
 fn shell_argv(argv: &[String]) -> (String, Vec<String>) {
     if argv.len() == 1 {
         if cfg!(windows) {
@@ -2233,14 +2267,21 @@ struct CustomCheck {
 /// `throng.toml` at the repo root declares checks for any language:
 /// `[check.test] run = "npm test"  inputs = ["src/**", "package.json"]`.
 /// Custom `throng.toml` checks; when there are none and the project is not
-/// Rust, fall back to ecosystem detection.
+/// Rust, fall back to ecosystem detection (unless `THRONG_DETECT_CHECKS=0`).
 pub fn generic_profiles(root: &Path, rust: bool) -> Vec<Profile> {
     let v = read_custom_profiles(root);
-    if v.is_empty() && !rust {
+    if v.is_empty() && !rust && detection_enabled() {
         detect::detect_profiles(root)
     } else {
         v
     }
+}
+
+/// Check detection for repositories without a `throng.toml` check. On unless
+/// `THRONG_DETECT_CHECKS` is `0`, `off`, `false` or `no`: then only
+/// configured checks (and the agent's replayed test runs) verify a change.
+pub fn detection_enabled() -> bool {
+    !matches!(std::env::var("THRONG_DETECT_CHECKS").map(|v| v.trim().to_ascii_lowercase()).as_deref(), Ok("0" | "off" | "false" | "no"))
 }
 
 fn read_custom_profiles(root: &Path) -> Vec<Profile> {

@@ -73,6 +73,19 @@ pub struct AgentSpec {
     pub brief: Option<Arc<str>>,
 }
 
+/// The failing tests a non-cargo runner's output names (first runner format
+/// that names any).
+fn failing_in_output(out: &str) -> Vec<String> {
+    use crate::runner::{classify, RunnerKind, Status};
+    for kind in [RunnerKind::Pytest, RunnerKind::Unittest, RunnerKind::SympyBinTest, RunnerKind::Npm, RunnerKind::Go] {
+        let v: Vec<String> = classify(kind, out).into_iter().filter(|t| matches!(t.status, Status::AssertFail | Status::Error)).map(|t| t.name).collect();
+        if !v.is_empty() {
+            return v;
+        }
+    }
+    vec![]
+}
+
 /// A test-suite score: how many tests pass and which fail.
 #[derive(Clone, Debug, Default)]
 pub struct Grade {
@@ -85,7 +98,24 @@ pub struct Grade {
 impl Grade {
     pub fn of(r: &CheckResult) -> Grade {
         let c = r.counts();
-        let failing: std::collections::BTreeSet<String> = r.units.iter().flat_map(|u| u.failing.iter().cloned()).collect();
+        let mut failing = std::collections::BTreeSet::new();
+        for u in &r.units {
+            failing.extend(u.failing.iter().cloned());
+            if u.ok || !u.failing.is_empty() {
+                continue;
+            }
+            // The engine names failing tests from cargo's output only. Name
+            // other runners' failures from their output (pytest, unittest and
+            // Django, SymPy, jest, go), so a newly failing test is never taken
+            // for one that failed before; failures no runner names count by
+            // number, so more of them is never "unchanged".
+            let named = failing_in_output(&u.output);
+            if !named.is_empty() {
+                failing.extend(named);
+            } else if let Some(n) = u.counts.as_ref().filter(|n| n.failed > 0) {
+                failing.insert(format!("{}: {} failing test(s) not named in its output", u.unit, n.failed));
+            }
+        }
         let ran = r.units.iter().any(|u| u.counts.is_some());
         Grade { passed: c.passed as u64, failing, ran }
     }
@@ -934,6 +964,68 @@ pub async fn run_agent_with(spec: AgentSpec, rt: Runtime, custom: Option<Custom>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn check_of(output: &str, failed: u32) -> CheckResult {
+        let unit = throng_engine::cache::UnitResult {
+            unit: "test".into(),
+            key: String::new(),
+            ok: failed == 0,
+            exit_code: if failed == 0 { 0 } else { 1 },
+            counts: Some(throng_engine::rust::TestCounts { passed: 3, failed, ignored: 0, filtered: 0 }),
+            failing: vec![],
+            flaky: vec![],
+            output: output.into(),
+            duration_ms: 1,
+            ran_at_ms: 0,
+            ran_for: "t".into(),
+        };
+        CheckResult {
+            profile: "test".into(),
+            agent: "t".into(),
+            ok: failed == 0,
+            outcome: throng_engine::Outcome::Ran,
+            units: vec![unit],
+            units_cached: 0,
+            units_ran: 1,
+            wait_ms: 0,
+            state_id: String::new(),
+            summary: String::new(),
+            sandbox: String::new(),
+            cache_integrity_misses: 0,
+            reverified: 0,
+            evicted: 0,
+        }
+    }
+
+    /// The baseline allowance compares failing tests by name for every
+    /// runner, not only cargo: a newly failing test is never "unchanged".
+    #[test]
+    fn grades_name_the_failing_tests_of_any_runner() {
+        let ut = |names: &[&str]| {
+            let mut s = String::new();
+            for n in names {
+                s.push_str(&format!("======================================================================\nFAIL: {n} (tests.test_calc.T)\n----------------------------------------------------------------------\nAssertionError: 1 != 2\n\n"));
+            }
+            s.push_str(&format!("Ran 3 tests in 0.001s\n\nFAILED (failures={})\n", names.len()));
+            check_of(&s, names.len() as u32)
+        };
+        let base = Grade::of(&ut(&["test_sum"]));
+        assert_eq!(base.failing.iter().cloned().collect::<Vec<_>>(), vec!["tests.test_calc.T.test_sum".to_string()]);
+        assert!(base.held_by(&Grade::of(&ut(&["test_sum"]))).0, "the same failure is pre-existing");
+        assert!(!base.held_by(&Grade::of(&ut(&["test_zero"]))).0, "another test failing is new");
+        assert!(!Grade::of(&check_of("Ran 3 tests in 0.001s\n\nOK\n", 0)).held_by(&Grade::of(&ut(&["test_zero"]))).0, "a passing base");
+        // pytest and SymPy.
+        let py = |n: &str| check_of(&format!("FAILED tests/test_calc.py::{n} - assert 1 == 2\n1 failed, 2 passed in 0.1s\n"), 1);
+        assert!(!Grade::of(&py("test_sum")).held_by(&Grade::of(&py("test_zero"))).0);
+        assert!(Grade::of(&py("test_sum")).held_by(&Grade::of(&py("test_sum"))).0);
+        let sy =
+            |n: &str| check_of(&format!("____ mypkg/tests/test_calc.py:{n} ____\nTraceback (most recent call last):\nAssertionError\n= tests finished: 2 passed, 1 failed, in 0.1 seconds =\n"), 1);
+        assert!(!Grade::of(&sy("test_sum")).held_by(&Grade::of(&sy("test_zero"))).0);
+        // Failures no runner names: more of them are never "unchanged".
+        let anon = |n: u32| check_of(&format!("{n} failing\n"), n);
+        assert!(Grade::of(&anon(1)).held_by(&Grade::of(&anon(1))).0);
+        assert!(!Grade::of(&anon(1)).held_by(&Grade::of(&anon(2))).0);
+    }
 
     #[test]
     fn parses_text_protocol_and_hermes_and_repairs_json() {
