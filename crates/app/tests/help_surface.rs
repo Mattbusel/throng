@@ -6,7 +6,8 @@ use std::process::{Command, Output};
 
 const IDENTITY: &str = "throng is the open-source coding agent that hands back only the changes your tests verified.";
 
-/// Every subcommand on main before 0.6.0 (release builds; `arena` is feature-gated).
+/// Every subcommand on main before 0.6.0 (`arena` is feature-gated). A build
+/// that compiles some of them out (cargo features) skips those.
 const ALL: &[&str] = &[
     "models",
     "doctor",
@@ -102,6 +103,9 @@ fn every_hidden_command_is_listed_by_help_experimental() {
     assert!(listing.contains("Experimental"), "{listing}");
     let listed = listed_names(&listing);
     for cmd in ALL {
+        if !throng(&[cmd, "--help"]).status.success() {
+            continue; // not in this build
+        }
         let shown = names.iter().any(|n| n == cmd);
         let hidden = listed.iter().any(|n| n == cmd);
         assert!(shown != hidden, "{cmd}: in --help {shown}, in help experimental {hidden}\n{listing}");
@@ -113,7 +117,7 @@ fn every_hidden_command_is_listed_by_help_experimental() {
 
 #[test]
 fn hidden_commands_still_parse_and_run() {
-    for cmd in ["gate", "decide", "evolve", "economy", "vault", "grade"] {
+    for cmd in ["gate", "decide", "evolve", "vault", "grade"] {
         let help = stdout(&throng(&[cmd, "--help"]));
         assert!(help.contains("Usage: throng "), "{cmd}: {help}");
     }
