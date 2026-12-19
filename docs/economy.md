@@ -8,7 +8,8 @@ any work, routes the work through authorized workers, and scales or kills
 each strategy on what the ledger shows. Generated products, completed tasks
 and estimates never count as success.
 
-`throng economy` is in the node build of throng (`--features node`;
+`throng economy` is in the node build of throng
+(`cargo install throng --locked --no-default-features --features node`;
 `throng-node-<target>.tar.gz` on Linux releases from 0.6.0), not in the
 release CLI or desktop builds. The standalone `throng-economy` binary is the
 same node without the `throng decide` scale gate.
@@ -327,7 +328,7 @@ supplier names).
 **Emergency stop.** `throng economy stop` (anyone, any time) writes `STOP`;
 from then on everything but reads is forbidden. `throng economy resume` clears
 it only on an interactive terminal with `RESUME` typed, so an agent driving
-the CLI through pipes cannot restart the node: the stop is Matthew's kill.
+the CLI through pipes cannot restart the node: the stop is the owner's kill.
 
 The only way an action reaches a worker is a `Cleared` value, which only
 `authorize` (the policy) creates. `throng economy act '<json>'` runs one

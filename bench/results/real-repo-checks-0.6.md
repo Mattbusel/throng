@@ -26,7 +26,7 @@ Before this change, `throng -p` on two SWE-bench Verified checkouts (SymPy, Djan
 
 | Build | Task | Check source | Replayed on the change (base) | Verdict | Exit | Resolved | Wall | Model calls |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| dedb622 | django-16116 | agent_replay | 1 passed (1 passed) | verified_change | 0 | yes | 1,410 s | 15 |
+| dedb622 | django-16116 | agent_replay | 1 passed (1 passed), graded the user's unchanged checkout (finding 1) | verified_change | 0 | yes | 1,410 s | 15 |
 | 2a3c644 | django-14434 | agent_replay | 36 + 37 passed (33 + 34 passed) | verified_change | 0 | yes | 108 s | 5 |
 | 2a3c644 | sympy-22456 | agent_replay | 31 passed (31 passed) | verified_change | 0 | yes | 98 s | 8 |
 | 2a3c644 | django-15467 | agent_replay | 72 passed (72 passed) | verified_change | 0 | yes | 84 s | 4 |
@@ -59,5 +59,6 @@ Both were fixed after these runs; root cause, fix and measurements: [sandbox-han
 ## Caveats
 
 - 12 runs on 6 development tasks, one or two runs per task. They show that the checks work end to end on real repositories; they are not a benchmark result.
-- "Verified by replaying your agent's test run" covers only what the agent's command ran. Several replays ran tests that also pass on the base. Every replayed command passed on the change, and each verified change resolved its task, but a replay is weaker evidence than a full suite. The verdict says which source it used (`checks.source`).
+- "Verified by replaying your agent's test run" covers only what the agent's command ran. In 7 of the 9 verified runs the replayed command passed with the same test count on the untouched code (1/1, 31/31, 72/72, 106/106, 53/53, 249/249, 106/106), so it did not test the fix; one more (2a3c644, django-16116) has a base run that timed out, and only django-14434 (36 and 37 on the change, 33 and 34 on the base) ran tests the change affected. The `dedb622` run graded the user's unchanged checkout (finding 1). Each verified change resolved its task, but that is the model's work: these runs show the replay path working end to end, not that a replay catches a wrong fix. The verdict says which source it used (`checks.source`).
+- These builds replayed only the agent's passing commands. Later 0.6.0 builds replay every distinct test command the agent ran, passing or failing, and a replay that ran no test the untouched repository also has no longer verifies a change without a passing proof gate. These runs were not repeated with those rules.
 - The proof gate did not run in these runs: it covers pytest checks, and none of these repositories had a detected pytest check.

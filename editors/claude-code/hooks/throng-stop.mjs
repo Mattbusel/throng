@@ -4,9 +4,11 @@
 // When a turn changed files in a Git repository, the agent may not stop until
 // `throng check` passes. Failing checks return the hook's block decision with
 // the failing test names, so the agent keeps working. Passing checks, or a
-// repository with no checks, allow the stop with one line. Anything this hook
-// cannot read (no throng CLI, malformed output, a timeout, a crash) allows the
-// stop with a warning: it never blocks forever.
+// repository with no checks, allow the stop with one line. A check that could
+// not run (its tool is not installed) allows the stop with a note, unless the
+// turn edited the files that define the check. Anything this hook cannot read
+// (no throng CLI, malformed output, a timeout, a crash) allows the stop with a
+// warning: it never blocks forever.
 //
 //   node throng-stop.mjs turn-start      UserPromptSubmit: remember the tree
 //   node throng-stop.mjs stop            Stop: verify the change
@@ -20,15 +22,47 @@
 // THRONG_HOOK_STATE (state folder).
 
 import {spawn, spawnSync} from 'node:child_process'
-import {createHash} from 'node:crypto'
-import {copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync} from 'node:fs'
-import {homedir, tmpdir, userInfo} from 'node:os'
-import {join, resolve} from 'node:path'
+import {createHash, randomBytes} from 'node:crypto'
+import {chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync} from 'node:fs'
+import {homedir} from 'node:os'
+import {delimiter, isAbsolute, join, resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
 
 const env = process.env
 const SELF = fileURLToPath(import.meta.url)
 const MARK = 'throng-stop.mjs'
+const WIN = process.platform === 'win32'
+
+// Windows looks for a bare program name in the working folder before PATH, so
+// a git.exe or throng.exe committed to the repository would run here. Every
+// program this hook starts is resolved from absolute PATH entries instead
+// (`which`), and child processes inherit this switch for their own lookups.
+if (WIN) env.NoDefaultCurrentDirectoryInExePath = '1'
+
+// The absolute path of `name` from the absolute folders on PATH, or null. Never
+// the working folder: empty, `.` and other relative PATH entries are skipped.
+// Windows: only .com and .exe, the files a spawn without a shell can start.
+function which(name) {
+  if (isAbsolute(name)) return name
+  if (/[\\/]/.test(name)) return resolve(name)
+  const exts = WIN ? (/\.(com|exe)$/i.test(name) ? [''] : ['.com', '.exe']) : ['']
+  for (let dir of String(env.PATH ?? '').split(delimiter)) {
+    dir = dir.trim().replace(/^"(.*)"$/, '$1')
+    if (!dir || !isAbsolute(dir)) continue
+    for (const ext of exts) {
+      const p = join(dir, name + ext)
+      try {
+        const s = statSync(p)
+        if (s.isFile() && (WIN || s.mode & 0o111)) return p
+      } catch {
+        // not here
+      }
+    }
+  }
+  return null
+}
+
+const gitBin = () => which('git')
 
 const intEnv = (k, d) => {
   const n = Number.parseInt(env[k] ?? '', 10)
@@ -51,7 +85,9 @@ const clip = (s, n) => (s.length > n ? s.slice(0, n - 3) + '...' : s)
 // ---------- git ----------
 
 function git(cwd, args) {
-  const r = spawnSync('git', ['-c', 'core.quotepath=off', ...args], {cwd, timeout: 20000, windowsHide: true, maxBuffer: 64 << 20})
+  const bin = gitBin()
+  if (!bin) return null
+  const r = spawnSync(bin, ['-c', 'core.quotepath=off', ...args], {cwd, timeout: 20000, windowsHide: true, maxBuffer: 64 << 20})
   return r.error || r.status !== 0 ? null : r.stdout
 }
 
@@ -63,6 +99,8 @@ function repoRoot(cwd) {
 
 // HEAD plus the content of every changed, staged or untracked (not ignored)
 // file. Equal fingerprints mean the turn changed nothing a check would see.
+// `checks` has a digest per changed file that decides how the check runs
+// (CHECK_FILE), so a stop can tell which of them the turn itself edited.
 function fingerprint(root) {
   const st = git(root, ['status', '--porcelain=v1', '-z', '--untracked-files=all'])
   if (st === null) return null
@@ -71,54 +109,109 @@ function fingerprint(root) {
   h.update(head ?? 'no-head')
   h.update('\0')
   h.update(st)
+  const checks = {}
   const entries = st.toString('utf8').split('\0')
   let seen = 0
   for (let i = 0; i < entries.length; i++) {
     const e = entries[i]
     if (e.length < 4) continue
-    if (e[0] === 'R' || e[0] === 'C') i++ // the next entry is the rename source
+    if (e[0] === 'R' || e[0] === 'C') {
+      // The next entry is the rename source: a check file renamed away counts.
+      const src = entries[++i] ?? ''
+      if (CHECK_FILE.test(src)) checks[src] = 'moved'
+    }
     if (++seen > 5000) break
-    const p = join(root, e.slice(3))
-    h.update('\0' + e.slice(3) + '\0')
+    const rel = e.slice(3)
+    const p = join(root, rel)
+    let d
     try {
       const s = statSync(p)
-      if (!s.isFile()) h.update('dir')
-      else if (s.size > 16 << 20) h.update(`${s.size}:${s.mtimeMs}`)
-      else h.update(readFileSync(p))
+      if (!s.isFile()) d = 'dir'
+      else if (s.size > 16 << 20) d = `big:${s.size}:${s.mtimeMs}`
+      else d = createHash('sha256').update(readFileSync(p)).digest('hex')
     } catch {
-      h.update('missing')
+      d = 'missing'
     }
+    h.update('\0' + rel + '\0' + d)
+    if (CHECK_FILE.test(rel)) checks[rel] = d
   }
-  return {fp: h.digest('hex'), dirty: st.length > 0, head}
+  return {fp: h.digest('hex'), dirty: st.length > 0, head, checks}
 }
 
 // ---------- per-session state ----------
 
+// The plugin's data folder when there is one, else a per-user folder:
+// $XDG_STATE_HOME/throng/stop-hook (~/.local/state/throng/stop-hook), or
+// %LOCALAPPDATA%\throng\stop-hook on Windows. Never the shared temp folder,
+// where another local user could create the folder first and own what the
+// hook reads back.
 function stateDir() {
   const base = env.THRONG_HOOK_STATE || env.CLAUDE_PLUGIN_DATA || env.PLUGIN_DATA
   if (base) return join(base, 'stop-hook')
-  // The temp folder can be shared by every user of the machine.
-  let uid = -1
-  try {
-    uid = userInfo().uid
-  } catch {
-    // no user record
-  }
-  return join(tmpdir(), uid >= 0 ? `throng-stop-hook-${uid}` : 'throng-stop-hook')
+  if (WIN) return join(env.LOCALAPPDATA && isAbsolute(env.LOCALAPPDATA) ? env.LOCALAPPDATA : join(homedir(), 'AppData', 'Local'), 'throng', 'stop-hook')
+  return join(env.XDG_STATE_HOME && isAbsolute(env.XDG_STATE_HOME) ? env.XDG_STATE_HOME : join(homedir(), '.local', 'state'), 'throng', 'stop-hook')
 }
 
-function statePath(session) {
+const UID = typeof process.getuid === 'function' ? process.getuid() : -1
+// Ours: not a symlink, and on POSIX owned by this user.
+const ours = st => !st.isSymbolicLink() && (WIN || st.uid === UID)
+
+// The state folder, private, or null when it is not safe to use: a symlink,
+// not a folder, or owned by another user. A folder of ours that others could
+// write is made private again; files others left in it are never read.
+function safeStateDir(create) {
+  const dir = stateDir()
+  try {
+    if (create) mkdirSync(dir, {recursive: true, mode: 0o700})
+    const st = lstatSync(dir)
+    if (!ours(st) || !st.isDirectory()) return null
+    if (!WIN && st.mode & 0o077) chmodSync(dir, 0o700)
+    return dir
+  } catch {
+    return null
+  }
+}
+
+function statePath(dir, session) {
   const id = createHash('sha256')
     .update(String(session || 'no-session'))
     .digest('hex')
     .slice(0, 32)
-  return join(stateDir(), `session-${id}.json`)
+  return join(dir, `session-${id}.json`)
+}
+
+const SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/
+const DIGEST = /^[0-9a-f]{64}$/
+
+// Only the fields this hook writes, each checked: a commit id that is not a
+// SHA never reaches git's command line.
+function cleanState(s) {
+  const out = {}
+  if (!s || typeof s !== 'object') return out
+  const blocks = Number(s.blocks)
+  if (Number.isInteger(blocks) && blocks > 0) out.blocks = Math.min(blocks, 1000)
+  if (s.open === true) out.open = true
+  const b = s.baseline
+  if (b && typeof b === 'object' && typeof b.root === 'string' && DIGEST.test(String(b.fp))) {
+    out.baseline = {root: b.root, fp: b.fp, head: SHA.test(String(b.head)) ? b.head : null, at: Number(b.at) || 0}
+    if (b.checks && typeof b.checks === 'object') {
+      const checks = Object.entries(b.checks).filter(([p, d]) => p.length < 4096 && /^([0-9a-f]{64}|dir|missing|moved|big:\d+:[\d.]+)$/.test(String(d)))
+      if (checks.length <= 1000) out.baseline.checks = Object.fromEntries(checks)
+    }
+  }
+  const lb = s.lastBlock
+  if (lb && typeof lb === 'object' && DIGEST.test(String(lb.fp))) out.lastBlock = {fp: lb.fp, names: clip(String(lb.names ?? ''), 2000)}
+  return out
 }
 
 function loadState(session) {
+  const dir = safeStateDir(false)
+  if (!dir) return {}
   try {
-    const s = JSON.parse(readFileSync(statePath(session), 'utf8'))
-    return s && typeof s === 'object' ? s : {}
+    const p = statePath(dir, session)
+    const st = lstatSync(p)
+    if (!ours(st) || !st.isFile()) return {}
+    return cleanState(JSON.parse(readFileSync(p, 'utf8')))
   } catch {
     return {}
   }
@@ -127,25 +220,34 @@ function loadState(session) {
 // False when the state could not be written. The loop guard's count lives
 // here, so a stop must not be blocked unless this succeeds.
 function saveState(session, s) {
+  const dir = safeStateDir(true)
+  if (!dir) return false
+  const p = statePath(dir, session)
+  const tmp = `${p}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`
   try {
-    mkdirSync(stateDir(), {recursive: true, mode: 0o700})
-    const p = statePath(session)
-    const tmp = `${p}.${process.pid}.tmp`
-    writeFileSync(tmp, JSON.stringify(s), {mode: 0o600})
+    // 'wx' refuses anything already at that name, a planted symlink included.
+    writeFileSync(tmp, JSON.stringify(s), {mode: 0o600, flag: 'wx'})
     renameSync(tmp, p)
     return true
   } catch {
+    try {
+      rmSync(tmp, {force: true})
+    } catch {
+      // nothing to remove
+    }
     return false
   }
 }
 
 function pruneState() {
+  const dir = safeStateDir(false)
+  if (!dir) return
   try {
-    const dir = stateDir()
     const old = Date.now() - 7 * 864e5
     for (const f of readdirSync(dir)) {
       const p = join(dir, f)
-      if (f.startsWith('session-') && statSync(p).mtimeMs < old) rmSync(p, {force: true})
+      const st = lstatSync(p)
+      if (f.startsWith('session-') && ours(st) && st.isFile() && st.mtimeMs < old) rmSync(p, {force: true})
     }
   } catch {
     // nothing to prune
@@ -159,7 +261,10 @@ function runThrong(root, json) {
   const args = ['check', '--repo', root]
   if (env.THRONG_HOOK_PROFILE) args.push('--profile', env.THRONG_HOOK_PROFILE)
   if (json) args.push('--json')
-  const [cmd, argv] = /\.[cm]?js$/i.test(bin) ? [process.execPath, [bin, ...args]] : [bin, args]
+  const script = /\.[cm]?js$/i.test(bin)
+  const cmd = script ? process.execPath : which(bin)
+  if (!cmd) return Promise.resolve({error: Object.assign(new Error(`${bin} not found on PATH`), {code: 'ENOENT'}), stdout: '', stderr: '', timedOut: false})
+  const argv = script ? [resolve(bin), ...args] : args
   return new Promise(done => {
     let out = ''
     let err = ''
@@ -198,7 +303,9 @@ function runThrong(root, json) {
 // Every process below `pid`, found through parent links. throng's engine
 // starts each job in a session of its own, which a process-group kill misses.
 function descendants(pid) {
-  const r = spawnSync('ps', ['-A', '-o', 'pid=,ppid='], {encoding: 'utf8', timeout: 10000})
+  const ps = which('ps')
+  if (!ps) return []
+  const r = spawnSync(ps, ['-A', '-o', 'pid=,ppid='], {encoding: 'utf8', timeout: 10000})
   if (r.error || r.status !== 0) return []
   const kids = new Map()
   for (const line of r.stdout.split('\n')) {
@@ -219,8 +326,9 @@ function descendants(pid) {
 }
 
 function killTree(child) {
-  if (process.platform === 'win32') {
-    spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], {windowsHide: true, stdio: 'ignore'})
+  if (WIN) {
+    const taskkill = which('taskkill') ?? join(env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe')
+    spawnSync(taskkill, ['/pid', String(child.pid), '/T', '/F'], {windowsHide: true, stdio: 'ignore'})
   } else {
     // List the tree before killing: orphans lose their parent link.
     const below = descendants(child.pid)
@@ -279,13 +387,42 @@ const ranNoTests = u => !(Number(u.passed) > 0) && !(Number(u.failed) > 0) && NO
 
 const TEST_PATH = /(^|\/)(tests?|specs?|__tests__)\/|(^|\/)(test_[^/]*|[^/]*_test|conftest)\.py$|_test\.go$|\.(test|spec)\.[cm]?[jt]sx?$/i
 
+// Files that decide which check runs, which runner and tool it starts, or what
+// that runner prints before any test: package and project manifests, runner
+// configuration and scripts, throng's own config, and Python modules that load
+// before or in place of the runner.
+const CHECK_FILE =
+  /(^|\/)(package\.json|\.npmrc|pyproject\.toml|setup\.py|setup\.cfg|tox\.ini|pytest\.ini|noxfile\.py|conftest\.py|sitecustomize\.py|usercustomize\.py|pytest\.py|manage\.py|runtests\.py|Pipfile|requirements[^/]*\.txt|uv\.lock|poetry\.lock|\.python-version|Makefile|GNUmakefile|makefile|throng\.toml|Cargo\.toml|go\.mod|pom\.xml|build\.gradle(\.kts)?|Gemfile|Rakefile)$|(^|\/)(bin\/test|\.throng\/config\.toml|_?pytest\/.*)$/
+
+// A commit as a git revision: a full SHA, else HEAD. Only a checked SHA
+// reaches git, and only after --end-of-options.
+const rev = c => (typeof c === 'string' && SHA.test(c) ? c : 'HEAD')
+
+const names = out => (out ? out.toString('utf8').split('\0').filter(Boolean) : [])
+
 // Test files deleted since `since` (the turn's starting commit), staged or not.
-function deletedTests(root, since) {
-  const out = git(root, ['diff', '--name-only', '-z', '--diff-filter=D', since || 'HEAD', '--'])
-  return out ? out.toString('utf8').split('\0').filter(p => p && TEST_PATH.test(p)) : []
+const deletedTests = (root, since) => names(git(root, ['diff', '--name-only', '-z', '--diff-filter=D', '--end-of-options', rev(since), '--'])).filter(p => TEST_PATH.test(p))
+
+// The files that decide how the check runs (CHECK_FILE) that this turn edited:
+// uncommitted ones whose content differs from the turn's start, and ones in
+// commits made during the turn. Edits from before the turn do not count.
+function editedCheckFiles(root, base, now) {
+  const edited = new Set()
+  const before = base?.checks
+  const cur = now?.checks ?? {}
+  if (before) {
+    for (const p of new Set([...Object.keys(before), ...Object.keys(cur)])) if (before[p] !== cur[p]) edited.add(p)
+  } else {
+    for (const p of Object.keys(cur)) edited.add(p) // no turn start recorded: every uncommitted one counts
+  }
+  if (base?.head && now?.head && base.head !== now.head) {
+    for (const p of names(git(root, ['diff', '--name-only', '-z', '--end-of-options', rev(base.head), rev(now.head), '--']))) if (CHECK_FILE.test(p)) edited.add(p)
+  }
+  return [...edited].sort()
 }
 
-async function verify(root, since) {
+async function verify(root, base, now) {
+  const since = base?.head
   let r = await runThrong(root, true)
   if (!r.error && !r.timedOut && /unexpected argument '--json'/.test(r.stderr)) {
     // throng 0.5.x has no `check --json`: read its exit code and text.
@@ -300,12 +437,30 @@ async function verify(root, since) {
   if (r.error && r.error.code === 'ENOENT') return {kind: 'missing'}
   if (r.error) return {kind: 'unreadable', detail: r.error.message}
   if (r.timedOut) return {kind: 'timeout'}
-  if (/unknown check profile/i.test(r.stderr)) return {kind: 'nochecks', detail: firstLine(r.stderr)}
   const v = parseJson(r.stdout)
-  if (!v) return {kind: 'unreadable', detail: `exit ${r.code}${r.stderr.trim() ? ': ' + clip(firstLine(r.stderr), 160) : ', output was not check JSON'}`}
+  if (!v) {
+    // No check for this repository: none detected or configured, or (0.6) a
+    // Python suite too large to run whole (`no check: suite too large, ...`).
+    const noCheck = r.code !== 0 && r.stderr.split(/\r?\n/).find(l => /unknown check profile|\bno check\b/i.test(l))
+    if (noCheck) return {kind: 'nochecks', detail: clip(noCheck.replace(/^(throng|error):\s*/i, '').trim(), 160)}
+    return {kind: 'unreadable', detail: `exit ${r.code}${r.stderr.trim() ? ': ' + clip(firstLine(r.stderr), 160) : ', output was not check JSON'}`}
+  }
   if (v.ok && r.code === 0) {
     const passed = v.units.reduce((n, u) => n + (Number(u.passed) || 0), 0)
     return {kind: 'pass', passed, profile: v.profile, summary: v.summary}
+  }
+  if (!v.ok && r.code !== 0 && r.code !== null && typeof v.unavailable === 'string' && v.unavailable) {
+    // The check's runner could not start (its tool or module is missing): no
+    // edit to the code can fix that, so the stop is allowed with a note.
+    // Unless this turn edited what decides the check or prints before it.
+    const tool = clip(v.unavailable, 80)
+    const command = clip(String(v.command ?? ''), 160)
+    const edited = editedCheckFiles(root, base, now)
+    if (edited.length) {
+      const u = v.units.find(x => !x.ok)
+      return {kind: 'fail', names: [`${u?.unit ?? 'test'} (could not run)`], summary: String(v.summary ?? ''), tail: String(u?.output_tail ?? ''), extra: `The check${command ? ` \`${command}\`` : ''} could not start (${tool} not found) after this change edited ${listNames(edited)}, which decide how the check runs.`}
+    }
+    return {kind: 'unavailable', tool, command}
   }
   if (!v.ok && r.code !== 0 && r.code !== null) {
     const bad = v.units.filter(u => !u.ok)
@@ -354,7 +509,7 @@ function onTurnStart(input) {
   // A turn that ended without a stop this hook allowed (an interrupt, an API
   // error, a prompt that arrived mid-turn) keeps its baseline: its edits have
   // not been checked yet.
-  if (!(s.open && s.baseline && s.baseline.root === root)) s.baseline = {root, fp: f.fp, head: f.head, at: Date.now()}
+  if (!(s.open && s.baseline && s.baseline.root === root)) s.baseline = {root, fp: f.fp, head: f.head, at: Date.now(), checks: f.checks}
   s.open = true
   saveState(input.session_id, s)
   pruneState()
@@ -387,14 +542,20 @@ async function decide(s, root, now, input) {
     return note(`throng: checks still fail (${s.lastBlock.names}); no edits since the last block, so the stop is allowed. Run throng check to see the failures.`)
   }
 
-  const res = await verify(root, base?.head)
+  const res = await verify(root, base, now)
   switch (res.kind) {
     case 'pass':
       s.blocks = 0
       delete s.lastBlock
       return note(`throng: checks passed for this change (${res.passed ? `${res.passed} tests passed, profile ${res.profile}` : res.profile ? `profile ${res.profile}` : clip(res.summary || 'throng check', 160)}).`)
     case 'nochecks':
-      return note('throng: no checks found for this repository, so the change was not verified. Add [check.test] run = "..." to throng.toml to turn the guard on.')
+      return note(
+        /unknown check profile/i.test(res.detail)
+          ? 'throng: no checks found for this repository, so the change was not verified. Add [check.test] run = "..." to throng.toml to turn the guard on.'
+          : `throng: no check ran (${res.detail}), so the change was not verified. Add [check.test] run = "..." to throng.toml to turn the guard on.`
+      )
+    case 'unavailable':
+      return note(`throng: the check${res.command ? ` \`${res.command}\`` : ''} could not run: ${res.tool} is not installed, so the change was not verified. The stop is allowed. Install ${res.tool}, or set your test command in throng.toml: [check.test] then run = "<your test command>".`)
     case 'notests':
       return note(`throng: the check ran no tests (${res.detail}), so the change was not verified.`)
     case 'missing':

@@ -21,8 +21,9 @@ Claude plan. You need no API key.
    `lead = "codex/default"` under `[models]` in your config.
 
 When no model is configured, throng picks one in this order: an API key in the
-environment, then a signed-in Claude Code (your Claude plan), then Codex
-signed in with ChatGPT (your ChatGPT plan), then a running Ollama.
+environment, then a signed-in Claude Code (your Claude plan), then a running
+Ollama, then Codex signed in with ChatGPT (your ChatGPT plan). The first time
+it picks Codex this way, it says so once.
 
 **Where throng looks for `codex`:** `THRONG_CODEX` (when set, the only place it
 looks), then `codex` on PATH, then on Windows the newest Codex app's bundled
@@ -71,11 +72,11 @@ $0.40 cached per million tokens). Setup: one Windows PC, Codex CLI
 0.179.0-alpha.5.1 from the Codex app, a debug build of throng. These are small
 fixtures, not a benchmark.
 
-**A cross-provider examiner (Vision):** the proof gate is not in this build.
-Its examiner is a model spec like every other role, so once that gate ships,
-`[proof] examiner = "codex/<model>"` will select this lane, for example to
-check a Claude-plan worker's change with a different provider. This has not
-been tested yet.
+**A cross-provider examiner (Experimental):** the proof gate ships in 0.6.0,
+and its examiner is a model spec like every other role.
+`[proof] examiner = "codex/<model>"` (or `--examiner codex/<model>`) selects
+this lane as the examiner, for example to check a Claude-plan worker's change
+with a different provider. It has not yet been run with a Codex examiner.
 
 ## Model registry
 

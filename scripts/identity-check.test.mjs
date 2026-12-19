@@ -1,12 +1,12 @@
 // node --test scripts/identity-check.test.mjs
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { SENTENCE, bannedIn, cargoDescription, checkCommitLinks, checkHelp, checkSurface, commitLinks, valuesAt } from "./identity-check.mjs";
+import { SENTENCE, SHORT_SENTENCE, SURFACES, bannedIn, cargoDescription, checkCommitLinks, checkHelp, checkPackageDescriptions, checkSurface, commitLinks, packageDescriptions, valuesAt } from "./identity-check.mjs";
 
 // The environment for fixture git commands: no inherited GIT_* variables. Run
 // from a git hook, GIT_DIR or GIT_INDEX_FILE would point these commands at the
@@ -168,4 +168,23 @@ test("fixture repositories ignore GIT_DIR and GIT_INDEX_FILE from a calling git 
     inner?.cleanup();
     decoy.cleanup();
   }
+});
+
+test("surfaces: the ACP registry entry carries the sentence", () => {
+  const acp = SURFACES.find((s) => s.file === "packaging/acp/throng/agent.json");
+  assert.ok(acp, "agent.json is a surface");
+  const old = JSON.stringify({ description: "The open-source coding agent that only hands back changes your tests verified. Runs on your Claude plan." });
+  assert.equal(checkSurface(acp, old).length, 1);
+  assert.deepEqual(checkSurface(acp, readFileSync(new URL("../packaging/acp/throng/agent.json", import.meta.url), "utf8")), []);
+});
+
+test("package managers: the Homebrew desc is the short sentence and the Scoop description starts with the sentence", () => {
+  assert.equal(SENTENCE, `throng is the ${SHORT_SENTENCE[0].toLowerCase()}${SHORT_SENTENCE.slice(1)}.`, "the short form is the same sentence");
+  assert.ok(SHORT_SENTENCE.length <= 80 && !SHORT_SENTENCE.endsWith("."), "Homebrew desc rules");
+  assert.deepEqual(checkPackageDescriptions(packageDescriptions()), []);
+  const old = "Coding agents that only hand back changes your build and tests passed";
+  const problems = checkPackageDescriptions({ formula: old, scoop: `${old} (terminal, desktop app, MCP server).` });
+  assert.equal(problems.length, 2, problems.join("\n"));
+  assert.match(problems[0], /^Homebrew formula: desc is/);
+  assert.match(problems[1], /^Scoop manifest: description does not start with the product sentence/);
 });

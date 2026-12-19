@@ -9,8 +9,9 @@
 #   THRONG_DOWNLOAD_URL     base URL or local folder holding the assets (mirrors, tests)
 #   THRONG_NO_MODIFY_PATH=1 do not add the install folder to your shell profile
 #
-# Linux gets the static musl CLI build (no desktop app); macOS gets the full
-# build. Every download is checked against its published sha256.
+# Linux gets the static musl CLI build (no desktop app); Apple silicon Macs get
+# the full build, Intel Macs the CLI build. Every download is checked against
+# its published sha256.
 set -eu
 
 REPO="Mattbusel/throng"
@@ -31,7 +32,7 @@ target() {
     Darwin)
       # An x86_64 shell under Rosetta on Apple Silicon still gets the native build.
       if [ "$arch" = x86_64 ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)" = 1 ]; then arch=aarch64; fi
-      [ "$arch" = aarch64 ] || die "no prebuilt binary for Intel Macs; build from source: cargo install throng"
+      # Intel Macs get the CLI build, throng-x86_64-apple-darwin (from 0.6.0).
       echo "$arch-apple-darwin"
       ;;
     MINGW* | MSYS* | CYGWIN* | Windows_NT) die "on Windows use install.ps1: irm https://raw.githubusercontent.com/$REPO/main/install.ps1 | iex" ;;

@@ -13,8 +13,13 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { FORMULA_ASSETS, SCOOP_ASSETS, formula, scoop } from "./package-manifests.mjs";
 
 export const SENTENCE = "throng is the open-source coding agent that hands back only the changes your tests verified.";
+
+// The same sentence where a listing wants a fragment (Homebrew's `desc`: no
+// leading product name, no final period, at most 80 characters).
+export const SHORT_SENTENCE = "Open-source coding agent that hands back only the changes your tests verified";
 
 // Superseded identities, never again on a listed surface. The tagline
 // "Be a throng of one." is current and is not on this list.
@@ -39,6 +44,8 @@ export const SURFACES = [
   { file: "plugins/throng-review/.claude-plugin/plugin.json", kind: "json", paths: ["description"] },
   { file: "plugins/throng-review/plugin.json", kind: "json", paths: ["description"] },
   { file: "crates/app/tauri.conf.json", kind: "json", paths: ["bundle.shortDescription"] },
+  // The ACP registry entry Zed and JetBrains list.
+  { file: "packaging/acp/throng/agent.json", kind: "json", paths: ["description"] },
   // clap's `about`, the first line of `throng --help` (checked from the binary with --bin).
   { file: "crates/app/src/help.rs", kind: "text" },
 ];
@@ -149,6 +156,22 @@ export function checkHelp(help, max = 12) {
   return out;
 }
 
+/** The Homebrew `desc` and Scoop `description` release.yml publishes (scripts/package-manifests.mjs). */
+export function packageDescriptions() {
+  const sums = Object.fromEntries([...Object.values(FORMULA_ASSETS), ...Object.values(SCOOP_ASSETS)].map((a) => [a, "0".repeat(64)]));
+  const desc = formula("0.0.0", sums).match(/^ {2}desc "(.*)"$/m)?.[1] ?? null;
+  return { formula: desc, scoop: JSON.parse(scoop("0.0.0", sums)).description };
+}
+
+/** Problems with the package-manager descriptions. */
+export function checkPackageDescriptions(d) {
+  const out = [];
+  if (d.formula !== SHORT_SENTENCE) out.push(`Homebrew formula: desc is ${JSON.stringify(d.formula)}, not the short product sentence ${JSON.stringify(SHORT_SENTENCE)}`);
+  if (!norm(d.scoop).startsWith(SENTENCE)) out.push(`Scoop manifest: description does not start with the product sentence: ${JSON.stringify(norm(d.scoop).slice(0, 90))}`);
+  for (const [where, text] of [["Homebrew formula", d.formula], ["Scoop manifest", d.scoop]]) for (const b of bannedIn(String(text))) out.push(`${where}: superseded identity "${b}"`);
+  return out;
+}
+
 /** Every surface in the repository at `root`: manifests, READMEs, crates, links. */
 export function checkRepo(root) {
   const out = [];
@@ -167,6 +190,7 @@ export function checkRepo(root) {
     }
     out.push(...checkSurface(s, readFileSync(p, "utf8")));
   }
+  out.push(...checkPackageDescriptions(packageDescriptions()));
   const readmes = ["README.md"];
   const editors = join(root, "editors");
   if (existsSync(editors)) {
@@ -208,7 +232,7 @@ function main(argv) {
     console.error(`identity: ${problems.length} problem(s). The sentence is: ${SENTENCE}`);
     return 1;
   }
-  console.log(`identity: ok (${helpOnly ? "throng --help" : `${SURFACES.length} surfaces, crate descriptions, commit links${bin ? ", throng --help" : ""}`})`);
+  console.log(`identity: ok (${helpOnly ? "throng --help" : `${SURFACES.length} surfaces, crate descriptions, Homebrew and Scoop descriptions, commit links${bin ? ", throng --help" : ""}`})`);
   return 0;
 }
 

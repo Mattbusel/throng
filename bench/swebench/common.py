@@ -6,7 +6,7 @@ Layout (nothing here is committed; results are copied into bench/results):
   %SWEB_WORK%\w\<instance>\index.json   base file index: path -> [size, sha1]
   %SWEB_WORK%\w\<instance>\baseline.json  test statuses of the untouched repo
   %SWEB_WORK%\w\<instance>\a, b         working copies for arm A and arm B
-SWEB_WORK defaults to C:\\Users\\Matthew\\sbw (short, because Windows paths stop at 260 chars).
+SWEB_WORK defaults to sbw in your home folder (short, because Windows paths stop at 260 chars).
 """
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from pathlib import Path
 BENCH = Path(__file__).resolve().parent
 LANE = BENCH.parent.parent
 RESULTS = LANE / "bench" / "results"
-WORK = Path(os.environ.get("SWEB_WORK", r"C:\Users\Matthew\sbw"))
+WORK = Path(os.environ.get("SWEB_WORK", str(Path.home() / "sbw")))
 DATASET = "SWE-bench/SWE-bench_Verified"
 TASKS_FILE = BENCH / "tasks.txt"
 

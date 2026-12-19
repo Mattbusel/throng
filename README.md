@@ -29,7 +29,7 @@ throng edits the code, runs your tests through its engine and applies a change o
 
 | Exit | Meaning |
 | --- | --- |
-| 0 | Verified: the change passed your tests and was applied |
+| 0 | Verified: the change passed your tests (or your agent's test run, replayed) and was applied |
 | 3 | Not verified, no change, or nothing was checked |
 | 1 | Error |
 | 2 | Usage error |
@@ -42,8 +42,8 @@ Add `--json` for one event per line and a final result line. Run `throng` with n
 | --- | --- |
 | Terminal | `throng` for a session, `throng -p "<goal>"` for scripts and CI |
 | VS Code, Cursor, Windsurf, VSCodium | [Open VSX](https://open-vsx.org/extension/tensorust/throng), or a VSIX from the [release](https://github.com/Mattbusel/throng/releases/tag/v0.6.0) with `code --install-extension <file>.vsix` |
-| Zed and JetBrains | ACP agent: `throng acp` (new in 0.6.0) |
-| Claude Code and Codex | Stop hooks that hold "done" until your tests pass (new in 0.6.0). The Claude Code plugin adds `/verify`, `/swarm` and the throng tools: `/plugin install throng --marketplace Mattbusel/throng` |
+| Zed and JetBrains | ACP agent: `throng acp` (Experimental, new in 0.6.0) |
+| Claude Code and Codex | Stop hooks that send the agent back when your tests fail, up to 3 times per session (new in 0.6.0; Claude Code: Demonstrated in one session, Codex: Experimental; [details](docs/hooks.md)). The Claude Code plugin adds `/verify`, `/swarm` and the throng tools: `/plugin install throng --marketplace Mattbusel/throng` |
 | GitHub | The [throng Action](https://github.com/marketplace/actions/throng-agent-swarm) and the [throng-agent App](https://github.com/apps/throng-agent) |
 | Pull request verification | `review.mjs`: parallel Claude Code and Codex reviews plus your test command, one verdict per commit ([how](docs/pr-review.md)) |
 
@@ -59,7 +59,7 @@ Cursor, Windsurf, VSCodium: install **throng** from [Open VSX](https://open-vsx.
 
 Claude Code: `/plugin install throng --marketplace Mattbusel/throng` adds `/verify`, `/swarm`, `/improve` and the throng tools (needs the throng binary above).
 
-GitHub: add [throng agent swarm](https://github.com/marketplace/actions/throng-agent-swarm) to a workflow, or install the [throng-agent](https://github.com/apps/throng-agent) app. `throng ci` sends a run summary to throng cloud only when you set a run key, and never sends your GitHub token there ([what is sent](docs/DETAILS.md#run-history-from-throng-ci-opt-in)).
+GitHub: add [throng agent swarm](https://github.com/marketplace/actions/throng-agent-swarm) to a workflow, or install the [throng-agent](https://github.com/apps/throng-agent) app. From 0.6.0, `throng ci` sends a run summary to throng cloud only when you set a run key, and never sends your GitHub token there ([what is sent, and older versions](docs/DETAILS.md#run-history-from-throng-ci-opt-in)).
 
 ## Use
 

@@ -2,9 +2,10 @@ name: Release
 
 # A tag `v*` builds every target and publishes a GitHub Release with the
 # archives, one VS Code extension (VSIX) per platform plus a universal one,
-# their sha256 files, SHA256SUMS, build provenance attestations for every
-# file and the notes from CHANGELOG.md, then bumps the Homebrew formula and
-# the Scoop manifest (package-managers.yml).
+# their sha256 files, SHA256SUMS and the notes from CHANGELOG.md. Then, each
+# in its own job: build provenance attestations for every file (the only job
+# with id-token), Open VSX, and the Homebrew formula and Scoop manifest
+# (package-managers.yml, which gets only PACKAGE_REPOS_TOKEN).
 # The CLI and desktop builds leave out the coordinator and Economic Node
 # commands; Linux also gets throng-node-<target>.tar.gz, built with the
 # `node` feature (worker, remote, economy) plus the throng-economy binary.
@@ -58,7 +59,8 @@ jobs:
           # Linux desktop app (needs libwebkit2gtk-4.1 at run time). 22.04 keeps the glibc floor at 2.35.
           - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04, asset: throng-desktop-x86_64-unknown-linux-gnu, desktop: true, run: true }
           - { target: aarch64-apple-darwin, os: macos-latest, asset: throng-aarch64-apple-darwin, desktop: true, run: true }
-          # Intel Macs: the CLI only, cross-built on the Apple silicon runner (the ACP registry lists darwin-x86_64).
+          # Intel Macs: the CLI only, cross-built on the Apple silicon runner and never run here (ci.yml checks the
+          # target). install.sh, the Homebrew formula, the darwin-x64 VSIX and the ACP registry entry use it.
           - { target: x86_64-apple-darwin, os: macos-latest, asset: throng-x86_64-apple-darwin, desktop: false, run: false }
           - { target: x86_64-pc-windows-msvc, os: windows-latest, asset: throng-x86_64-pc-windows-msvc, desktop: true, run: true }
           - { target: aarch64-pc-windows-msvc, os: windows-latest, asset: throng-aarch64-pc-windows-msvc, desktop: true, run: false }
@@ -211,6 +213,7 @@ jobs:
           - { vsce: linux-x64, asset: throng-x86_64-unknown-linux-musl, bin: throng }
           - { vsce: linux-arm64, asset: throng-aarch64-unknown-linux-musl, bin: throng }
           - { vsce: darwin-arm64, asset: throng-aarch64-apple-darwin, bin: throng }
+          - { vsce: darwin-x64, asset: throng-x86_64-apple-darwin, bin: throng }
           - { vsce: universal, asset: "", bin: "" }
     steps:
       - uses: actions/checkout@v5
@@ -307,13 +310,14 @@ jobs:
     # Publish what built; `gh run rerun --failed` later adds the missing platform's files.
     if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.crate.result == 'success' }}
     runs-on: ubuntu-latest
+    # No id-token here: the attestations are their own job (provenance), and
+    # nothing in this job downloads code from a package registry.
     permissions:
       contents: write
-      # Build provenance attestations (Sigstore) for every release file.
-      id-token: write
-      attestations: write
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v7
         with:
           pattern: throng-*
@@ -335,12 +339,6 @@ jobs:
           ' ../CHANGELOG.md > ../notes.md
           if [ ! -s ../notes.md ]; then echo "See CHANGELOG.md." > ../notes.md; fi
           cat ../notes.md
-      # One attestation per archive, installer and VSIX (every file SHA256SUMS
-      # lists). Check one with: gh attestation verify <file> -R Mattbusel/throng
-      - name: provenance attestations
-        uses: actions/attest-build-provenance@v4
-        with:
-          subject-checksums: dist/SHA256SUMS
       - name: publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -375,13 +373,59 @@ jobs:
             for f in dist/*; do echo "$have" | grep -qx "$(basename "$f")" || { echo "still missing: $f"; exit 1; }; done
           fi
           echo "$have" | sort
-      - name: Open VSX (Cursor, Windsurf, VSCodium)
-        if: ${{ !contains(github.ref_name, '-') }}
+
+  # One attestation per archive, installer and VSIX (every file SHA256SUMS
+  # lists), from the same artifacts the release job published. The only job
+  # with id-token: write; it runs no package manager and downloads no code.
+  # Check a file with: gh attestation verify <file> -R Mattbusel/throng
+  provenance:
+    name: Build provenance
+    needs: release
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: throng-*
+          path: dist
+          merge-multiple: true
+      - name: SHA256SUMS (as the release job made it)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          cat *.sha256 | sort -k2 > SHA256SUMS
+          cat SHA256SUMS
+      - name: provenance attestations
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-checksums: dist/SHA256SUMS
+
+  # Open VSX (Cursor, Windsurf, VSCodium). ovsx comes from npm at a pinned
+  # version, in a job with read-only repository access and no id-token.
+  open-vsx:
+    name: Open VSX
+    needs: release
+    if: ${{ !cancelled() && needs.release.result == 'success' && !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: throng-vsix-*
+          path: dist
+          merge-multiple: true
+      - name: publish
         env:
           OVSX_PAT: ${{ secrets.OVSX_PAT }}
         run: |
           if [ -z "$OVSX_PAT" ]; then echo "no OVSX_PAT secret; skipping"; exit 0; fi
-          for f in dist/*.vsix; do npx --yes ovsx publish "$f" || echo "::warning::ovsx publish failed for $f"; done
+          for f in dist/*.vsix; do npx --yes ovsx@1.5.0 publish "$f" || echo "::warning::ovsx publish failed for $f"; done
 
   # Homebrew formula and Scoop manifest at the new version, from the release's
   # own sha256 files. Pushed with the PACKAGE_REPOS_TOKEN secret when it
@@ -394,4 +438,6 @@ jobs:
     with:
       tag: ${{ github.ref_name }}
       push: true
-    secrets: inherit
+    # Only the secret the called workflow declares, never every secret.
+    secrets:
+      PACKAGE_REPOS_TOKEN: ${{ secrets.PACKAGE_REPOS_TOKEN }}
