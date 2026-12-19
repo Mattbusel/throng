@@ -1,0 +1,69 @@
+<requirements>
+R1: `makemigrations --check`, when model changes lack migrations, exits with a non-zero status (SystemExit).
+R2: In that case `makemigrations --check` does not write any migration files, and `--dry-run` is not needed.
+R3: This holds whether or not an app label is given.
+</requirements>
+
+<file path="tests/migrations/test_throng_proof_0.py">
+# R2: makemigrations --check with pending changes exits and writes no migration files
+import os
+
+from django.core.management import call_command
+
+from .test_base import MigrationTestBase
+
+
+class CheckNoWriteTests(MigrationTestBase):
+    def test_check_exits_without_writing(self):
+        with self.temporary_migration_module(
+            module="migrations.test_migrations_empty"
+        ) as migration_dir:
+            with self.assertRaises(SystemExit):
+                call_command("makemigrations", "--check", "migrations", verbosity=0)
+            files = [f for f in os.listdir(migration_dir) if f.startswith("0001")]
+            self.assertEqual(files, [])
+</file>
+
+<file path="tests/migrations/test_throng_proof_1.py">
+# R3: makemigrations --check without app label writes no migration files
+import os
+
+from django.core.management import call_command
+
+from .test_base import MigrationTestBase
+
+
+class CheckNoLabelTests(MigrationTestBase):
+    def test_check_without_label_writes_nothing(self):
+        with self.temporary_migration_module(
+            module="migrations.test_migrations_empty"
+        ) as migration_dir:
+            try:
+                call_command("makemigrations", "--check", verbosity=0)
+            except SystemExit:
+                pass
+            files = [f for f in os.listdir(migration_dir) if f.startswith("0001")]
+            self.assertEqual(files, [])
+</file>
+
+<file path="tests/migrations/test_throng_proof_2.py">
+# R1: makemigrations --check exits non-zero when changes are pending, and writes nothing
+import os
+
+from django.core.management import call_command
+
+from .test_base import MigrationTestBase
+
+
+class CheckExitTests(MigrationTestBase):
+    def test_check_exit_status_and_no_files(self):
+        with self.temporary_migration_module(
+            module="migrations.test_migrations_empty"
+        ) as migration_dir:
+            with self.assertRaises(SystemExit) as cm:
+                call_command("makemigrations", "--check", "migrations", verbosity=1)
+            self.assertNotEqual(cm.exception.code, 0)
+            self.assertFalse(
+                any(f.startswith("0001") for f in os.listdir(migration_dir))
+            )
+</file>

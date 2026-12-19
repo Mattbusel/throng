@@ -197,9 +197,13 @@ pub struct SessionSection {
 pub struct ProofSection {
     /// false turns the proof gate off (also `--no-proof`).
     pub enabled: Option<bool>,
-    /// The examiner's model as provider/model (also `--examiner`). Default: the session's model.
+    /// The examiner's model as provider/model (also `--examiner`). Default:
+    /// one rung above the session's model where the provider has one
+    /// (`crate::proof::default_examiner`), else the session's model.
     pub examiner: Option<String>,
-    /// Acceptance tests the examiner writes (default 2, at most 5).
+    /// Acceptance tests the examiner writes (default 3, at most 5). Also
+    /// written `k`.
+    #[serde(alias = "k")]
     pub tests: Option<usize>,
     /// Add the kept proof tests to the change (also `--keep-proof-tests`).
     /// Default false: they live only in the engine's build slots.
@@ -451,7 +455,7 @@ impl Config {
         self.proof.enabled.unwrap_or(true)
     }
 
-    /// Acceptance tests per examination: 1 to 5, default 2.
+    /// Acceptance tests per examination: 1 to 5, default 3.
     pub fn proof_tests(&self) -> usize {
         self.proof.tests.unwrap_or(crate::proof::DEFAULT_TESTS).clamp(1, 5)
     }
@@ -739,6 +743,14 @@ mod tests {
         let pc = a.provider_config(&ModelSpec::new("anthropic", "claude-opus-5"));
         assert_eq!(pc.api_key, None, "unset env var gives no key");
         assert!(!a.describe().contains("api_key\""));
+    }
+
+    #[test]
+    fn proof_k_sets_how_many_tests_the_examiner_writes() {
+        assert_eq!(Config::parse("").unwrap().proof_tests(), 3, "K = 3 by default");
+        assert_eq!(Config::parse("[proof]\nk = 4\n").unwrap().proof_tests(), 4);
+        assert_eq!(Config::parse("[proof]\ntests = 2\n").unwrap().proof_tests(), 2, "the older name still works");
+        assert_eq!(Config::parse("[proof]\nk = 9\n").unwrap().proof_tests(), 5, "at most 5");
     }
 
     #[test]

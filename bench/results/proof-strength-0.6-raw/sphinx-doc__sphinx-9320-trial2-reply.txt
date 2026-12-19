@@ -1,0 +1,100 @@
+<requirements>
+R1. When `sphinx-quickstart` finds an existing conf.py in the target path and prompts "Please enter a new root path (or just Enter to exit)", pressing Enter (empty input) makes it exit (SystemExit).
+R2. Pressing Enter at that prompt does not trigger the error message "Please enter a valid path name".
+R3. When it exits this way, quickstart generates no project files and leaves the existing directory as it was (only conf.py).
+</requirements>
+
+<file path="tests/test_throng_proof_0.py">
+# R1: empty input at the "new root path" prompt exits quickstart
+import pytest
+
+from sphinx.cmd import quickstart as qs
+
+
+def test_enter_at_new_root_path_prompt_exits(tmp_path, monkeypatch):
+    (tmp_path / 'conf.py').write_text('')
+    other = tmp_path / 'other'
+    other.mkdir()
+    state = {'root_calls': 0}
+
+    def fake_input(prompt=''):
+        p = str(prompt).lower()
+        if 'root path' in p:
+            state['root_calls'] += 1
+            return '' if state['root_calls'] == 1 else str(other)
+        if 'project name' in p:
+            return 'proj'
+        if 'author name' in p:
+            return 'me'
+        return ''
+
+    monkeypatch.setattr(qs, 'term_input', fake_input)
+    d = {'path': str(tmp_path)}
+    with pytest.raises(SystemExit):
+        qs.ask_user(d)
+</file>
+
+<file path="tests/test_throng_proof_1.py">
+# R2: pressing Enter at the new root path prompt does not produce the "valid path name" error
+import pytest
+
+from sphinx.cmd import quickstart as qs
+
+
+def test_enter_does_not_show_invalid_path_error(tmp_path, monkeypatch, capsys):
+    (tmp_path / 'conf.py').write_text('')
+    other = tmp_path / 'other'
+    other.mkdir()
+    state = {'root_calls': 0}
+
+    def fake_input(prompt=''):
+        p = str(prompt).lower()
+        if 'root path' in p:
+            state['root_calls'] += 1
+            return '' if state['root_calls'] == 1 else str(other)
+        if 'project name' in p:
+            return 'proj'
+        if 'author name' in p:
+            return 'me'
+        return ''
+
+    monkeypatch.setattr(qs, 'term_input', fake_input)
+    d = {'path': str(tmp_path)}
+    try:
+        qs.ask_user(d)
+    except SystemExit:
+        pass
+    out = capsys.readouterr().out
+    assert 'valid path name' not in out
+</file>
+
+<file path="tests/test_throng_proof_2.py">
+# R3: exiting at the new root path prompt generates no files
+import pytest
+
+from sphinx.cmd import quickstart as qs
+
+
+def test_main_exits_without_generating_files(tmp_path, monkeypatch):
+    (tmp_path / 'conf.py').write_text('')
+    other = tmp_path / 'other'
+    other.mkdir()
+    state = {'root_calls': 0}
+
+    def fake_input(prompt=''):
+        p = str(prompt).lower()
+        if 'root path' in p:
+            state['root_calls'] += 1
+            return '' if state['root_calls'] == 1 else str(other)
+        if 'project name' in p:
+            return 'proj'
+        if 'author name' in p:
+            return 'me'
+        return ''
+
+    monkeypatch.setattr(qs, 'term_input', fake_input)
+    with pytest.raises(SystemExit):
+        qs.main([str(tmp_path)])
+    assert sorted(p.name for p in tmp_path.iterdir()) == ['conf.py', 'other']
+    assert list(other.iterdir()) == []
+</file>

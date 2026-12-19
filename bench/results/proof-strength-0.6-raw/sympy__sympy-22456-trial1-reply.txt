@@ -1,0 +1,35 @@
+<requirements>
+R1: For a `String` instance `s`, `s.func(*s.args) == s` holds.
+R2: The invariance `expr.func(*expr.args) == expr` holds for any `Basic` subclass, including subclasses of `String` such as `QuotedString`.
+R3: `String` is a `Basic` subclass, so the args-based invariance holds for it whatever its text, such as text containing spaces.
+</requirements>
+
+<file path="sympy/codegen/tests/test_throng_proof_0.py">
+# R1: String satisfies func(*args) == expr
+from sympy.codegen.ast import String
+
+
+def test_string_args_invariance():
+    s = String('foo')
+    assert s.func(*s.args) == s
+</file>
+
+<file path="sympy/codegen/tests/test_throng_proof_1.py">
+# R2: QuotedString (a String subclass) satisfies func(*args) == expr
+from sympy.codegen.ast import QuotedString
+
+
+def test_quotedstring_args_invariance():
+    s = QuotedString('bar')
+    assert s.func(*s.args) == s
+</file>
+
+<file path="sympy/codegen/tests/test_throng_proof_2.py">
+# R3: String with text containing spaces satisfies func(*args) == expr
+from sympy.codegen.ast import String
+
+
+def test_string_with_spaces_args_invariance():
+    s = String('hello world')
+    assert s.func(*s.args) == s
+</file>

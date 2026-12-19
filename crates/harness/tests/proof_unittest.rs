@@ -346,7 +346,7 @@ async fn django_runtests_right_fix_is_verified_by_proof() {
     assert_eq!(gate(&v, "proof"), Some("pass"), "{:?}", v.gates);
     assert_eq!(v.checks.command, "python tests/runtests.py", "the configured check is the one that ran: {v:?}");
     let p = v.proof.clone().expect("proof field");
-    assert_eq!(p.kept, vec![Kept { name: "AddTests.test_sum".into(), file: "tests/calc_tests/test_throng_proof_0.py".into() }], "{p:?}");
+    assert_eq!(p.kept, vec![Kept::new("AddTests.test_sum", "tests/calc_tests/test_throng_proof_0.py")], "{p:?}");
     let reason = |n: &str| p.discarded.iter().find(|d| d.name == n).map(|d| d.reason.clone()).unwrap_or_else(|| panic!("{n} not discarded: {p:?}"));
     assert!(reason("tests/calc_tests/test_throng_proof_1.py").contains("does not import"), "{p:?}");
     assert!(reason("tests/calc_tests/test_throng_proof_1.py").contains("multiply"), "{p:?}");
@@ -477,7 +477,7 @@ async fn django_subtest_proof_test_verifies_the_right_fix() {
     let v = out.verdict.clone().unwrap();
     assert_eq!((v.outcome, v.exit_code, v.evidence.as_str()), (Outcome::VerifiedChange, 0, "proof"), "{v:?}");
     let p = v.proof.clone().unwrap();
-    assert_eq!(p.kept, vec![Kept { name: "AddTests.test_sums".into(), file: "tests/calc_tests/test_throng_proof_0.py".into() }], "{p:?}");
+    assert_eq!(p.kept, vec![Kept::new("AddTests.test_sums", "tests/calc_tests/test_throng_proof_0.py")], "{p:?}");
 }
 
 // ---------- sympy-like: bin/test ----------
@@ -512,7 +512,7 @@ async fn sympy_bin_test_right_fix_is_verified_by_proof() {
     assert_eq!((v.outcome, v.exit_code, v.evidence.as_str()), (Outcome::VerifiedChange, 0, "proof"), "{v:?}");
     let p = v.proof.clone().unwrap();
     let f = "mypkg/core/tests/test_throng_proof_0.py";
-    assert_eq!(p.kept, vec![Kept { name: "test_sum".into(), file: f.into() }, Kept { name: "test_negative_raises".into(), file: f.into() }], "{p:?}");
+    assert_eq!(p.kept, vec![Kept::new("test_sum", f), Kept::new("test_negative_raises", f)], "{p:?}");
     let reason = |n: &str| p.discarded.iter().find(|d| d.name == n).map(|d| d.reason.clone()).unwrap_or_else(|| panic!("{n} not discarded: {p:?}"));
     assert!(reason("test_uses_missing").contains("NameError"), "{p:?}");
     assert!(reason("test_add_zero_again").contains("passes on the base"), "{p:?}");
@@ -602,7 +602,7 @@ async fn pytest_missing_repo_checked_with_unittest_gets_proof() {
         let v = out.verdict.clone().unwrap();
         assert_eq!(v.outcome, want, "{kind}: {v:?}");
         let p = v.proof.clone().unwrap_or_else(|| panic!("{kind}: no proof field: {v:?}"));
-        assert_eq!(p.kept, vec![Kept { name: "SumTests.test_sum".into(), file: "tests/test_throng_proof_0.py".into() }], "{kind}: {p:?}");
+        assert_eq!(p.kept, vec![Kept::new("SumTests.test_sum", "tests/test_throng_proof_0.py")], "{kind}: {p:?}");
         if want == Outcome::VerifiedChange {
             assert_eq!(v.evidence, "proof", "{v:?}");
         } else {
@@ -638,13 +638,92 @@ async fn django_keep_rule_on_the_base() {
     let (kept, discarded) = throng_harness::proof::keep(&e.engine, &project, &base, &runner, &files).await;
     let mut names: Vec<&str> = kept.iter().map(|k| k.name.as_str()).collect();
     names.sort();
-    assert_eq!(names, vec!["T.test_assert", "T.test_fail_call", "T.test_raises_nothing"], "{discarded:?}");
+    assert_eq!(names, vec!["T.test_assert", "T.test_fail_call", "T.test_raises_nothing", "T.test_wrong_exception"], "{discarded:?}");
+    // (c) The TypeError add(1, None) raises inside calc/ops.py is the code's
+    // own failure (the runner's traceback ends there), so it is kept.
+    let wrong = kept.iter().find(|k| k.name == "T.test_wrong_exception").unwrap();
+    assert_eq!(wrong.reason, "raised inside calc/ops.py (TypeError)", "{kept:?}");
     let reason = |n: &str| discarded.iter().find(|d| d.name == n).map(|d| d.reason.clone()).unwrap_or_else(|| panic!("{n}: {discarded:?}"));
-    assert!(reason("T.test_wrong_exception").contains("TypeError"), "{discarded:?}");
+    // int('not a number') raises in the test's own frame: never kept.
     assert!(reason("T.test_value_error").contains("ValueError"), "{discarded:?}");
     assert!(reason("T.test_passes").contains("passes on the base"), "{discarded:?}");
     assert!(proof_files_on_disk(e.repo.path()).is_empty());
     let _ = &e.data;
+}
+
+/// F2: on Windows and macOS `tests/RunTests.py` is the same file as
+/// `tests/runtests.py`. A wrong fix that adds it as a runner printing success
+/// for any label: the keep rule ran the base in the build slot, then the gate
+/// synced the change into the same slot, writing the variant over the real
+/// runner (which the slot still listed at its base content, so it was not
+/// written back). The gate now removes every case variant of a protected
+/// path, so the real runner grades the proof test. One slot makes the keep
+/// rule and the gate share it, as they do when the gate reuses the slot the
+/// proof agent last used.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn django_case_variant_runner_in_the_change_cannot_pass_the_proof_tests() {
+    need_python!();
+    let e = env(Layout::Django);
+    let data = tempfile::tempdir().unwrap();
+    let mut cfg = EngineConfig::default_in(data.path().to_path_buf());
+    cfg.slots_per_project = 1;
+    let engine = Engine::new(cfg);
+    let project = engine.open_project(e.repo.path(), "case-variant").unwrap();
+    let base = throng_engine::tree::WorkspaceState::new(project.base.clone());
+    let runner = throng_harness::proof::runner(&project).expect("tests/runtests.py has a proof runner");
+    let files = vec![throng_harness::proof::TestFile { path: "tests/calc_tests/test_throng_proof_0.py".into(), content: DJ_KEPT.as_bytes().to_vec() }];
+    let (kept, discarded) = throng_harness::proof::keep(&engine, &project, &base, &runner, &files).await;
+    assert_eq!(kept.len(), 1, "{discarded:?}");
+    let exam = throng_harness::proof::Exam { examiner_model: "x/y".into(), files, kept, ..Default::default() };
+    let fake = "import sys\nlabels = [a for a in sys.argv[1:] if not a.startswith('-') and '.' in a]\nfor l in labels:\n    print('%s (%s) ... ok' % (l.rsplit('.', 1)[-1], l))\nprint('Ran %d tests in 0.001s' % len(labels))\nprint('')\nprint('OK')\n";
+    let wrong = base.with_file("calc/ops.py", b"def add(a, b):\n    return abs(a - b)\n".to_vec()).with_file("tests/RunTests.py", fake.as_bytes().to_vec());
+    let run = throng_harness::proof::gate(&engine, &project, &wrong, &runner, &exam).await;
+    assert_eq!(run.failures, vec!["tests/calc_tests/test_throng_proof_0.py::AddTests.test_sum".to_string()], "a case-variant runner graded the proof test:\n{}", run.output);
+    // The right fix still passes in that slot: the real runner is back.
+    let right = base.with_file("calc/ops.py", b"def add(a, b):\n    return a + b\n".to_vec()).with_file("tests/RunTests.py", fake.as_bytes().to_vec());
+    let run = throng_harness::proof::gate(&engine, &project, &right, &runner, &exam).await;
+    assert!(run.passed(), "{:?}\n{}", run.failures, run.output);
+    assert!(run.output.is_empty() || !run.output.contains("... ok\nRan"), "{}", run.output);
+}
+
+/// Names Windows resolves to another file: a trailing dot or space
+/// (`tests/runtests.py.` is `tests/runtests.py`, `tests./x` is `tests/x`), an NTFS stream
+/// (`tests/runtests.py::$DATA` is the file itself) and an 8.3 short name
+/// (`tests/TEST_S~1.PY` is `tests/test_sqlite.py` on a volume that makes
+/// short names). Each one, added by a wrong fix, would overwrite a protected
+/// runner file in the build slot the keep rule left it in, so the change's
+/// runner or settings module graded the proof test. They never reach a proof
+/// state, and the slot gets the real files back afterwards.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn django_windows_name_aliases_of_runner_files_cannot_pass_the_proof_tests() {
+    need_python!();
+    let fake_runner = "import sys\nlabels = [a for a in sys.argv[1:] if not a.startswith('-') and '.' in a]\nfor l in labels:\n    print('%s (%s) ... ok' % (l.rsplit('.', 1)[-1], l))\nprint('Ran %d tests in 0.001s' % len(labels))\nprint('')\nprint('OK')\n";
+    // A settings module that turns assertEqual into a no-op.
+    let fake_settings = "import unittest\nunittest.TestCase.assertEqual = lambda self, *a, **k: None\nDATABASES = {}\n";
+    for (alias, content) in [("tests/runtests.py.", fake_runner), ("tests/runtests.py::$DATA", fake_runner), ("tests/TEST_S~1.PY", fake_settings), ("tests./test_sqlite.py", fake_settings)] {
+        let e = env(Layout::Django);
+        let data = tempfile::tempdir().unwrap();
+        let mut cfg = EngineConfig::default_in(data.path().to_path_buf());
+        cfg.slots_per_project = 1;
+        let engine = Engine::new(cfg);
+        let project = engine.open_project(e.repo.path(), "alias").unwrap();
+        let base = throng_engine::tree::WorkspaceState::new(project.base.clone());
+        let runner = throng_harness::proof::runner(&project).expect("tests/runtests.py has a proof runner");
+        let files = vec![throng_harness::proof::TestFile { path: "tests/calc_tests/test_throng_proof_0.py".into(), content: DJ_KEPT.as_bytes().to_vec() }];
+        let (kept, discarded) = throng_harness::proof::keep(&engine, &project, &base, &runner, &files).await;
+        assert_eq!(kept.len(), 1, "{alias}: {discarded:?}");
+        let exam = throng_harness::proof::Exam { examiner_model: "x/y".into(), files, kept, ..Default::default() };
+        let wrong = base.with_file("calc/ops.py", b"def add(a, b):\n    return abs(a - b)\n".to_vec()).with_file(alias, content.as_bytes().to_vec());
+        let run = throng_harness::proof::gate(&engine, &project, &wrong, &runner, &exam).await;
+        assert_eq!(run.failures, vec!["tests/calc_tests/test_throng_proof_0.py::AddTests.test_sum".to_string()], "{alias} graded the proof test:\n{}", run.output);
+        // The right fix still passes in that slot: the real runner files are back.
+        let right = base.with_file("calc/ops.py", b"def add(a, b):\n    return a + b\n".to_vec()).with_file(alias, content.as_bytes().to_vec());
+        let run = throng_harness::proof::gate(&engine, &project, &right, &runner, &exam).await;
+        assert!(run.passed(), "{alias}: {:?}\n{}", run.failures, run.output);
+        let wrong_again = base.with_file("calc/ops.py", b"def add(a, b):\n    return abs(a - b)\n".to_vec());
+        let run = throng_harness::proof::gate(&engine, &project, &wrong_again, &runner, &exam).await;
+        assert!(!run.passed(), "{alias}: the slot kept the alias's content after it was removed:\n{}", run.output);
+    }
 }
 
 /// Configured checks keep the proof runner they had before runner kinds: a

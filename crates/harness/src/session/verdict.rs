@@ -686,7 +686,7 @@ mod tests {
             v.checks.source = SOURCE_REPLAY.into();
             v
         };
-        let kept = vec![Kept { name: "AddTests.test_sum".into(), file: "tests/calc_tests/test_throng_proof_0.py".into() }];
+        let kept = vec![Kept::new("AddTests.test_sum", "tests/calc_tests/test_throng_proof_0.py")];
         let v = replayed(Outcome::VerifiedChange).with_proof(Status::Pass, ProofReport { kept: kept.clone(), ..Default::default() });
         assert_eq!((v.evidence.as_str(), v.checks.source.as_str()), ("proof", SOURCE_REPLAY));
         assert!(v.line().contains("verified by replaying your agent's test run: python tests/runtests.py calc_tests, and 1 independent proof test passed"), "{}", v.line());

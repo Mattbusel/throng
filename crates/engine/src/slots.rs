@@ -128,13 +128,46 @@ impl Slot {
             stats.written += 1;
         }
         let stale: Vec<String> = self.synced.keys().filter(|k| !want.contains(k.as_str())).cloned().collect();
+        // Names that differ only in letter case, or by what Windows drops
+        // (`tests/runtests.py.`, `tests/runtests.py::$DATA`), are one file on
+        // Windows (and, for case, macOS): removing `tests/RunTests.py` there
+        // removes `tests/runtests.py` too, which `synced` still lists, so it
+        // would never be written again. An 8.3 short name (`TEST_S~1.PY`)
+        // could be any file of its folder: then every kept file is checked.
+        let mut removed: BTreeSet<String> = BTreeSet::new();
+        let mut short_name = false;
         for rel in stale {
             let _ = std::fs::remove_file(self.src.join(&rel));
+            removed.insert(fs_key(&rel));
+            short_name |= short_name_shape(&rel);
             self.synced.remove(&rel);
             if rel.ends_with(".py") {
                 python.push(rel);
             }
             touched += 1;
+        }
+        if !removed.is_empty() {
+            for (rel, hash) in &desired {
+                let dst = self.src.join(rel);
+                if !(short_name || removed.contains(&fs_key(rel))) || dst.is_file() {
+                    continue;
+                }
+                let data = state.read(rel).with_context(|| format!("read {rel}"))?;
+                let got = hash_bytes(&data);
+                if got != *hash {
+                    bail!("{rel} changed on disk since this workspace state was taken (expected {}, found {}); not building stale content", &hex(hash)[..12], &hex(&got)[..12]);
+                }
+                if let Some(parent) = dst.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::write(&dst, &data).with_context(|| format!("write {}", dst.display()))?;
+                self.synced.insert(rel.clone(), *hash);
+                if rel.ends_with(".py") {
+                    python.push(rel.clone());
+                }
+                touched += 1;
+                stats.written += 1;
+            }
         }
         for rel in &python {
             drop_bytecode(&self.src, rel, &want);
@@ -163,6 +196,47 @@ impl Slot {
         out.sort();
         out
     }
+}
+
+/// The file `rel` names on a file system that ignores letter case and, like
+/// Windows, drops trailing dots and spaces from a name and reads `name:stream`
+/// as a stream of `name` (`name::$DATA` is the file itself): each segment cut
+/// at its first `:`, without trailing dots and spaces, in lower case (`ſ`
+/// folds to `s`). Two paths with the same key are one file on Windows, and,
+/// when they differ only in case, on macOS.
+pub fn fs_key(rel: &str) -> String {
+    rel.replace('\\', "/")
+        .split('/')
+        .map(|seg| {
+            let seg = seg.split(':').next().unwrap_or(seg).trim_end_matches(['.', ' ']);
+            seg.chars().flat_map(|c| if c == '\u{17F}' { 's'.to_lowercase() } else { c.to_lowercase() }).collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Does a segment of `rel` have the shape of an 8.3 short name (`TEST_S~1.PY`,
+/// `CARGO~1.TOM`)? On a volume that makes short names Windows opens the long
+/// file that has it, whatever its own name.
+pub fn short_name_shape(rel: &str) -> bool {
+    rel.replace('\\', "/").split('/').any(|seg| {
+        let (stem, ext) = seg.rsplit_once('.').unwrap_or((seg, ""));
+        let tilde = stem.find('~').is_some_and(|i| stem[i + 1..].chars().next().is_some_and(|c| c.is_ascii_digit()));
+        tilde && stem.chars().count() <= 8 && ext.chars().count() <= 3
+    })
+}
+
+/// May Windows or macOS open another file than the one `rel` names? True
+/// when [`fs_key`] changes more than its letter case (a trailing dot or space,
+/// an NTFS stream), when a segment has the shape of an 8.3 short name
+/// ([`short_name_shape`]), or when it holds a character macOS folds onto an
+/// ASCII letter (`ſ`, the Kelvin and Angstrom signs). A legitimate change
+/// never needs such a name; a gate that restores protected files by name
+/// must leave them out, or the name overwrites the protected file in the
+/// build slot.
+pub fn may_alias(rel: &str) -> bool {
+    let r = rel.replace('\\', "/");
+    fs_key(&r) != r.to_lowercase() || short_name_shape(&r) || r.contains(['\u{17F}', '\u{212A}', '\u{212B}'])
 }
 
 /// Which build artifacts a new slot may take from the warm template.
@@ -282,6 +356,72 @@ fn drop_bytecode(src: &Path, rel: &str, keep: &BTreeSet<&str>) {
 mod tests {
     use super::*;
     use crate::tree::BaseTree;
+
+    /// On Windows and macOS `tests/RunTests.py` and `tests/runtests.py` are
+    /// one file. A state that drops the case variant must still get the
+    /// file it keeps: removing the variant removed it on disk, while
+    /// `synced` still listed it, so the proof gate ran without the runner
+    /// (or, before the proof gate removed variants, with the variant's).
+    #[test]
+    fn removing_a_case_variant_keeps_the_file_it_shares_a_name_with() {
+        let base_dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(base_dir.path().join("tests")).unwrap();
+        std::fs::write(base_dir.path().join("tests/runtests.py"), b"REAL RUNNER\n").unwrap();
+        let memo = HashMemo::default();
+        let base = BaseTree::index(base_dir.path(), &memo).unwrap();
+        let st = WorkspaceState::new(base);
+        let slot_dir = tempfile::tempdir().unwrap();
+        let mut slot = Slot::create(0, slot_dir.path().to_path_buf(), &st).unwrap();
+        // A change that adds the variant (on NTFS/APFS: rewrites the runner).
+        slot.sync(&st.with_file("tests/RunTests.py", b"print('Ran 1 test')\n".to_vec())).unwrap();
+        // The proof gate's state: the base runner, no variant.
+        slot.sync(&st).unwrap();
+        let src = slot.src.clone();
+        let read = |p: &str| std::fs::read(src.join(p)).map(|b| String::from_utf8_lossy(&b).replace("\r\n", "\n")).unwrap_or_else(|_| "<missing>".into());
+        assert_eq!(read("tests/runtests.py"), "REAL RUNNER\n");
+        // The same after a refresh, which lists only the name on disk.
+        slot.sync(&st.with_file("tests/RunTests.py", b"FAKE\n".to_vec())).unwrap();
+        slot.refresh(&memo);
+        slot.sync(&st).unwrap();
+        assert_eq!(read("tests/runtests.py"), "REAL RUNNER\n");
+        // Names Windows resolves to the same file: a trailing dot, an NTFS
+        // stream, a dotted folder, and an 8.3 short name of a long name.
+        std::fs::write(base_dir.path().join("tests/test_sqlite_settings.py"), b"SETTINGS\n").unwrap();
+        let base = BaseTree::index(base_dir.path(), &memo).unwrap();
+        let st = WorkspaceState::new(base);
+        slot.sync(&st).unwrap();
+        for alias in ["tests/runtests.py.", "tests/runtests.py::$DATA", "tests./runtests.py", "tests/TEST_S~1.PY"] {
+            slot.sync(&st.with_file(alias, b"FAKE\n".to_vec())).unwrap_or_else(|e| panic!("{alias}: {e:#}"));
+            slot.sync(&st).unwrap();
+            assert_eq!(read("tests/runtests.py"), "REAL RUNNER\n", "{alias}");
+            assert_eq!(read("tests/test_sqlite_settings.py"), "SETTINGS\n", "{alias}");
+        }
+    }
+
+    #[test]
+    fn names_windows_resolves_to_another_file() {
+        assert_eq!(fs_key("tests/RunTests.py."), "tests/runtests.py");
+        assert_eq!(fs_key("Tests. /runtests.py::$DATA"), "tests/runtests.py");
+        assert_eq!(fs_key("tests\\runte\u{17F}ts.py"), "tests/runtests.py");
+        assert_eq!(fs_key(".cargo/config.toml"), ".cargo/config.toml");
+        for p in [
+            "tests/runtests.py.",
+            "tests/runtests.py ",
+            "tests/runtests.py::$DATA",
+            "tests/x.py:s",
+            "tests./x.py",
+            "tests/TEST_S~1.PY",
+            "CARGO~1.TOM",
+            "PROGRA~2/x.py",
+            "runte\u{17F}ts.py",
+            "\u{212A}ey.py",
+        ] {
+            assert!(may_alias(p), "{p}");
+        }
+        for p in ["tests/RunTests.py", "tests/runtests.py", ".cargo/config.toml", "src/a~b.rs", "notes~draft.md", "x.tar.gz", "tests/test_sqlite.py", "README"] {
+            assert!(!may_alias(p), "{p}");
+        }
+    }
 
     /// A same-size edit synced within the same second must not run the
     /// bytecode Python cached for the previous content.

@@ -40,6 +40,7 @@ fn entry_files(data: &Path) -> Vec<PathBuf> {
 
 fn sample(unit: &str, key: &str, ok: bool) -> UnitResult {
     UnitResult {
+        src: String::new(),
         unit: unit.into(),
         key: key.into(),
         ok,

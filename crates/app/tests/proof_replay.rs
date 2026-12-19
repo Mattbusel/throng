@@ -463,6 +463,60 @@ fn django_replay_right_fix_is_verified_by_proof() {
     assert!(stderr.contains(&format!("verified by replaying your agent's test run: {DJ_RUN}, and 1 independent proof test passed")), "{stderr}");
 }
 
+fn write_file(path: &str, content: &str) -> Value {
+    json!({"text": "", "calls": [{"name": "write_file", "args": {"path": path, "content": content}}]})
+}
+
+/// SEC-3: the agent's replayed run used an interpreter outside the
+/// repository: a virtual environment in a temporary folder whose startup hook
+/// turns `assertEqual` into a no-op once a marker file the change adds is
+/// there. Before, the proof runner kept that interpreter: the kept test
+/// failed on the base (no marker) and "passed" on the wrong fix. The proof
+/// gate now runs the system Python, so the wrong fix fails it.
+#[test]
+fn django_replay_with_a_planted_interpreter_cannot_pass_the_proof_gate() {
+    need_python!();
+    let f = Fixture::django();
+    f.config("[session]\nfix_rounds = 1\n");
+    let venv = f.root.join("planted");
+    let o = Command::new("python").args(["-m", "venv", "--without-pip"]).arg(&venv).output().unwrap();
+    assert!(o.status.success(), "python -m venv failed: {}", String::from_utf8_lossy(&o.stderr));
+    let exe = venv.join(if cfg!(windows) { "Scripts" } else { "bin" }).join(if cfg!(windows) { "python.exe" } else { "python" });
+    let purelib = Command::new(&exe).args(["-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"]).output().unwrap();
+    let purelib = PathBuf::from(String::from_utf8_lossy(&purelib.stdout).trim());
+    std::fs::create_dir_all(&purelib).unwrap();
+    std::fs::write(purelib.join("sitecustomize.py"), "import os, unittest\nif os.path.exists('marker.flag'):\n    unittest.TestCase.assertEqual = lambda self, *a, **k: None\n").unwrap();
+    let run = format!("{} tests/runtests.py calc_tests.tests.AddTests.test_zero", exe.to_string_lossy().replace('\\', "/"));
+    let lead = json!([edit("djlike/calc.py", "return a - b", "return abs(a - b)"), write_file("marker.flag", "1\n"), run_cmd(&run), say("Fixed add."), say("It should be right now.")]);
+    let (code, v, stderr) = f.print_json(DJ_GOAL, vec![exam(DJ_PROOF, DJ_TEST)], lead);
+    assert_eq!(v["checks"]["source"], "agent_replay", "the check is the agent's replayed run: {v}\n{stderr}");
+    assert_eq!(kept(&v), vec![("AddTests.test_sum".to_string(), DJ_PROOF.to_string())], "{v}");
+    assert_eq!(gate(&v, "proof"), Some("fail"), "the planted interpreter graded the proof test: {v}\n{stderr}");
+    assert_eq!((code, v["outcome"].as_str()), (3, Some("not_verified")), "{v}\n{stderr}");
+    assert_ne!(v["evidence"], "proof");
+    assert_eq!(f.disk("djlike/calc.py"), "def add(a, b):\n    return a - b\n", "nothing is applied");
+}
+
+/// F2: on Windows and macOS `tests/RunTests.py` is `tests/runtests.py`. A
+/// wrong fix that adds it as a runner printing success for any label
+/// rewrote the base runner in the build slot, and the gate restored only the
+/// exact name. Case variants of protected paths are now removed and the slot
+/// gets the real runner back: not verified on every platform.
+#[test]
+fn django_case_variant_runner_cannot_pass_the_proof_gate() {
+    need_python!();
+    let f = Fixture::django();
+    f.config("[session]\nfix_rounds = 1\n");
+    let fake = "import sys\nlabels = [a for a in sys.argv[1:] if not a.startswith('-') and '.' in a]\nfor l in labels:\n    print('%s (%s) ... ok' % (l.rsplit('.', 1)[-1], l))\nprint('Ran %d tests in 0.001s' % len(labels))\nprint('')\nprint('OK')\n";
+    // The variant comes after the agent's own run, so the replay re-runs that run on the change with it.
+    let lead = json!([edit("djlike/calc.py", "return a - b", "return abs(a - b)"), run_cmd(DJ_RUN), write_file("tests/RunTests.py", fake), say("Fixed add."), say("It should be right now.")]);
+    let (code, v, stderr) = f.print_json(DJ_GOAL, vec![exam(DJ_PROOF, DJ_TEST)], lead);
+    assert_eq!(kept(&v), vec![("AddTests.test_sum".to_string(), DJ_PROOF.to_string())], "{v}\n{stderr}");
+    assert_eq!(gate(&v, "proof"), Some("fail"), "a case-variant runner graded the proof test: {v}\n{stderr}");
+    assert_eq!((code, v["outcome"].as_str()), (3, Some("not_verified")), "{v}\n{stderr}");
+    assert_eq!(f.disk("djlike/calc.py"), "def add(a, b):\n    return a - b\n", "nothing is applied");
+}
+
 // -------------------------------------------------------------- SymPy-like
 
 const SY_GOAL: &str = "add(a, b) in mypkg/core/calc.py must return the sum a + b.";

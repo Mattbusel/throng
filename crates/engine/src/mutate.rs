@@ -542,6 +542,7 @@ pub(crate) async fn profile_check(engine: &Engine, project: &Arc<Project>, state
     let ok = report.passes(DEFAULT_GATE);
     let text = report.text();
     let unit = UnitResult {
+        src: String::new(),
         unit: "mutation".into(),
         key: String::new(),
         ok,

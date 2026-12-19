@@ -114,7 +114,8 @@ async fn main() -> Result<()> {
     let (files, mut discarded) = proof::parse_reply(&reply, &runner, &base, &paths);
     let (kept, d) = proof::keep(&engine, &project, &base, &runner, &files).await;
     discarded.extend(d);
-    let exam = proof::Exam { examiner_model: examiner.clone(), files: files.clone(), kept: kept.clone(), discarded: discarded.clone() };
+    let requirements = proof::parse_requirements(&reply);
+    let exam = proof::Exam { examiner_model: examiner.clone(), requirements: requirements.clone(), files: files.clone(), kept: kept.clone(), discarded: discarded.clone() };
 
     // Each candidate: the starting repository with its overlays.
     let mut cands = serde_json::Map::new();
@@ -130,9 +131,12 @@ async fn main() -> Result<()> {
             }
         }
         let run = proof::gate(&engine, &project, &st, &runner, &exam).await;
+        // Per kept test: did it pass on this candidate (a kept test kept by
+        // an assertion has no reason; one the code under test raised has).
+        let per_test: Vec<Value> = kept.iter().map(|k| json!({"name": k.name, "file": k.file, "reason": k.reason, "passed": !run.failures.contains(&format!("{}::{}", k.file, k.name))})).collect();
         cands.insert(
             name.to_string(),
-            json!({"kept_tests": kept.len(), "failures": run.failures, "output_tail": run.output.chars().rev().take(1500).collect::<String>().chars().rev().collect::<String>()}),
+            json!({"kept_tests": kept.len(), "failures": run.failures, "tests": per_test, "output_tail": run.output.chars().rev().take(1500).collect::<String>().chars().rev().collect::<String>()}),
         );
     }
     let result = json!({
@@ -143,7 +147,10 @@ async fn main() -> Result<()> {
         "runner": runner.kind.as_str(),
         "paths": paths,
         "files": files.iter().map(|f| json!({"path": f.path, "content": String::from_utf8_lossy(&f.content)})).collect::<Vec<Value>>(),
+        "requirements": requirements,
         "kept": kept,
+        "kept_by_assertion": kept.iter().filter(|k| k.reason.is_empty()).count(),
+        "kept_raised_inside": kept.iter().filter(|k| !k.reason.is_empty()).count(),
         "discarded": discarded,
         "candidates": cands,
     });

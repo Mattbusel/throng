@@ -114,6 +114,7 @@ async fn environment_failures_are_never_uploaded() {
     let rc = RemoteCache::new(&RemoteConfig { url: url.clone(), token: Some("t".into()) }).unwrap();
     let key = [7u8; 32];
     let mk = |code: i32, out: &str| UnitResult {
+        src: String::new(),
         unit: "u".into(),
         key: throng_engine::tree::hex(&key),
         ok: code == 0,
