@@ -30,6 +30,7 @@ pub struct TuiArgs {
     pub model: Option<ModelSpec>,
     pub budget: Option<f64>,
     pub repo: Option<PathBuf>,
+    pub proof: crate::headless::ProofFlags,
 }
 
 struct Tui {
@@ -123,6 +124,7 @@ async fn open_session(core: &Arc<Core>, repo: &std::path::Path, data: &std::path
     o.resume = args.resume.clone();
     o.budget_usd = args.budget;
     o.interactive = true;
+    args.proof.apply(&mut o.config);
     Session::open(o, core.engine.clone(), core.sched.clone()).await
 }
 

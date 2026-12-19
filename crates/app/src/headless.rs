@@ -26,6 +26,30 @@ pub struct PrintArgs {
     pub budget: Option<f64>,
     pub resume: Option<String>,
     pub repo: Option<PathBuf>,
+    pub proof: ProofFlags,
+}
+
+/// `--no-proof`, `--examiner`, `--keep-proof-tests`: the proof gate's
+/// command-line settings, over the `[proof]` config.
+#[derive(Clone, Debug, Default)]
+pub struct ProofFlags {
+    pub off: bool,
+    pub examiner: Option<ModelSpec>,
+    pub keep_tests: bool,
+}
+
+impl ProofFlags {
+    pub fn apply(&self, c: &mut throng_harness::session::config::Config) {
+        if self.off {
+            c.proof.enabled = Some(false);
+        }
+        if let Some(e) = &self.examiner {
+            c.proof.examiner = Some(e.label());
+        }
+        if self.keep_tests {
+            c.proof.keep_tests = Some(true);
+        }
+    }
 }
 
 /// Exit code of a turn: its verdict's. A turn without a verdict (never from
@@ -87,6 +111,7 @@ pub async fn run(data_dir: Option<PathBuf>, a: PrintArgs) -> anyhow::Result<i32>
     o.budget_usd = a.budget;
     o.interactive = false;
     o.auto_approve = a.yes;
+    a.proof.apply(&mut o.config);
     let session = match Session::open(o, core.engine.clone(), core.sched.clone()).await {
         Ok(s) => s,
         Err(e) => return Ok(fail(a.json, &format!("{e:#}"), verdict::EXIT_ERROR, a.model.as_ref())),

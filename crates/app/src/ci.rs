@@ -73,6 +73,13 @@ pub struct CiArgs {
     /// (Without THRONG_RUN_KEY nothing is ever sent.)
     #[arg(long)]
     pub no_report: bool,
+    /// Run the independent proof gate on the verified change: an examiner model
+    /// call writes acceptance tests from the goal, and the tests that fail on
+    /// the checked-out code by an assertion must pass on the change. Off by
+    /// default: it adds model calls billed to the run's provider. Also
+    /// `proof = true` in .github/throng.toml.
+    #[arg(long)]
+    pub proof: bool,
     /// GitHub REST API base (default: GITHUB_API_URL, else https://api.github.com).
     #[arg(long, hide = true)]
     pub api_url: Option<String>,
@@ -119,6 +126,8 @@ pub struct CiConfig {
     /// `run-key` input): without one nothing is sent. `false` keeps a
     /// configured key from reporting.
     pub report: bool,
+    /// Run the independent proof gate on the verified change (`--proof`). Off by default.
+    pub proof: bool,
 }
 
 impl Default for CiConfig {
@@ -140,6 +149,7 @@ impl Default for CiConfig {
             test_edits: None,
             gate: None,
             report: true,
+            proof: false,
         }
     }
 }
@@ -513,6 +523,8 @@ pub struct Ctx {
     pub run_key: Option<String>,
     pub run_id: Option<String>,
     pub report: bool,
+    /// Run the proof gate on the verified change (`--proof` or `proof = true`).
+    pub proof: bool,
 }
 
 impl Ctx {
@@ -532,6 +544,7 @@ impl Ctx {
         // anything but the GitHub API and the git server.
         let run_key = env("THRONG_RUN_KEY").map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
         let report = run_key.is_some() && cfg.report && !args.no_report && env("THRONG_NO_REPORT").is_none();
+        let proof = args.proof || cfg.proof;
         Ok(Ctx {
             event_name,
             event,
@@ -546,6 +559,7 @@ impl Ctx {
             run_id: env("GITHUB_RUN_ID"),
             cfg,
             report,
+            proof,
         })
     }
 
@@ -813,6 +827,9 @@ pub struct Outcome {
     /// The engine's final check, for the verdict.
     #[serde(skip)]
     pub check_brief: Option<throng_harness::events::CheckBrief>,
+    /// The proof gate's status and tests, with `--proof`.
+    #[serde(skip)]
+    pub proof: Option<(throng_harness::proof::Status, throng_harness::proof::ProofReport)>,
 }
 
 impl Outcome {
@@ -840,6 +857,7 @@ impl Outcome {
             input_tokens: r.input_tokens,
             cache_read_tokens: r.cache_read_tokens,
             check_brief: r.verified.clone(),
+            proof: None,
         }
     }
 
@@ -858,7 +876,11 @@ impl Outcome {
             usd_list_equivalent: self.cost_usd,
             billed_to: billed_to(&p.kind).to_string(),
         };
-        verdict::for_swarm(self.verified, self.check_brief.as_ref(), files, cost, &format!("{}/{}", p.kind, p.model), self.wall_ms)
+        let v = verdict::for_swarm(self.verified, self.check_brief.as_ref(), files, cost, &format!("{}/{}", p.kind, p.model), self.wall_ms);
+        match &self.proof {
+            Some((status, report)) => v.with_proof(*status, report.clone()),
+            None => v,
+        }
     }
 
     /// "$0.84 list-price equivalent, billed to your Claude plan" or "$0.84".
@@ -1038,6 +1060,13 @@ fn quote(t: &str) -> String {
 
 fn not_verified_text(out: &Outcome, stats: &str, run_line: &str) -> String {
     let last = if out.check.is_empty() { "no change reached a full check".to_string() } else { out.check.clone() };
+    if let Some((throng_harness::proof::Status::Fail, r)) = &out.proof {
+        return format!(
+            "A change passed your build and tests but failed {} independent acceptance test(s) written from the goal, so nothing was pushed (status: {}).\n\nLast check: {last}\n\n{stats}{run_line}",
+            r.candidate_failures.len(),
+            out.status
+        );
+    }
     format!("No change passed your build and tests, so nothing was pushed (status: {}).\n\nLast check: {last}\n\n{stats}{run_line}", out.status)
 }
 
@@ -1269,7 +1298,10 @@ async fn execute(ctx: &Ctx, gh: &Gh, mut task: Task, branch: &str, data_dir: Opt
         prov.model,
         ctx.cfg.agents
     );
-    let out = run_swarm(&ctx.workspace, &task, &ctx.cfg, &prov, data_dir).await?;
+    let mut out = run_swarm(&ctx.workspace, &task, &ctx.cfg, &prov, data_dir.clone()).await?;
+    if ctx.proof {
+        prove(&ctx.workspace, &task.goal, &prov, ctx.cfg.budget_usd, data_dir, &mut out).await;
+    }
     let web = format!("{}/{}", ctx.server, ctx.repo);
     let published = publish(gh, &git, &task, &out, &base, branch, &prov, ctx.run_url().as_deref(), &web).await?;
     let verdict = out.verdict(&prov);
@@ -1310,6 +1342,97 @@ async fn execute(ctx: &Ctx, gh: &Gh, mut task: Task, branch: &str, data_dir: Opt
     write_outputs(&summary);
     emit(&summary);
     Ok(code)
+}
+
+/// `--proof`: the independent proof gate (`throng_harness::proof`) on the
+/// swarm's verified change. One examiner call on the run's provider writes
+/// acceptance tests from the goal; the tests that fail on the checked-out
+/// code by an assertion are kept and must pass on the change. A failing kept
+/// test makes the run not verified (exit 3). The examiner's tokens and cost
+/// are added to the run's. Once the run has spent `budget_usd`, the examiner
+/// is not called: the proof gate reads `none_kept`.
+async fn prove(ws: &Path, goal: &str, prov: &ProviderPick, budget_usd: Option<f64>, data_dir: Option<PathBuf>, out: &mut Outcome) {
+    use throng_harness::proof::{self, Status};
+    if !out.verified {
+        return;
+    }
+    let Some(branch) = out.local_branch.clone() else { return };
+    let core: Arc<Core> = Core::new(data_dir);
+    let ws = std::fs::canonicalize(ws).unwrap_or_else(|_| ws.to_path_buf());
+    let r: Result<Option<(Status, proof::ProofReport)>> = async {
+        let snap = throng_harness::repo::snapshot(&ws, &core.engine.instance_dir())?;
+        let project = core.engine.open_project(&snap, "proof")?;
+        let Some(runner) = proof::runner(&project) else { return Ok(None) };
+        if let Some(b) = budget_usd.filter(|b| out.cost_usd >= *b) {
+            let mut exam = proof::Exam { examiner_model: format!("{}/{}", prov.kind, prov.model), ..Default::default() };
+            exam.discarded.push(proof::Discarded { name: "examiner".into(), reason: format!("not run: the run spent its budget (${:.2} of ${b:.2})", out.cost_usd) });
+            return Ok(Some((Status::NoneKept, exam.report(vec![]))));
+        }
+        let base = throng_engine::tree::WorkspaceState::new(project.base.clone());
+        // The candidate: the base with the result branch's version of each changed file.
+        let mut cand = base.clone();
+        for p in verdict::files_in_patch(out.patch.as_deref().unwrap_or("")) {
+            let o = std::process::Command::new("git").arg("-C").arg(&ws).args(["show", &format!("{branch}:{p}")]).output()?;
+            cand = if o.status.success() { cand.with_file(&p, o.stdout) } else { cand.with_deleted(&p) };
+        }
+        let paths = proof::proof_paths(runner.lang, &base, proof::DEFAULT_TESTS);
+        let req = throng_harness::llm::ChatRequest {
+            model: prov.model.clone(),
+            messages: proof::examiner_messages(goal, runner.lang, &base, &paths),
+            tools: vec![],
+            native_tools: false,
+            temperature: None,
+            seed: None,
+            max_tokens: 16000,
+            num_ctx: None,
+        };
+        let pc =
+            throng_harness::llm::ProviderConfig { kind: prov.kind.clone(), base_url: None, api_key: None, model: prov.model.clone(), concurrency: None, rpm: None, price_in: None, price_out: None };
+        let mut exam = proof::Exam { examiner_model: format!("{}/{}", prov.kind, prov.model), ..Default::default() };
+        eprintln!("throng ci: proof: {} is writing {} acceptance test(s) from the goal", exam.examiner_model, paths.len());
+        match throng_harness::llm::build_provider(&pc)?.chat(&req, &|_| {}).await {
+            Ok(resp) => {
+                let u = &resp.usage;
+                let reported = resp.raw.as_ref().and_then(|r| r.get("total_cost_usd")).and_then(|v| v.as_f64());
+                let usd = throng_harness::session::cost::Ledger::default().record_reported("examiner", &prov.kind, &prov.model, u, None, reported);
+                out.cost_usd += usd;
+                out.tokens += u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_write_tokens;
+                out.input_tokens += u.input_tokens;
+                out.cache_read_tokens += u.cache_read_tokens;
+                let (files, discarded) = proof::parse_reply(&resp.text, runner.lang, &base, &paths);
+                exam.files = files;
+                exam.discarded = discarded;
+                let (kept, d) = proof::keep(&core.engine, &project, &base, &runner, &exam.files).await;
+                exam.kept = kept;
+                exam.discarded.extend(d);
+            }
+            Err(e) => exam.discarded.push(proof::Discarded { name: "examiner".into(), reason: format!("the examiner call failed: {}", clip(&e.to_string(), 200)) }),
+        }
+        if exam.kept.is_empty() {
+            return Ok(Some((Status::NoneKept, exam.report(vec![]))));
+        }
+        let run = proof::gate(&core.engine, &project, &cand, &runner, &exam).await;
+        Ok(Some(if run.passed() { (Status::Pass, exam.report(vec![])) } else { (Status::Fail, exam.report(run.failures)) }))
+    }
+    .await;
+    match r {
+        Ok(Some((status, report))) => {
+            let n = report.kept.len();
+            match status {
+                Status::Pass => out.check = format!("{} [proof: {n} independent test(s) pass]", out.check),
+                Status::Fail => {
+                    out.verified = false;
+                    out.status = "proof_failed".into();
+                    out.check = format!("{} [proof: FAIL {}/{n}: {}]", out.check, report.candidate_failures.len(), report.candidate_failures.join(", "));
+                }
+                _ => out.check = format!("{} [proof: none kept]", out.check),
+            }
+            eprintln!("throng ci: proof: {} ({n} kept, {} discarded)", status.as_str(), report.discarded.len());
+            out.proof = Some((status, report));
+        }
+        Ok(None) => eprintln!("throng ci: proof: no proof template for this repository's language (Python with pytest and Rust only)"),
+        Err(e) => eprintln!("throng ci: proof gate could not run: {e:#}"),
+    }
 }
 
 /// Run the swarm on the workspace and wait for its result. Progress goes to stderr.
@@ -1695,11 +1818,63 @@ mod tests {
             input_tokens: 100_000,
             cache_read_tokens: 20_000,
             check_brief: None,
+            proof: None,
         }
+    }
+
+    #[test]
+    fn proof_is_opt_in_and_a_failed_proof_is_not_verified() {
+        assert!(!CiConfig::default().proof, "the Action installs latest: proof stays off unless asked for");
+        assert!(CiConfig::parse("proof = true\n").unwrap().proof);
+        use throng_harness::proof::{Kept, ProofReport, Status};
+        let report = ProofReport {
+            examiner_model: "claude-code/sonnet".into(),
+            kept: vec![Kept { name: "test_sum".into(), file: "tests/test_throng_proof_0.py".into() }],
+            discarded: vec![],
+            candidate_failures: vec!["tests/test_throng_proof_0.py::test_sum".into()],
+        };
+        let mut o = outcome(false);
+        o.status = "proof_failed".into();
+        o.proof = Some((Status::Fail, report.clone()));
+        let v = o.verdict(&prov());
+        assert_eq!((v.outcome, v.exit_code), (verdict::Outcome::NotVerified, 3));
+        assert!(v.gates.iter().any(|g| g.name == "proof" && g.status == "fail"), "{:?}", v.gates);
+        assert_eq!(v.proof.as_ref().unwrap().candidate_failures.len(), 1);
+        assert!(not_verified_text(&o, "", "").contains("independent acceptance test"));
+        let mut o = outcome(true);
+        o.proof = Some((Status::Pass, ProofReport { candidate_failures: vec![], ..report }));
+        let v = o.verdict(&prov());
+        assert_eq!((v.outcome, v.evidence.as_str()), (verdict::Outcome::VerifiedChange, "proof"));
+        assert_ne!(outcome(true).verdict(&prov()).evidence, "proof", "without --proof there is no proof claim");
     }
 
     fn prov() -> ProviderPick {
         ProviderPick { kind: "claude-code".into(), model: "sonnet".into(), source: "CLAUDE_CODE_OAUTH_TOKEN".into() }
+    }
+
+    /// `--proof` respects the run's budget: once the swarm has spent it, the
+    /// examiner is not called and the proof gate claims nothing.
+    #[tokio::test]
+    async fn proof_skips_the_examiner_once_the_budget_is_spent() {
+        let t = tempfile::tempdir().unwrap();
+        let ws = t.path().join("ws");
+        std::fs::create_dir_all(ws.join("tests")).unwrap();
+        std::fs::write(ws.join("pytest.ini"), "[pytest]\n").unwrap();
+        std::fs::write(ws.join("calc.py"), "def add(a, b):\n    return a - b\n").unwrap();
+        std::fs::write(ws.join("tests/test_calc.py"), "from calc import add\n\n\ndef test_add_zero():\n    assert add(2, 0) == 2\n").unwrap();
+        let m = throng_harness::session::mock::Scripted::register("mock-ci-proof-budget");
+        m.script(throng_harness::proof::EXAMINER_ROLE, vec![throng_harness::session::mock::reply("<file path=\"tests/test_throng_proof_0.py\">\ndef test_a():\n    assert False\n</file>\n")]);
+        let p = ProviderPick { kind: "mock-ci-proof-budget".into(), model: "m".into(), source: "test".into() };
+        let mut o = outcome(true);
+        o.cost_usd = 1.25;
+        prove(&ws, "add must add", &p, Some(1.0), Some(t.path().join("data")), &mut o).await;
+        assert_eq!(m.remaining(throng_harness::proof::EXAMINER_ROLE), 1, "the examiner was not called past the budget");
+        let (status, report) = o.proof.clone().expect("the proof gate reports why it claims nothing");
+        assert_eq!(status, throng_harness::proof::Status::NoneKept);
+        assert!(report.discarded.iter().any(|d| d.name == "examiner" && d.reason.contains("budget")), "{report:?}");
+        assert!(o.verified, "a skipped examiner leaves the existing verdict alone");
+        assert_ne!(o.verdict(&p).evidence, "proof");
+        assert_eq!((o.cost_usd * 100.0).round(), 125.0, "nothing was added for an examiner that never ran");
     }
 
     #[test]

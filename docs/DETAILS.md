@@ -59,9 +59,9 @@ Every run ends with one verdict: what happened, the exit code that goes with it,
 
 | Outcome | Exit | When |
 | --- | --- | --- |
-| `verified_change` | 0 | Files changed, and the check (your tests) plus every gate passed on the result. In `verified` mode the change is applied. |
+| `verified_change` | 0 | Files changed, and the check (your tests) plus every gate passed on the result, the proof gate included when it ran. In `verified` mode the change is applied. |
 | `answered` | 0 | An `ask` or `plan` turn answered without changing files. |
-| `not_verified` | 3 | Files changed, but a check failed or did not finish. Also used when nothing changed and the last check failed. Tests that already failed before the change still count as failures. |
+| `not_verified` | 3 | Files changed, but a check failed or did not finish, or a kept proof test fails on the change. Also used when nothing changed and the last check failed. Tests that already failed before the change still count as failures. |
 | `unchecked_change` | 3 | Files changed, but the repository has no check. throng prints one line on stderr saying how to add one: `[check.test]` with `run = "<your test command>"` in `throng.toml`. |
 | `no_change` | 3 | `verified` mode, and no file changed. |
 | `error` | 1 | No model, a provider failure, or bad arguments. |
@@ -86,11 +86,47 @@ The verdict object (schema `throng.verdict/1`):
 }
 ```
 
-- `evidence` is `existing_tests` when a check ran and `none` when none did. `proof` is reserved for examiner-written tests that fail before the change and pass after it.
+- `evidence` is `proof` when the change passed your checks and every kept examiner test (see [The proof gate](#the-proof-gate)), `existing_tests` when a check ran but no examiner test was kept or the proof gate was off, and `none` when no check ran.
+- `gates` has a `proof` entry when the proof gate was on: `pass`, `fail`, `none_kept` (the examiner's tests were all discarded, so there is no proof) or `not_run` (the other checks failed first). The `proof` field then lists the examiner's model, the tests kept and discarded (with the reason), and the kept tests that fail on the change (`candidate_failures`).
 - `checks.passed` and `checks.failed` count tests. A check unit whose output has no test counts counts as one test.
 - `cost.billed_to` is `claude-plan`, `chatgpt-plan`, `api` or `local`. Calls through Claude Code on your Claude login are billed to your Claude plan. throng prices them at their list-price equivalent: the `total_cost_usd` Claude Code reports, or else the API list price of the model behind the alias, with prompt-cache writes at the 1-hour rate (the rate Claude Code's own reported costs reconcile with). They are labelled "list-price equivalent, billed to your Claude plan" in the `-p` result line, the terminal status line, `throng stats`, `/cost` and the `throng ci` receipt. If `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_PROFILE` or a cloud provider switch (`CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, `CLAUDE_CODE_USE_FOUNDRY`) is set, Claude Code bills that account instead, and throng reports `api`.
 - Every field `-p --json` printed before 0.6 is still there (`exit_code`, `session`, `outcome`, `cost`). Since 0.6, `outcome.verified` says what the verdict says: `true` only when `verdict.outcome` is `verified_change`, `false` for any other outcome of a turn that changed files, and `null` when nothing changed. Before 0.6 it was also `true` when the check only kept failures that were there before the change.
 - No tool-call markup reaches what people read. A model on a text-protocol lane (Claude Code on your Claude plan, many local models) writes its tool calls into its reply; throng runs them and removes the markup (`<tool>`, `<tool_call>`, `<function_calls>`, `<invoke>`, `<parameter>`, `<function=...>`, and tool results the model wrote before anything ran) from the streamed text, the final message, the `-p --json` events, the `serve` bridge and ACP. Placeholders such as `<function_name>` stay.
+
+### The proof gate
+
+Your existing tests passed before the agent touched anything, so they rarely notice a change that does the wrong thing. On SWE-bench Verified, throng's gate on the existing tests rejected 0 of 110 "done" claims ([benchmarks](benchmarks.md)). The proof gate adds tests that do not come from the agent being judged.
+
+1. **Examiner.** A separate model call writes acceptance tests from the goal: 2 by default (`[proof] tests`, 1 to 5). It sees the goal, the repository map of the code before the change (signatures) and the existing tests. It never sees the worker's diff or conversation.
+2. **Keep rule.** Each test runs on the untouched repository. It is kept only if it fails there by an assertion: in pytest, `assert`, `pytest.fail`, or a `pytest.raises` that saw no exception or the wrong one; in Rust, a test that compiles and panics (`assert!`, `assert_eq!`, `panic!`). Collection, import and syntax errors, fixture errors, `NameError`, `AttributeError`, `TypeError` and other exceptions raised outside `pytest.raises`, compile errors, and tests that pass before the change are discarded, each with its reason in the verdict. (A missing `import pytest` in an examiner file is added before the run.) The rule never looks at the change, so a change cannot argue a test away.
+3. **Gate.** After your checks pass, every kept test runs against the change in throng's build slot, with the untouched repository's `conftest.py` files (a `conftest.py` the change adds or edits could otherwise report a test as passed without running it). If one fails, the worker gets that test's output as one more attempt within the turn's fix rounds (`[session] fix_rounds`, default 2). If it still fails, the verdict is `not_verified` (exit 3) and nothing is applied.
+
+```json
+"evidence": "proof",
+"gates": [{"name": "test", "status": "pass"}, {"name": "secrets", "status": "pass"}, {"name": "proof", "status": "pass"}],
+"proof": {"examiner_model": "claude-code/haiku",
+          "kept": [{"name": "test_sum", "file": "tests/test_throng_proof_0.py"}],
+          "discarded": [{"name": "tests/test_throng_proof_1.py", "reason": "does not collect on the base (ImportError: cannot import name 'multiply' from 'calc')"}],
+          "candidate_failures": []}
+```
+
+When no test is kept, the verdict says `proof: none kept` and the evidence stays `existing_tests`. throng never claims proof it does not have.
+
+The proof tests live in throng's build slots, not in your working tree or the change. `--keep-proof-tests` (or `[proof] keep_tests = true`) adds the kept tests to the change. Proof runs use `python -B` and `PYTHONDONTWRITEBYTECODE=1`, so bytecode from one version of the code cannot grade another.
+
+| | Default | Turn it off or change it |
+| --- | --- | --- |
+| `throng -p`, and session turns in `verified` mode (terminal, editors through `throng acp`) | On, for Python repositories checked with pytest and Rust repositories checked with `cargo test` | `--no-proof`, or `[proof] enabled = false` in your user config |
+| `throng ci` | Off: the Action installs the latest release, and examiner calls are billed to your provider | `--proof`, or `proof = true` in `.github/throng.toml` |
+| Examiner model | The session's model (`throng ci`: the run's model) | `--examiner provider/model`, or `[proof] examiner = "provider/model"` |
+
+The examiner's tokens and cost are part of the turn's `cost` and count against `--budget` (`throng ci`: `budget_usd`). Once the budget is spent the examiner is not called, and the proof gate reads `none_kept`. A repository's `.throng/config.toml` can turn the proof gate on but cannot turn it off, choose the examiner or keep the tests: those settings come from your user config or the command line.
+
+Status:
+
+- Demonstrated in CI on Linux, Windows and macOS with a scripted model: Python (pytest) and Rust (cargo test).
+- Demonstrated on a small sample: on 8 internal repository tasks with Haiku as the examiner, kept tests on 7 of 8, none of the 13 kept tests failed on the reference fix, and the gate rejected 9 of 10 known-wrong fixes (7 of 7 among those the visible tests accept). One end-to-end `throng -p` run was still a false done: the change passed the one kept test and missed one held-out check. `evidence: proof` means the change passed independent tests written from the goal, not that every part of the goal is met. Numbers and caveats: [bench/results/proof-gate-0.6.md](../bench/results/proof-gate-0.6.md).
+- JavaScript, TypeScript and Go repositories run without the proof gate for now. Their verdicts say `existing_tests`.
 
 ## Make better: a swarm that learns your project
 

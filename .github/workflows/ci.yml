@@ -65,11 +65,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       # The AlphaEvolve problem evaluators (crates/harness/tests/alphaevolve_bench.rs) run python with numpy, scipy and numba.
+      # The proof gate tests (crates/harness/tests/proof_python.rs, crates/app/tests/proof_cli.rs, ci_proof.rs) run pytest.
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: python packages for the evolve benchmark evaluators
-        run: python -m pip install numpy scipy numba
+      - name: python packages for the evolve benchmark evaluators and the proof gate tests
+        run: python -m pip install numpy scipy numba pytest
       - name: build
         run: cargo build --workspace --all-targets --locked ${{ matrix.flags }}
       # The Claude Code / Codex Stop hook (editors/claude-code/hooks): a fake

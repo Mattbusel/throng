@@ -96,6 +96,17 @@ struct Cli {
     /// Repository folder (default: the git root of the current folder).
     #[arg(long)]
     repo: Option<PathBuf>,
+    /// Turn off the proof gate: in verified mode on Python and Rust repositories,
+    /// an examiner writes acceptance tests from the goal that must fail before the
+    /// change and pass after it.
+    #[arg(long)]
+    no_proof: bool,
+    /// The proof gate's examiner model as provider/model (default: the session's model).
+    #[arg(long, value_name = "PROVIDER/MODEL")]
+    examiner: Option<String>,
+    /// Add the kept proof tests to the change (default: they stay in throng's build slots).
+    #[arg(long)]
+    keep_proof_tests: bool,
     /// Check the setup (`throng doctor`) and, when no model is usable, choose one
     /// in the terminal: your Claude plan, an API key or Ollama. Editors run this
     /// as the ACP sign-in step.
@@ -566,7 +577,8 @@ fn main() {
     // Without the desktop feature a bare `throng` is always the terminal session.
     let bare = cli.cmd.is_none() && !cli.selftest && cli.print.is_none() && !cli.setup;
     // Session flags mean the terminal session, even without a shared console.
-    let session_flags = cli.resume.is_some() || cli.repo.is_some() || cli.mode.is_some() || cli.model.is_some() || cli.budget.is_some();
+    let session_flags =
+        cli.resume.is_some() || cli.repo.is_some() || cli.mode.is_some() || cli.model.is_some() || cli.budget.is_some() || cli.no_proof || cli.examiner.is_some() || cli.keep_proof_tests;
     let gui = cfg!(feature = "desktop") && (matches!(cli.cmd, Some(Cmd::App(_))) || (bare && !session_flags && !launched_from_terminal()));
     let repl = bare && !gui;
     #[cfg(windows)]
@@ -610,6 +622,11 @@ fn main() {
                     None => None,
                 };
                 let mut model = cli.model.as_deref().and_then(throng_harness::session::config::ModelSpec::parse);
+                let examiner = match cli.examiner.as_deref() {
+                    Some(e) => Some(throng_harness::session::config::ModelSpec::parse(e).ok_or_else(|| anyhow::anyhow!("--examiner must be provider/model, e.g. claude-code/haiku"))?),
+                    None => None,
+                };
+                let proof = headless::ProofFlags { off: cli.no_proof, examiner, keep_tests: cli.keep_proof_tests };
                 // The interactive session needs a terminal: without one, say so
                 // in one plain line and exit 2 instead of drawing to nobody.
                 if repl && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
@@ -622,14 +639,14 @@ fn main() {
                     }
                 }
                 if let Some(p) = cli.print.clone() {
-                    let a = headless::PrintArgs { prompt: p, json: cli.json, mode, model, yes: cli.yes, budget: cli.budget, resume: cli.resume.clone(), repo: cli.repo.clone() };
+                    let a = headless::PrintArgs { prompt: p, json: cli.json, mode, model, yes: cli.yes, budget: cli.budget, resume: cli.resume.clone(), repo: cli.repo.clone(), proof };
                     return headless::run(cli.data_dir.clone(), a).await;
                 }
                 if repl {
                     if std::env::var_os("THRONG_CLASSIC").is_some() {
                         return repl::run(cli.data_dir.clone()).await;
                     }
-                    let a = tui::TuiArgs { resume: cli.resume.clone(), mode, model, budget: cli.budget, repo: cli.repo.clone() };
+                    let a = tui::TuiArgs { resume: cli.resume.clone(), mode, model, budget: cli.budget, repo: cli.repo.clone(), proof };
                     return tui::run(cli.data_dir.clone(), a).await;
                 }
                 match cli.cmd.expect("subcommand") {

@@ -14,6 +14,8 @@ Draft: other 0.6.0 work adds its lines here before the tag.
 - `docs/research.md`: the experiments (evolve, eval, objective, decide, discover, gate, scout, arena, the OpenWrt router and workers, powerline, economy, forge, the Converger branch), each labelled Experimental with its docs and published results.
 - `scripts/identity-check.mjs`, run in CI: the product sentence on every listing surface and on the first line of `throng --help`, no superseded identity on those surfaces, and no README link to a commit outside the branch's history.
 - `bench/smoke/`: the Claude-plan lane fixtures (5 pilot repos, 10 acceptance repos with hidden checks) and `run_lane.py`, which runs `throng -p` on them and scores each run with the fixture's own tests. Results: `bench/results/lane-pilot-0.6.md`, `bench/results/lane-accept-0.6.md`.
+- **The proof gate.** In `verified` mode (`throng -p`, and session turns in the terminal and in editors) on Python (pytest) and Rust (cargo test) repositories, a separate examiner model call writes 2 acceptance tests from the goal. It sees the goal, the code's signatures and the existing tests, never the worker's diff. A test is kept only if it fails on the untouched code by an assertion; import, collection, compile and fixture errors are discarded with their reason. After your checks pass, the kept tests must pass on the change, or the worker gets the failing output as one more fix round and the verdict is `not_verified` (exit 3). The verdict gains a `proof` gate entry, a `proof` field (examiner model, kept, discarded, candidate failures) and evidence `proof`. When no test is kept it says `proof: none kept` and stays on `existing_tests`. Flags: `--no-proof`, `--examiner provider/model`, `--keep-proof-tests`; config `[proof] enabled / examiner / tests / keep_tests`. The proof tests stay in the build slots, out of your working tree and diff. JavaScript, TypeScript and Go are not covered yet. See docs/DETAILS.md, "The proof gate".
+- `throng ci --proof` (or `proof = true` in `.github/throng.toml`) runs the proof gate on the swarm's verified change. Off by default.
 
 ### Changed
 
@@ -40,11 +42,12 @@ Draft: other 0.6.0 work adds its lines here before the tag.
 - **Experimental commands are hidden from `--help`.** They still run under the same names and flags; `throng help experimental` lists them.
 - **economy and swarmnet are off in release builds.** Build with their cargo features to get `throng economy` and the swarm network.
 - **`throng ci` run reporting is opt-in.** Runs are reported to the run history only when a run key is set.
-- **Proof gate (wave 2).** Placeholder: the proof-gate work describes what changes for existing users here.
 - **`outcome.verified` follows the verdict.** In the `-p --json` result, the `session.turn` event and every front end, `outcome.verified` is `true` only when `verdict.outcome` is `verified_change`; `false` for any other outcome of a turn that changed files; `null` when nothing changed. Before, it was also `true` when the check only kept failures that were there before the change. ACP's `_meta.throng.outcome` is `verified` on the same rule.
 - **Default models.** With no model pinned, Claude-plan sessions, `-p`, ACP, the editors and `throng ci`'s non-worker roles use `claude-code/haiku` (was sonnet); swarm planners and reviewers on claude-code use haiku (was opus); swarm OpenAI runs use `gpt-6.2-sol` (was gpt-4o-mini; sessions used gpt-5) and Ollama swarms `qwen3.5:9b` (was qwen3.8:27b). Swarm workers on claude-code keep the haiku-then-sonnet ladder.
 - **`throng run` provider.** Without `--provider` it auto-detects instead of using Ollama. Pass `--provider ollama` to keep the old behavior.
 - **Preset and provider default model ids** changed (see Changed). Configs that name a model are not affected.
+- **The proof gate is on by default for `throng -p` and verified-mode session turns on Python and Rust repositories.** A change that passes your existing tests now exits 3 when it fails a kept examiner test, and each such turn makes one more model call (the examiner), which shows in the verdict's `cost` and counts against `--budget`. `--no-proof` or `[proof] enabled = false` restores the 0.5 behaviour. `throng ci` is unchanged unless you pass `--proof`.
+- **The verdict's `gates` list can hold a `proof` entry** with the statuses `pass`, `fail`, `none_kept` and `not_run`, and `evidence` can be `proof`. Consumers that match the whole `gates` array must allow the new entry.
 
 ## 0.5.20 (2026-12-18)
 

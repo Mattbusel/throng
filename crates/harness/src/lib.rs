@@ -9,6 +9,7 @@
 //! * `swarm`   fan-out, map, pipeline and continuous patterns
 //! * `repo`    snapshots, patches and local result branches
 //! * `repomap` ranked outline of a repository's important symbols
+//! * `proof`   the independent proof gate: examiner-written acceptance tests
 //! * `decide`  decisions from measured evidence, replay and the execution gate
 //! * `discover` which experiment action next, across a root (docs/discover.md)
 //! * `scout`   discovery, screening and planning of open-source integrations
@@ -32,6 +33,7 @@ pub mod mcp_client;
 pub mod models;
 pub mod objective;
 pub mod ollama_mgr;
+pub mod proof;
 pub mod redact;
 pub mod repo;
 pub mod repomap;
