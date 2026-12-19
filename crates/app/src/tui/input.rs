@@ -71,7 +71,7 @@ pub fn mode_of(c: u8) -> Mode {
 pub fn mode_blurb(m: Mode) -> &'static str {
     match m {
         Mode::Ask => "you review and apply edits (/apply or y)",
-        Mode::Verified => "edits apply on their own once the engine check passes",
+        Mode::Verified => "each turn's change is checked, then written to your files; done means its checks pass",
         Mode::Plan => "read-only: the lead researches and writes a plan",
     }
 }

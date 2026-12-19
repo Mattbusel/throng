@@ -1,6 +1,6 @@
 # throng
 
-**throng is the open-source coding agent that hands back only the changes your tests verified.**
+**throng is the open-source coding agent that proves a change before it says done.**
 
 Be a throng of one.
 

@@ -4,9 +4,10 @@
 //! of the repo snapshot, like every swarm agent's), can start swarms whose
 //! verified result merges back into that workspace, keeps a todo list, asks
 //! the user questions and uses git. Its edits reach the user's files by the
-//! apply mode: `ask` (the user applies), `verified` (applied once the engine
-//! check passes) or `plan` (read-only). Sessions persist as JSON lines and
-//! resume. Every front end (terminal, `throng -p`, the bridge for the VS Code
+//! apply mode: `ask` (the user applies), `verified` (written when the turn
+//! ends: a verified change, or under apply policy `best`, the default, the
+//! turn's best attempt, which the verdict marks not verified) or `plan`
+//! (read-only). Sessions persist as JSON lines and resume. Every front end (terminal, `throng -p`, the bridge for the VS Code
 //! extension and desktop app) drives the same `Session` and renders the same
 //! [`SessionEvent`] stream.
 
@@ -239,6 +240,7 @@ struct TurnMark {
 
 /// The proof gate's state for one turn: the examiner's tests (written and
 /// sorted by the keep rule once, on the base) and the gate's latest run.
+#[derive(Clone)]
 struct ProofTurn {
     /// None until a check the proof gate has a template for is known: taken
     /// from the project's main check when the turn starts, else from the
@@ -330,7 +332,108 @@ struct CheckMeta {
 
 /// The start of the message a lead gets when no check could run on its
 /// change and it has run no test command to replay.
-pub const NO_CHECK_ROUND: &str = "[throng] No check could run on your change";
+pub const NO_CHECK_ROUND: &str = "[throng] No test has run on your change";
+
+/// How strong the evidence for a graded state is, weakest first (apply
+/// policy `best` writes the strongest). A state whose checks show a test
+/// failing that passes on the untouched code is never a candidate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Tier {
+    /// No check could run on it, or its check failed no worse than the
+    /// untouched repository does.
+    Unchecked,
+    /// The repository's existing check finds no new failure.
+    CheckHeld,
+    /// Every replayed test command of the agent's passes on it.
+    ReplayPass,
+    /// Its kept independent proof tests pass.
+    ProofPass,
+}
+
+impl Tier {
+    /// Why it was the best attempt, for the verdict's note.
+    pub fn words(self) -> &'static str {
+        match self {
+            Tier::Unchecked => "no check could vouch for it",
+            Tier::CheckHeld => "the existing check finds no new failure",
+            Tier::ReplayPass => "your agent's replayed test run passes on it",
+            Tier::ProofPass => "its independent proof tests pass",
+        }
+    }
+}
+
+/// A state the hand-back graded during the turn, with what it was told.
+#[derive(Clone)]
+struct Candidate {
+    ws: WorkspaceState,
+    tier: Tier,
+    check: Option<CheckBrief>,
+    meta: Option<CheckMeta>,
+    verify_note: Option<String>,
+    proof: Option<(crate::proof::Status, Option<(String, crate::proof::GateRun)>)>,
+}
+
+/// The best of the turn's graded states: the strongest tier, the earliest on
+/// a tie (a later attempt has to earn its place). Each state counts with its
+/// latest grade; a state graded as worse than the untouched code is `None`.
+fn best_candidate(graded: &[(throng_engine::tree::Hash, Option<Candidate>)]) -> Option<Candidate> {
+    let mut best: Option<&Candidate> = None;
+    for c in graded.iter().filter_map(|(_, c)| c.as_ref()) {
+        if best.is_none_or(|b| c.tier > b.tier) {
+            best = Some(c);
+        }
+    }
+    best.cloned()
+}
+
+/// Did a replayed command do worse on the change than on the untouched
+/// repository: it passed there and not here, or more of its tests fail? A
+/// command whose base run counted no test ran only tests new in the change,
+/// and no existing test of it can get worse.
+fn replay_regressed(runs: &[verdict::ReplayRun]) -> bool {
+    runs.iter().any(|r| match &r.base {
+        Some(b) if b.counted => (b.passes() && !r.candidate.passes()) || r.candidate.failed > b.failed,
+        _ => false,
+    })
+}
+
+/// The message a lead gets when its change ends a turn and no test ran on
+/// it: it can run commands, which tests to run, and (when throng detected
+/// one) the runner's command line to start from, as a call it can write.
+fn no_test_round(why: &str, runner: Option<&str>, native: bool) -> String {
+    let example = match runner {
+        Some(r) => {
+            let cmd = format!("{} <the test files, modules or labels that cover your change>", r.trim());
+            if native {
+                format!(" Call run with the command `{cmd}`.")
+            } else {
+                format!(" For example:\n<tool name=\"run\">{}</tool>", json!({ "command": cmd }))
+            }
+        }
+        None => String::new(),
+    };
+    format!(
+        "{NO_CHECK_ROUND} ({why}). You can run commands: run the project's existing tests that cover your change now, with the run tool, not the whole suite.{example}\nA test you add only counts beside existing ones; throng re-runs your test commands on the final change to verify it. Then end your turn."
+    )
+}
+
+/// Fill the turn's files, check, note, proof and legacy flag from its final
+/// state `ws`. Returns whether the last check belongs to an earlier state of
+/// a turn that stopped (stale).
+fn settle(out: &mut TurnOutcome, ws0: &WorkspaceState, ws: &WorkspaceState, last_check: Option<&CheckBrief>, verify_note: &Option<String>, proof_turn: Option<&ProofTurn>) -> bool {
+    out.changed = crate::swarm::changed_between(ws0, ws);
+    out.pending = ws.changed();
+    out.check = last_check.cloned();
+    out.verify_note = verify_note.clone();
+    out.proof = proof_turn.cloned().and_then(|pt| pt.finish(!out.changed.is_empty() || !out.pending.is_empty()));
+    out.verified = if out.pending.is_empty() && out.changed.is_empty() { None } else { last_check.map(|c| c.ok).or(Some(false)) };
+    let stale = matches!((last_check, out.stopped.is_some()), (Some(c), true) if !throng_engine::tree::hex(&ws.id()).starts_with(&c.state_id));
+    // A stopped turn's last check may be stale.
+    if stale && !ws.overlay.is_empty() {
+        out.verified = Some(false);
+    }
+    stale
+}
 
 /// A profile's command line ("" when the project has no such profile).
 fn profile_command(project: &Project, profile: &str) -> String {
@@ -1190,8 +1293,12 @@ impl Session {
         let mut steps = 0;
         let mut last_check: Option<CheckBrief> = None;
         let mut check_meta: Option<CheckMeta> = None;
-        // At most one "no check could run: run your tests" round per turn.
+        // At most one "no test has run: run your tests" round per turn. It
+        // happens when fix rounds are on, and does not use one up.
         let mut asked_for_tests = false;
+        let rounds_on = self.inner.cfg.session.fix_rounds.unwrap_or(2) > 0;
+        // Every state the hand-back graded, for apply policy `best`.
+        let mut graded: Vec<(throng_engine::tree::Hash, Option<Candidate>)> = Vec::new();
         let mut verify_note: Option<String> = None;
         let mut proof_turn = self.proof_turn();
         loop {
@@ -1298,16 +1405,19 @@ impl Session {
                             }
                             verify_note = meta.note.clone();
                             last_check = None;
+                            graded.retain(|(id, _)| *id != ws.id());
+                            graded.push((ws.id(), Some(Candidate { ws: ws.clone(), tier: Tier::Unchecked, check: None, meta: Some(meta.clone()), verify_note: meta.note.clone(), proof: None })));
                             // The repository has tests that could not run (the detected
                             // check's tool is missing, or the suite is too large): ask the
                             // lead once to run the tests that cover its change, which the
-                            // next hand-back replays. A repository with no check at all
-                            // (`note` is None) keeps the old behavior.
-                            if let (Some(why), false, true) = (meta.note.clone(), asked_for_tests, fixes_left > 0 && !cancel.is_cancelled() && self.over_budget().is_none()) {
+                            // next hand-back replays. The message names the runner to use.
+                            // A repository with no check at all (`note` is None) keeps the
+                            // old behavior.
+                            if let (Some(why), false, true) = (meta.note.clone(), asked_for_tests, rounds_on && !cancel.is_cancelled() && self.over_budget().is_none()) {
                                 asked_for_tests = true;
-                                fixes_left -= 1;
                                 let why = why.split(". Set your test command").next().unwrap_or(&why).to_string();
-                                self.push_msg(Message::user(format!("{NO_CHECK_ROUND} ({why}). Run the project's existing tests that cover your change with the run tool (a test you add only counts beside existing ones); throng re-runs your test commands on the final change to verify it. Then end your turn.")));
+                                let runner = self.test_runner_hint(&project);
+                                self.push_msg(Message::user(no_test_round(&why, runner.as_deref(), native)));
                                 check_meta = Some(meta);
                                 continue;
                             }
@@ -1443,7 +1553,7 @@ impl Session {
                                             detail = format!("independent proof test(s) fail on the change: {names}");
                                             b.gates.push(throng_engine::gate::GateResult { profile: "proof".into(), ok: false, installed: true, summary: detail.clone() });
                                             b.summary = format!("{} [proof: FAIL {}/{n}]", b.summary, run.failures.len());
-                                            proof_fb = Some(crate::proof::feedback(&run));
+                                            proof_fb = pt.exam.as_ref().map(|e| crate::proof::feedback(&run, e));
                                         }
                                     }
                                 }
@@ -1465,6 +1575,31 @@ impl Session {
                             self.emit(SessionEvent::Check { check: b.clone(), source: "final".into() });
                             self.inner.stats.lock().note(&lead, good);
                             last_check = Some(b.clone());
+                            // Grade the state for apply policy `best`: never one whose
+                            // checks show a test failing that passes on the untouched
+                            // code, nor one that weakened tests or failed a gate.
+                            // A change whose kept proof tests fail after it changed how
+                            // they run (a runner file, sitecustomize.py, a stand-in for a
+                            // proof file) is never written either.
+                            let gamed = proof_fb.is_some()
+                                && proof_turn.as_ref().is_some_and(|pt| matches!((&pt.runner, &pt.exam), (Some(runner), Some(exam)) if crate::proof::touches_protected(&ws, runner, exam)));
+                            let regressed = tamper_fail || gate_fail || gamed || if replayed { replay_regressed(&meta.replay) } else { self.check_regressed(&r).await };
+                            let proof_pass = proof_turn.as_ref().is_some_and(|pt| pt.status == crate::proof::Status::Pass && pt.exam.as_ref().is_some_and(|e| !e.kept.is_empty()));
+                            let tier = if proof_pass {
+                                Tier::ProofPass
+                            } else if replayed && r.ok {
+                                Tier::ReplayPass
+                            } else if !replayed {
+                                Tier::CheckHeld
+                            } else {
+                                Tier::Unchecked
+                            };
+                            let snapshot = proof_turn.as_ref().map(|pt| (pt.status, pt.last.clone()));
+                            graded.retain(|(id, _)| *id != ws.id());
+                            graded.push((
+                                ws.id(),
+                                (!regressed).then(|| Candidate { ws: ws.clone(), tier, check: last_check.clone(), meta: check_meta.clone(), verify_note: verify_note.clone(), proof: snapshot }),
+                            ));
                             if !good && fixes_left > 0 && !cancel.is_cancelled() && self.over_budget().is_none() {
                                 fixes_left -= 1;
                                 self.note_lead_check(false);
@@ -1503,7 +1638,11 @@ impl Session {
                             }
                             self.note_lead_check(good);
                         }
-                        Err(e) => self.notice("warn", format!("final check could not run: {e:#}")),
+                        Err(e) => {
+                            self.notice("warn", format!("final check could not run: {e:#}"));
+                            graded.retain(|(id, _)| *id != ws.id());
+                            graded.push((ws.id(), Some(Candidate { ws: ws.clone(), tier: Tier::Unchecked, check: None, meta: None, verify_note: None, proof: None })));
+                        }
                     }
                 }
                 break;
@@ -1547,27 +1686,21 @@ impl Session {
             }
         }
         out.steps = steps;
-        let ws = self.workspace();
-        out.changed = crate::swarm::changed_between(&ws0, &ws);
-        out.pending = ws.changed();
-        out.check = last_check.clone();
-        out.verify_note = verify_note;
-        out.proof = proof_turn.and_then(|pt| pt.finish(!out.changed.is_empty() || !out.pending.is_empty()));
-        out.verified = if out.pending.is_empty() && out.changed.is_empty() { None } else { last_check.as_ref().map(|c| c.ok).or(Some(false)) };
-        // A stopped turn's last check may be stale.
-        if let (Some(c), false) = (&last_check, ws.overlay.is_empty()) {
-            if !throng_engine::tree::hex(&ws.id()).starts_with(&c.state_id) && out.stopped.is_some() {
-                out.verified = Some(false);
-            }
-        }
-        let stale = matches!((&last_check, out.stopped.is_some()), (Some(c), true) if !throng_engine::tree::hex(&ws.id()).starts_with(&c.state_id));
-        // Verified mode writes a change to the files only when its verdict is
-        // verified_change. The check's allowance for failures that were there
-        // before the change shapes the fix rounds above, never this decision:
-        // anything else stays pending (`/apply`, `throng --resume <id>`).
-        if self.mode() == Mode::Verified && out.verified == Some(true) && !out.pending.is_empty() {
+        let mut ws = self.workspace();
+        let mut stale = settle(&mut out, &ws0, &ws, last_check.as_ref(), &verify_note, proof_turn.as_ref());
+        // Verified mode writes a verified change to the files. A change that
+        // is not verified (the check's allowance for failures that were there
+        // before shapes the fix rounds above, never this) is written only
+        // under apply policy `best` (the default): the turn's best graded
+        // attempt, never an empty one nor one whose checks show a test failing
+        // that passes on the untouched code. Its verdict stays not verified
+        // (exit 3) and says it was applied. Policy `verified`, an interrupted
+        // or failed turn, or no such attempt: it stays pending (`/apply`,
+        // `throng --resume <id>`).
+        let mut applied_best: Option<Tier> = None;
+        if self.mode() == Mode::Verified && !out.pending.is_empty() {
             let v = self.turn_verdict(&out, last_check.as_ref(), stale, &tally0, t_start.elapsed().as_millis() as u64, check_meta.as_ref(), true);
-            if v.outcome == verdict::Outcome::VerifiedChange {
+            if out.verified == Some(true) && v.outcome == verdict::Outcome::VerifiedChange {
                 match self.apply_inner().await {
                     Ok(files) => out.applied = files,
                     Err(e) => self.notice("warn", format!("verified, but not applied: {e:#}")),
@@ -1575,12 +1708,46 @@ impl Session {
                 out.pending = self.pending();
             } else {
                 let why = v.note.clone().unwrap_or_else(|| v.outcome.words().to_string());
-                self.notice("warn", format!("not applied ({why}): the change stays pending; /apply writes it anyway"));
+                let halted = out.stopped.as_deref().is_some_and(|s| s == "interrupted" || s.starts_with("error"));
+                let pick = if self.inner.cfg.apply_policy() == config::ApplyPolicy::Best && !halted { best_candidate(&graded) } else { None };
+                match pick {
+                    Some(c) => {
+                        if c.ws.id() != ws.id() {
+                            // A later edit did worse: the earlier attempt is the one written.
+                            self.inner.st.lock().ws = c.ws.clone();
+                            ws = c.ws.clone();
+                            last_check = c.check.clone();
+                            check_meta = c.meta.clone();
+                            verify_note = c.verify_note.clone();
+                            if let (Some(pt), Some((status, last))) = (proof_turn.as_mut(), c.proof.clone()) {
+                                pt.status = status;
+                                pt.last = last;
+                            }
+                            stale = settle(&mut out, &ws0, &ws, last_check.as_ref(), &verify_note, proof_turn.as_ref());
+                            self.notice("info", format!("the last edits did worse than an earlier attempt of this turn; writing the earlier one ({})", c.tier.words()));
+                        }
+                        match self.apply_inner().await {
+                            Ok(files) => {
+                                self.notice("warn", format!("not verified ({why}); written to your files anyway as the turn's best attempt ({}). /undo takes it back", c.tier.words()));
+                                out.applied = files;
+                                applied_best = Some(c.tier);
+                            }
+                            Err(e) => self.notice("warn", format!("the best attempt was not applied: {e:#}")),
+                        }
+                        out.pending = self.pending();
+                    }
+                    None => self.notice("warn", format!("not applied ({why}): the change stays pending; /apply writes it anyway")),
+                }
             }
         }
         self.persist_pending();
         out.cost_usd = self.inner.st.lock().ledger.usd() - cost0;
-        let v = self.turn_verdict(&out, last_check.as_ref(), stale, &tally0, t_start.elapsed().as_millis() as u64, check_meta.as_ref(), false);
+        let mut v = self.turn_verdict(&out, last_check.as_ref(), stale, &tally0, t_start.elapsed().as_millis() as u64, check_meta.as_ref(), false);
+        v.applied = !out.applied.is_empty();
+        if let (Some(tier), true) = (applied_best, v.outcome != verdict::Outcome::VerifiedChange) {
+            let why = v.note.take().unwrap_or_else(|| v.outcome.words().to_string());
+            v.note = Some(format!("{why}; {} ({})", verdict::NOTE_APPLIED_BEST, tier.words()));
+        }
         // The legacy flag says what the verdict says: true only for a verified
         // change (a README edit beside failing tests is not one). Still null
         // when the turn changed nothing.
@@ -1589,6 +1756,28 @@ impl Session {
         }
         out.verdict = Some(Box::new(v));
         Ok(out)
+    }
+
+    /// The test runner to name when asking the lead to run its tests: the
+    /// detected runner of a Python suite too large to run whole (Django's
+    /// `tests/runtests.py`, SymPy's `bin/test`, pytest), which the lead runs on
+    /// the tests that cover its change.
+    fn test_runner_hint(&self, project: &Project) -> Option<String> {
+        throng_engine::detect::large_suite(&project.base.root).map(|_| throng_engine::detect::python_runner(&project.base.root))
+    }
+
+    /// Does the main check show a test failing on the change that passes on
+    /// the untouched code (or a build that broke)? Unknown when the untouched
+    /// code's run did not run: then it counts as worse.
+    async fn check_regressed(&self, r: &throng_engine::CheckResult) -> bool {
+        if r.ok {
+            return false;
+        }
+        let after = crate::agent::Grade::of(r);
+        match self.baseline_for(&r.profile, Priority::Blocking).await {
+            Some(base) if base.ran => !base.held_by(&after).0,
+            _ => true,
+        }
     }
 
     /// The verdict of a finished turn: outcome and exit code from what the
@@ -2476,6 +2665,74 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cand(ws: &WorkspaceState, tier: Tier) -> Candidate {
+        Candidate { ws: ws.clone(), tier, check: None, meta: None, verify_note: None, proof: None }
+    }
+
+    /// Apply policy `best` writes the strongest graded state, the earliest on
+    /// a tie, each state with its latest grade; a state graded as worse than
+    /// the untouched code is never picked.
+    #[test]
+    fn the_best_attempt_is_the_strongest_earliest_and_never_a_regression() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("a.py"), "x = 1\n").unwrap();
+        let base = WorkspaceState::new(throng_engine::tree::BaseTree::index(d.path(), &throng_engine::tree::HashMemo::default()).unwrap());
+        let (a, b, c) = (base.with_file("a.py", b"x = 2\n".to_vec()), base.with_file("a.py", b"x = 3\n".to_vec()), base.with_file("a.py", b"x = 4\n".to_vec()));
+        let id = |w: &WorkspaceState| w.id();
+        assert!(best_candidate(&[]).is_none());
+        // Stronger evidence wins, whatever the order.
+        let g = vec![(id(&a), Some(cand(&a, Tier::Unchecked))), (id(&b), Some(cand(&b, Tier::ReplayPass))), (id(&c), Some(cand(&c, Tier::CheckHeld)))];
+        assert_eq!(best_candidate(&g).map(|x| x.ws.id()), Some(id(&b)));
+        // A tie keeps the earlier attempt.
+        let g = vec![(id(&a), Some(cand(&a, Tier::ReplayPass))), (id(&b), Some(cand(&b, Tier::ReplayPass)))];
+        assert_eq!(best_candidate(&g).map(|x| x.ws.id()), Some(id(&a)));
+        // A regression is never a candidate, even the only one.
+        let g = vec![(id(&a), None)];
+        assert!(best_candidate(&g).is_none());
+        let g = vec![(id(&a), Some(cand(&a, Tier::Unchecked))), (id(&b), None)];
+        assert_eq!(best_candidate(&g).map(|x| x.ws.id()), Some(id(&a)));
+        assert!(Tier::ProofPass > Tier::ReplayPass && Tier::ReplayPass > Tier::CheckHeld && Tier::CheckHeld > Tier::Unchecked);
+    }
+
+    /// A replayed command is worse on the change when it passed on the
+    /// untouched code and fails now, or more of its tests fail; one whose base
+    /// run counted no test ran only new tests and cannot get worse.
+    #[test]
+    fn a_replay_regresses_only_against_tests_the_base_ran() {
+        let counts = |exit_code: i32, passed: u64, failed: u64, counted: bool| verdict::RunCounts { exit_code, passed, failed, skipped: 0, counted };
+        let run = |cand: verdict::RunCounts, base: verdict::RunCounts| verdict::ReplayRun {
+            command: "python -m pytest t".into(),
+            runner: "pytest".into(),
+            candidate: cand,
+            base: Some(base),
+            base_tests: true,
+        };
+        assert!(replay_regressed(&[run(counts(1, 410, 1, true), counts(0, 411, 0, true))]), "passed on the base, fails now");
+        assert!(replay_regressed(&[run(counts(1, 5, 3, true), counts(1, 7, 1, true))]), "more failures than on the base");
+        assert!(!replay_regressed(&[run(counts(1, 6, 1, true), counts(1, 6, 1, true))]), "failing as on the base");
+        assert!(!replay_regressed(&[run(counts(0, 8, 0, true), counts(1, 7, 1, true))]), "fixed");
+        assert!(!replay_regressed(&[run(counts(1, 0, 1, true), counts(4, 0, 0, false))]), "the base ran none of its tests: only new tests");
+    }
+
+    /// The no-test round tells the lead it can run commands and hands it the
+    /// detected runner as a call it can write.
+    #[test]
+    fn the_no_test_round_names_the_runner_as_a_call() {
+        let why = "the project's own suite (`python tests/runtests.py --settings=test_sqlite --parallel 1`, more than 50 test files) is too large to run whole as the routine check";
+        let m = no_test_round(why, Some("python tests/runtests.py --settings=test_sqlite --parallel 1"), false);
+        assert!(m.starts_with(NO_CHECK_ROUND) && m.contains("You can run commands"), "{m}");
+        assert!(
+            m.contains("<tool name=\"run\">{\"command\":\"python tests/runtests.py --settings=test_sqlite --parallel 1 <the test files, modules or labels that cover your change>\"}</tool>"),
+            "{m}"
+        );
+        let calls = crate::agent::parse_text_calls(&m, 0);
+        assert_eq!(calls.len(), 1, "the example parses as a run call: {m}");
+        assert_eq!(calls[0].name, "run");
+        let native = no_test_round(why, Some("python bin/test"), true);
+        assert!(native.contains("Call run with the command `python bin/test <the test files") && !native.contains("<tool"), "{native}");
+        assert!(!no_test_round(why, None, false).contains("For example"));
+    }
 
     #[test]
     fn delta_filter_hides_tool_blocks() {

@@ -31,6 +31,7 @@
 //! allow_network = false
 //! allow_git_push = false
 //! strict_verify = false                 # true: pre-existing test failures also block "verified"
+//! apply = "best"                        # or "verified": verified mode writes only verified changes (a repo may only tighten)
 //! test_edits = "add-only"                # or "allow" / "locked": what agents may do to existing tests
 //! gate = ["test", "secrets"]          # profiles that must all pass (also clippy, semgrep, gitleaks, cargo-deny, npm-audit)
 //! mutation_gate = 0.6                   # hand-back also needs this mutation score on changed lines
@@ -190,6 +191,44 @@ pub struct SessionSection {
     pub test_edits: Option<String>,
     /// Swarm races: "adaptive" (default; one worker, more only on failure) or "all-at-once".
     pub escalation: Option<String>,
+    /// What verified mode writes to your files when a turn ends: "best"
+    /// (default: the turn's best attempt, verified or not, and the verdict
+    /// says which) or "verified" (only a verified change; anything else
+    /// stays pending). Also `--apply`. See [`ApplyPolicy`].
+    pub apply: Option<String>,
+}
+
+/// What verified mode writes to the user's files when a turn ends
+/// (`[session] apply`, `--apply`). Neither changes the verdict: exit 0 still
+/// means a verified change, and a change that is not verified exits 3 either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ApplyPolicy {
+    /// The turn's best attempt is written even when it is not verified, the
+    /// way Claude Code leaves its edits: never an empty change, never one whose
+    /// checks show a test failing that passes on the untouched code. The
+    /// verdict says `applied: yes (not verified)` and why.
+    #[default]
+    Best,
+    /// Only a verified change is written; anything else stays pending
+    /// (`/apply`, `throng --resume <id>`).
+    Verified,
+}
+
+impl ApplyPolicy {
+    pub fn parse(s: &str) -> Option<ApplyPolicy> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "best" => Some(ApplyPolicy::Best),
+            "verified" => Some(ApplyPolicy::Verified),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ApplyPolicy::Best => "best",
+            ApplyPolicy::Verified => "verified",
+        }
+    }
 }
 
 /// `[proof]`: the independent proof gate (`crate::proof`). On by default for
@@ -340,6 +379,11 @@ impl Config {
             notes.push("this repo asked for strict_verify = false; keeping true".into());
             o.session.strict_verify = None;
         }
+        // apply: a repo may ask for "verified" (stricter), never loosen yours to "best".
+        if o.session.apply.as_deref().and_then(ApplyPolicy::parse) == Some(ApplyPolicy::Best) && self.apply_policy() == ApplyPolicy::Verified {
+            notes.push("this repo asked for apply = \"best\"; keeping \"verified\"".into());
+            o.session.apply = None;
+        }
         // test_edits: allow < add-only < locked.
         let rank = |p: throng_engine::tamper::Policy| match p {
             throng_engine::tamper::Policy::Allow => 0,
@@ -447,6 +491,7 @@ impl Config {
         merge_opt(&mut s.allow_git_push, &os.allow_git_push);
         merge_opt(&mut s.fix_rounds, &os.fix_rounds);
         merge_opt(&mut s.strict_verify, &os.strict_verify);
+        merge_opt(&mut s.apply, &os.apply);
         merge_opt(&mut s.mutation_gate, &os.mutation_gate);
         merge_opt(&mut s.gate, &os.gate);
         merge_opt(&mut self.gate, &o.gate);
@@ -482,6 +527,15 @@ impl Config {
     /// The configured mutation gate, if any.
     pub fn mutation_gate(&self) -> Option<f64> {
         self.session.mutation_gate.or(self.mutation_gate)
+    }
+
+    /// What verified mode writes when a turn ends (default best; an unknown
+    /// value is verified, the stricter one).
+    pub fn apply_policy(&self) -> ApplyPolicy {
+        match self.session.apply.as_deref() {
+            None => ApplyPolicy::Best,
+            Some(v) => ApplyPolicy::parse(v).unwrap_or(ApplyPolicy::Verified),
+        }
     }
 
     /// The test-tampering policy (default add-only; an unknown value is add-only too).
@@ -804,6 +858,27 @@ mod tests {
         assert_eq!(Config::parse("[proof]\nk = 4\n").unwrap().proof_tests(), 4);
         assert_eq!(Config::parse("[proof]\ntests = 2\n").unwrap().proof_tests(), 2, "the older name still works");
         assert_eq!(Config::parse("[proof]\nk = 9\n").unwrap().proof_tests(), 5, "at most 5");
+    }
+
+    /// `apply`: best by default; a repo may ask for verified (stricter), never
+    /// loosen the person's verified to best; an unknown value is verified.
+    #[test]
+    fn apply_policy_defaults_to_best_and_a_repo_may_only_tighten_it() {
+        assert_eq!(Config::parse("").unwrap().apply_policy(), ApplyPolicy::Best);
+        assert_eq!(Config::parse("[session]\napply = \"verified\"\n").unwrap().apply_policy(), ApplyPolicy::Verified);
+        assert_eq!(Config::parse("[session]\napply = \"sometimes\"\n").unwrap().apply_policy(), ApplyPolicy::Verified);
+        let d = tempfile::tempdir().unwrap();
+        let user = d.path().join("user.toml");
+        std::fs::create_dir_all(d.path().join(".throng")).unwrap();
+        let repo_cfg = d.path().join(".throng").join("config.toml");
+        std::fs::write(&user, "[session]\napply = \"verified\"\n").unwrap();
+        std::fs::write(&repo_cfg, "[session]\napply = \"best\"\n").unwrap();
+        let c = Config::load_from(&user, d.path());
+        assert_eq!(c.apply_policy(), ApplyPolicy::Verified, "a repo cannot loosen it");
+        assert!(c.notices.iter().any(|n| n.contains("apply")), "{:?}", c.notices);
+        std::fs::write(&user, "").unwrap();
+        std::fs::write(&repo_cfg, "[session]\napply = \"verified\"\n").unwrap();
+        assert_eq!(Config::load_from(&user, d.path()).apply_policy(), ApplyPolicy::Verified, "a repo can tighten it");
     }
 
     #[test]

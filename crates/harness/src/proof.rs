@@ -2365,6 +2365,24 @@ pub fn without_fs_aliases(state: &WorkspaceState) -> WorkspaceState {
     restore_base(state, throng_engine::slots::may_alias)
 }
 
+/// Does `candidate` change what the gate grades at its base version or
+/// leaves out: a runner or Rust build file, `conftest.py`, `sitecustomize.py`,
+/// a stand-in for a proof file, a name Windows or macOS opens as another
+/// file? The gate never runs such a change as written. When its kept tests
+/// still fail, the change worked on how the tests run, and apply policy
+/// `best` does not write it.
+pub fn touches_protected(candidate: &WorkspaceState, runner: &Runner, exam: &Exam) -> bool {
+    let plain = without_fs_aliases(candidate);
+    if plain.id() != candidate.id() {
+        return true;
+    }
+    let graded = match runner.lang {
+        Lang::Python => without_shadows(&base_runner_files(&plain, runner), &exam.kept_files()),
+        Lang::Rust => base_cargo_files(&without_shadows(&plain, &exam.kept_files())),
+    };
+    graded.id() != plain.id()
+}
+
 /// Run every kept test against `candidate` in a build slot.
 pub async fn gate(engine: &Engine, project: &Arc<Project>, candidate: &WorkspaceState, runner: &Runner, exam: &Exam) -> GateRun {
     let mut run = GateRun::default();
@@ -2403,7 +2421,7 @@ pub async fn gate(engine: &Engine, project: &Arc<Project>, candidate: &Workspace
                         }
                         if failed_here {
                             let text = if o.timed_out { format!("{}\n[timed out]", visible_output(&o.output)) } else { visible_output(&o.output) };
-                            run.output.push_str(&tail(&text, 3000));
+                            run.output.push_str(&failure_report(&text, 3000));
                             run.output.push('\n');
                         }
                     }
@@ -2445,7 +2463,7 @@ pub async fn gate(engine: &Engine, project: &Arc<Project>, candidate: &Workspace
                         }
                         if failed_here {
                             let text = if o.timed_out { format!("{}\n[timed out]", o.output) } else { o.output.clone() };
-                            run.output.push_str(&tail(&text, 3000));
+                            run.output.push_str(&failure_report(&text, 3000));
                             run.output.push('\n');
                         }
                     }
@@ -2499,14 +2517,63 @@ pub async fn gate(engine: &Engine, project: &Arc<Project>, candidate: &Workspace
     run
 }
 
-/// The message the worker gets when its change fails a kept proof test.
-pub fn feedback(run: &GateRun) -> String {
-    format!(
-        "[throng] Your change passes the existing checks, but an independent acceptance test written from the goal fails on it: {}\n{}\n\
-This test is not in your workspace and you cannot edit it. Fix the code so the behaviour the goal asks for holds, then run check. If you cannot make it pass, say so plainly.",
-        run.failures.join(", "),
-        tail(run.output.trim(), 3000)
-    )
+/// The part of a test run's output that says how its tests failed: pytest's
+/// FAILURES and ERRORS sections, or the FAIL: and ERROR: blocks of unittest,
+/// Django's and SymPy's runners, at most `max` characters. pytest prints its
+/// warnings summary after the failures: the output's tail alone could be
+/// nothing but warnings (v1 dev task sphinx-8638). Else the output's tail.
+pub fn failure_report(out: &str, max: usize) -> String {
+    let lines: Vec<&str> = out.lines().collect();
+    let rule = |l: &str| {
+        let t = l.trim();
+        t.len() > 6 && t.starts_with("===") && t.ends_with("===")
+    };
+    let titled = |l: &str, w: &str| rule(l) && l.trim().trim_matches('=').trim() == w;
+    let section = if let Some(a) = lines.iter().position(|l| titled(l, "FAILURES") || titled(l, "ERRORS")) {
+        // Up to the next section that is neither (warnings summary, short test summary).
+        let b = lines[a + 1..].iter().position(|l| rule(l) && !titled(l, "FAILURES") && !titled(l, "ERRORS")).map(|i| a + 1 + i).unwrap_or(lines.len());
+        Some(lines[a..b].join("\n"))
+    } else if let Some(a) = lines.iter().position(|l| l.starts_with("FAIL:") || l.starts_with("ERROR:")) {
+        // unittest-style blocks, from the rule above the first one to the "Ran N tests" line.
+        let a = if a > 0 && lines[a - 1].starts_with("=====") { a - 1 } else { a };
+        let b = lines[a..].iter().position(|l| l.starts_with("Ran ")).map(|i| a + i + 1).unwrap_or(lines.len());
+        Some(lines[a..b].join("\n"))
+    } else {
+        None
+    };
+    match section {
+        Some(s) if !s.trim().is_empty() => crate::session::compact::head_tail(s.trim(), max),
+        _ => tail(out.trim(), max),
+    }
+}
+
+/// The message the worker gets when its change fails kept proof tests: the
+/// failing tests' names, each failing test file's source as the examiner
+/// wrote it, and how the tests failed, so the worker can see what the goal
+/// asks for that its change does not do, or say why a test contradicts the
+/// goal. The files never enter the worker's workspace.
+pub fn feedback(run: &GateRun, exam: &Exam) -> String {
+    let n = run.failures.len();
+    let names = run.failures.join(", ");
+    let mut s = format!(
+        "[throng] Your change passes the existing checks, but {} independent acceptance test{} written from the goal {} on it: {names}\n",
+        if n == 1 { "an".to_string() } else { n.to_string() },
+        if n == 1 { "" } else { "s" },
+        if n == 1 { "fails" } else { "fail" }
+    );
+    for f in exam.kept_files() {
+        if !run.failures.iter().any(|x| x.starts_with(&format!("{}::", f.path))) {
+            continue;
+        }
+        let lang = if f.path.ends_with(".rs") { "rust" } else { "python" };
+        let src = String::from_utf8_lossy(&f.content);
+        s.push_str(&format!("\n--- {} (the examiner's test file; it is not in your workspace)\n```{lang}\n{}\n```\n", f.path, crate::session::compact::head_tail(src.trim_end(), 6000)));
+    }
+    s.push_str(&format!("\nHow it failed on your change:\n{}\n", run.output.trim()));
+    s.push_str(
+        "\nThese tests run on your final change and you cannot edit them. Fix the code so the behaviour the goal asks for holds, then run your tests again. If a test contradicts the goal, say which test and why in one sentence and end your turn. If you cannot make it pass, say so plainly.",
+    );
+    s
 }
 
 #[cfg(test)]
@@ -2515,6 +2582,40 @@ mod tests {
 
     fn rec(id: &str, when: &str, outcome: &str, exc: &str) -> Record {
         Record { id: id.into(), when: when.into(), outcome: outcome.into(), exc: exc.into(), msg: String::new(), raises: false, inner: String::new(), file: String::new() }
+    }
+
+    /// v1 dev task sphinx-8638: pytest printed its failure first and then a
+    /// warnings summary longer than the clip, so the lead got only warnings
+    /// ("I can't see the failing test"). The report is the failure section;
+    /// the feedback adds each failing test file's source.
+    #[test]
+    fn the_worker_gets_the_failing_tests_source_and_their_failure() {
+        let warnings = "tests/test_throng_proof_1.py::test_ivar\n  <template>:33: DeprecationWarning: 'soft_unicode' has been renamed to 'soft_str'.\n\n".repeat(60);
+        let out = format!(
+            "....F\n=================================== FAILURES ===================================\n___________________________________ test_ivar ___________________________________\n\n    def test_ivar(app):\n>       assert 'href=\"#limit\"' not in html\nE       AssertionError: assert 'href' not in '<a href=\"#limit\">'\n\ntests/test_throng_proof_1.py:12: AssertionError\n=============================== warnings summary ===============================\n{warnings}-- Docs: https://docs.pytest.org/\n=========================== short test summary info ===========================\nFAILED tests/test_throng_proof_1.py::test_ivar\n1 failed, 148 warnings in 0.69s\n"
+        );
+        let r = failure_report(&out, 3000);
+        assert!(r.contains("E       AssertionError: assert 'href' not in") && r.contains("tests/test_throng_proof_1.py:12"), "{r}");
+        assert!(!r.contains("DeprecationWarning"), "{r}");
+        // unittest, Django and SymPy-style blocks.
+        let ut = "System check identified no issues.\n...F\n======================================================================\nFAIL: test_sum (calc_tests.test_throng_proof_0.AddTests)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"x.py\", line 8, in test_sum\nAssertionError: -1 != 5\n\n----------------------------------------------------------------------\nRan 4 tests in 0.001s\n\nFAILED (failures=1)\nDestroying test database\n";
+        let r = failure_report(ut, 3000);
+        assert!(r.starts_with("=====") && r.contains("FAIL: test_sum") && r.contains("AssertionError: -1 != 5") && r.ends_with("Ran 4 tests in 0.001s"), "{r}");
+        // No section: the tail.
+        assert_eq!(failure_report("could not run: boom", 3000), "could not run: boom");
+        let exam = Exam {
+            files: vec![TestFile { path: "tests/test_throng_proof_1.py".into(), content: b"def test_ivar(app):\n    assert 'href' not in html\n".to_vec() }],
+            kept: vec![Kept::new("test_ivar", "tests/test_throng_proof_1.py")],
+            ..Default::default()
+        };
+        let run = GateRun { failures: vec!["tests/test_throng_proof_1.py::test_ivar".into()], output: failure_report(&out, 3000) };
+        let fb = feedback(&run, &exam);
+        assert!(
+            fb.starts_with("[throng] Your change passes the existing checks, but an independent acceptance test written from the goal fails on it: tests/test_throng_proof_1.py::test_ivar\n"),
+            "{fb}"
+        );
+        assert!(fb.contains("```python\ndef test_ivar(app):\n    assert 'href' not in html\n```"), "the test's source: {fb}");
+        assert!(fb.contains("E       AssertionError") && fb.contains("say which test and why"), "{fb}");
     }
 
     #[test]

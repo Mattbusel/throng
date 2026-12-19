@@ -1,6 +1,6 @@
 # throng for Claude Code
 
-**throng is the open-source coding agent that hands back only the changes your tests verified.**
+**throng is the open-source coding agent that proves a change before it says done.**
 
 Install the [Throng CLI](https://throng.tensorust.com/install#cli) on PATH and restart Claude Code after upgrading.
 

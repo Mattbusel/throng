@@ -129,6 +129,23 @@ pub fn command_line(program: &str, args: &[String]) -> String {
     s
 }
 
+/// The command line of `cmd /C <line>`: `"<cmd.exe>" /d /s /c "<line>"`.
+/// cmd.exe does not read its command line by the MSVC rules: the `\"` that
+/// [`command_line`] writes for a quote inside an argument is two characters to
+/// it, so `"C:/py/python.exe" -m pytest` ran as `\"C:/py/python.exe\" -m
+/// pytest` and failed ("is not recognized"), and `pytest -k "a or b"` passed
+/// `"a` and `b"` to pytest. With /s cmd drops the first and the last quote
+/// and runs the rest as it is written; /d skips AutoRun commands from the
+/// registry.
+pub fn cmd_c_line(cmd_exe: &str, line: &str) -> String {
+    let mut s = String::new();
+    quote_into(cmd_exe, &mut s);
+    s.push_str(" /d /s /c \"");
+    s.push_str(line);
+    s.push('"');
+    s
+}
+
 /// Resolve a bare program name against PATH and PATHEXT, the way a shell would,
 /// using the PATH the child will see. Never searches the working directory.
 pub fn resolve(program: &str, env: &[(String, String)]) -> Option<PathBuf> {
@@ -228,10 +245,17 @@ pub fn spawn_suspended(program: &str, args: &[String], cwd: &Path, env: &[(Strin
         None => None,
     };
     let is_script = exe.extension().map(|e| e.eq_ignore_ascii_case("bat") || e.eq_ignore_ascii_case("cmd")).unwrap_or(false);
+    let is_cmd = exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case("cmd.exe"));
     let (app, cmdline) = if is_script {
         let comspec = std::env::var("ComSpec").unwrap_or_else(|_| r"C:\Windows\System32\cmd.exe".into());
         let inner = command_line(&exe.to_string_lossy(), args);
         (PathBuf::from(&comspec), format!("\"{comspec}\" /d /s /c \"{inner}\""))
+    } else if let (true, [c, line]) = (is_cmd, args) {
+        if c.eq_ignore_ascii_case("/c") {
+            (exe.clone(), cmd_c_line(&exe.to_string_lossy(), line))
+        } else {
+            (exe.clone(), command_line(&exe.to_string_lossy(), args))
+        }
     } else {
         (exe.clone(), command_line(&exe.to_string_lossy(), args))
     };
@@ -319,6 +343,16 @@ mod tests {
         assert_eq!(command_line("a", &["b c".into(), "".into(), r#"x"y"#.into(), r"d\".into(), r"e\f".into()]), r#"a "b c" "" "x\"y" d\ e\f"#);
         assert_eq!(command_line("a", &[r"tail\ ".into()]), r#"a "tail\ ""#);
         assert_eq!(command_line("a", &[r#"q\"#.to_string() + " "]), r#"a "q\ ""#);
+    }
+
+    /// `cmd /C` gets its line as written: a quote inside it stays a quote.
+    #[test]
+    fn cmd_gets_its_line_as_written() {
+        assert_eq!(
+            cmd_c_line(r"C:\Windows\System32\cmd.exe", r#""C:/py env/python.exe" -m pytest -k "a or b" tests"#),
+            r#"C:\Windows\System32\cmd.exe /d /s /c ""C:/py env/python.exe" -m pytest -k "a or b" tests""#
+        );
+        assert_eq!(cmd_c_line(r"C:\Program Files\cmd.exe", "echo hi"), r#""C:\Program Files\cmd.exe" /d /s /c "echo hi""#);
     }
 
     #[test]

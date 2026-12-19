@@ -119,7 +119,9 @@ async fn right_fix_is_verified_by_proof_and_proof_tests_stay_out_of_the_tree() {
 }
 
 /// (d) a wrong fix the existing test accepts fails the kept proof test:
-/// not_verified, exit 3, the worker hears the panic, nothing is applied.
+/// not_verified, exit 3, the worker hears the panic and gets the test's
+/// source. Apply policy `best` (the default) writes it as the turn's best
+/// attempt, and the verdict says it is not verified.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn wrong_fix_fails_the_proof_gate() {
     let e = env();
@@ -132,11 +134,13 @@ async fn wrong_fix_fails_the_proof_gate() {
     assert_eq!((v.outcome, v.exit_code), (Outcome::NotVerified, 3), "{v:?}");
     assert_eq!(gate(&v, "proof"), Some("fail"));
     assert_eq!(v.proof.as_ref().unwrap().candidate_failures, vec!["tests/throng_proof_0.rs::sums_two_numbers".to_string()]);
-    assert_eq!(disk(&e, "src/lib.rs"), "pub fn add(a: i64, b: i64) -> i64 {\n    a - b\n}\n");
+    assert!(v.applied, "{v:?}");
+    assert_eq!(disk(&e, "src/lib.rs"), "pub fn add(a: i64, b: i64) -> i64 {\n    (a - b).abs()\n}\n");
     let reqs = m.requests.lock();
     let fb = reqs.iter().filter(|r| r.messages[0].content.contains(LEAD)).flat_map(|r| r.messages.iter()).find(|m| m.content.contains("independent acceptance test")).map(|m| m.content.clone());
     let fb = fb.expect("proof feedback reached the worker");
     assert!(fb.contains("sums_two_numbers") && fb.contains("panicked"), "{fb}");
+    assert!(fb.contains("```rust\n") && fb.contains(KEPT.trim_end()), "the failing test's source: {fb}");
 }
 
 /// FV-5: a wrong fix plus a manifest that points the proof target's name at

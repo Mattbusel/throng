@@ -4,7 +4,7 @@
 
 use std::process::{Command, Output};
 
-const IDENTITY: &str = "throng is the open-source coding agent that hands back only the changes your tests verified.";
+const IDENTITY: &str = "throng is the open-source coding agent that proves a change before it says done.";
 
 /// Every subcommand on main before 0.6.0 (`arena` is feature-gated). A build
 /// that compiles some of them out (cargo features) skips those.

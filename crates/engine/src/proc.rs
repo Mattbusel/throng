@@ -516,6 +516,28 @@ mod tests {
         job.set_affinity(mask_of(&[0, 1])).unwrap();
     }
 
+    /// A quoted program path and a quoted argument reach the program as
+    /// written. On Windows `cmd /C` got `\"C:\...\cmd.exe\"` and failed with
+    /// "is not recognized" (seen on a v1 dev task: the agent's
+    /// `"C:/.../python.exe" -m pytest ...` never ran).
+    #[tokio::test]
+    async fn a_quoted_command_runs_as_written() {
+        let job = Arc::new(JobObject::new(0, true).unwrap());
+        let dir = std::env::temp_dir();
+        let tok = tokio_util_cancel::Token::default();
+        let (prog, line) = if cfg!(windows) {
+            let comspec = std::env::var("ComSpec").unwrap_or_else(|_| r"C:\Windows\System32\cmd.exe".into());
+            ("cmd", format!("\"{comspec}\" /c echo quoted ok& echo \"a b\""))
+        } else {
+            ("sh", "\"/bin/sh\" -c 'echo quoted ok'; echo '\"a b\"'".to_string())
+        };
+        let args = vec![if cfg!(windows) { "/C".to_string() } else { "-c".to_string() }, line];
+        let c = run_in_job(&job, Spawn { program: prog, args: &args, cwd: &dir, env: &[], timeout: Duration::from_secs(30) }, &tok).await.unwrap();
+        assert_eq!(c.exit_code, 0, "{}", c.output);
+        assert!(c.output.contains("quoted ok"), "{}", c.output);
+        assert!(c.output.contains("\"a b\""), "the quoted argument kept its quotes: {}", c.output);
+    }
+
     #[tokio::test]
     async fn cancel_kills_tree() {
         let job = Arc::new(JobObject::new(0, true).unwrap());

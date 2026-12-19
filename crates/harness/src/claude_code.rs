@@ -21,8 +21,11 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 /// Longest one Claude Code worker may run before it is stopped.
 pub const WORKER_TIMEOUT: Duration = Duration::from_secs(90 * 60);
 
-/// Directories never copied into or read back from a worker's copy.
-const SKIP: &[&str] = &["target", ".git", ".throng"];
+/// Directories never copied into or read back from a worker's copy. Build
+/// output (`target/` beside a Cargo.toml, ...) is not read back either unless
+/// the state has files in it ([`read_back`]); a folder of that name elsewhere
+/// is source, as it is in the snapshot (`throng_engine::tree::is_build_output`).
+const SKIP: &[&str] = &[".git", ".throng"];
 
 /// Where the `claude` executable is: THRONG_CLAUDE, then PATH, then npm's
 /// global install.
@@ -85,7 +88,10 @@ pub fn materialize(state: &WorkspaceState, dir: &Path) -> std::io::Result<()> {
 /// The state `start` becomes when `dir` (a materialized copy) is read back:
 /// changed and new files replace, missing files are deleted.
 pub fn read_back(start: &WorkspaceState, dir: &Path) -> std::io::Result<WorkspaceState> {
-    fn walk(base: &Path, d: &Path, out: &mut Vec<String>) {
+    // Folders the state has files in: a build-output folder holding a tracked
+    // fixture is read back like any other.
+    let held: std::collections::HashSet<String> = start.files().iter().flat_map(|(rel, _)| rel.match_indices('/').map(|(i, _)| rel[..i].to_string()).collect::<Vec<_>>()).collect();
+    fn walk(base: &Path, d: &Path, held: &std::collections::HashSet<String>, out: &mut Vec<String>) {
         let Ok(rd) = std::fs::read_dir(d) else { return };
         for e in rd.flatten() {
             let p = e.path();
@@ -94,14 +100,17 @@ pub fn read_back(start: &WorkspaceState, dir: &Path) -> std::io::Result<Workspac
                 continue;
             }
             if p.is_dir() {
-                walk(base, &p, out);
+                if throng_engine::tree::is_build_output(&p) && !held.contains(&rel) {
+                    continue;
+                }
+                walk(base, &p, held, out);
             } else {
                 out.push(rel);
             }
         }
     }
     let mut now = Vec::new();
-    walk(dir, dir, &mut now);
+    walk(dir, dir, &held, &mut now);
     let mut st = start.clone();
     let present: std::collections::HashSet<&String> = now.iter().collect();
     for rel in &now {
@@ -430,6 +439,42 @@ pub fn load_user_settings() -> Vec<Value> {
         .filter_map(|f| std::fs::read_to_string(Path::new(&home).join(".claude").join(f)).ok())
         .filter_map(|t| serde_json::from_str::<Value>(&t).ok())
         .collect()
+}
+
+#[cfg(test)]
+mod copy_tests {
+    use super::*;
+    use throng_engine::tree::{BaseTree, HashMemo};
+
+    fn write(root: &Path, rel: &str, s: &str) {
+        let p = root.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, s).unwrap();
+    }
+
+    /// A folder named `target` is source unless a Cargo.toml (or another
+    /// build manifest) sits beside it: a Python package `target/` reaches the
+    /// worker's copy, and build output the worker makes beside a Cargo.toml is
+    /// not read back as part of its change.
+    #[test]
+    fn a_target_folder_that_is_source_reaches_the_workers_copy() {
+        let repo = tempfile::tempdir().unwrap();
+        write(repo.path(), "setup.py", "from setuptools import setup\n");
+        write(repo.path(), "target/__init__.py", "FIXTURE = 1\n");
+        write(repo.path(), "tests/roots/autodoc/target/mod.py", "X = 2\n");
+        write(repo.path(), "tools/fast/Cargo.toml", "[package]\nname = \"fast\"\n");
+        write(repo.path(), "tools/fast/src/lib.rs", "pub fn f() {}\n");
+        let start = WorkspaceState::new(BaseTree::index(repo.path(), &HashMemo::default()).unwrap());
+        let copy = tempfile::tempdir().unwrap();
+        materialize(&start, copy.path()).unwrap();
+        assert!(copy.path().join("target/__init__.py").is_file(), "the source folder target/ is copied");
+        assert!(copy.path().join("tests/roots/autodoc/target/mod.py").is_file());
+        // The worker edits a file and builds its helper crate.
+        write(copy.path(), "setup.py", "from setuptools import setup\nsetup()\n");
+        write(copy.path(), "tools/fast/target/debug/junk.rlib", "build output");
+        let st = read_back(&start, copy.path()).unwrap();
+        assert_eq!(st.changed(), vec!["setup.py".to_string()], "only the edit comes back");
+    }
 }
 
 #[cfg(test)]

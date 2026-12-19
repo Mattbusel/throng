@@ -396,3 +396,61 @@ async fn the_lead_learns_its_test_runs_verify_a_repo_without_a_check() {
     let system = m.requests.lock()[0].messages[0].content.clone();
     assert!(system.contains("Check profiles: test (default test)"), "{system}");
 }
+
+/// A Django-style repository whose suite is too large to be the routine check
+/// (v1 dev task django-12209): the lead's prompt names the runner, says every
+/// tool block runs for real and that it can run commands. A change that ends
+/// a turn with no test run gets one round that names the runner as a `run`
+/// call it can write, and that round does not use up a fix round: the
+/// failing test the lead then runs still gets the replayed failure back. The
+/// change is not verified, it breaks the agent's own test run (which passes
+/// on the untouched code), so apply policy `best` does not write it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_large_suite_names_its_runner_and_the_no_test_round_keeps_the_fix_rounds() {
+    let have_python = std::process::Command::new("python").arg("--version").output().map(|o| o.status.success()).unwrap_or(false);
+    if !have_python {
+        assert!(std::env::var_os("CI").is_none(), "CI must have python");
+        return;
+    }
+    let e = env();
+    let r = e.repo.path();
+    std::fs::remove_file(r.join("throng.toml")).unwrap();
+    write(r, "setup.py", "from setuptools import setup\n");
+    write(r, "tests/test_sqlite.py", "DATABASES = {}\n");
+    // A runner that runs one test: value.txt must not say "broken twice".
+    write(
+        r,
+        "tests/runtests.py",
+        "import sys\nok = 'broken twice' not in open('value.txt').read()\nprint('.' if ok else 'F')\nprint('-' * 70)\nprint('Ran 1 test in 0.001s')\nprint()\nprint('OK' if ok else 'FAILED (failures=1)')\nsys.exit(0 if ok else 1)\n",
+    );
+    for i in 0..55 {
+        write(r, &format!("tests/app{i}/test_models.py"), "import unittest\n");
+    }
+    let m = Scripted::register("mock-large-suite");
+    m.text_tools.store(true, std::sync::atomic::Ordering::Relaxed);
+    let edit = |new: &str| calls("", vec![("edit_file", json!({"path": "value.txt", "old": "broken", "new": new}))]);
+    m.script(
+        LEAD,
+        vec![
+            edit("broken twice"),
+            reply("Done, I changed value.txt.\n\nDONE"),
+            call("run", json!({"command": "python tests/runtests.py app0"})),
+            reply("The test fails.\n\nNOT DONE"),
+            reply("Still failing.\n\nNOT DONE"),
+        ],
+    );
+    let s = Session::open(opts(&e, "mock-large-suite", Mode::Verified, "[proof]\nenabled = false\n[session]\nfix_rounds = 1\n"), e.engine.clone(), e.sched.clone()).await.unwrap();
+    let out = s.send("make value.txt right").await.unwrap();
+    let reqs = m.requests.lock().clone();
+    let system = reqs[0].messages[0].content.clone();
+    assert!(system.contains("the test suite is too large to run whole") && system.contains("tests/runtests.py --settings=test_sqlite --parallel 1"), "{system}");
+    assert!(system.contains("Every block runs for real") && system.contains("You can run commands"), "{system}");
+    let users: Vec<String> = reqs.last().unwrap().messages.iter().filter(|x| x.content.starts_with("[throng]")).map(|x| x.content.clone()).collect();
+    let round = users.iter().find(|x| x.starts_with(throng_harness::session::NO_CHECK_ROUND)).unwrap_or_else(|| panic!("no no-test round: {users:?}"));
+    assert!(round.contains("You can run commands") && round.contains("<tool name=\"run\">") && round.contains("tests/runtests.py --settings=test_sqlite --parallel 1 <the test files"), "{round}");
+    assert!(users.iter().any(|x| x.contains("replayed your own test command") && x.contains("FAILED")), "the fix round still came: {users:?}");
+    assert_eq!(reqs.len(), 5, "edit, done, run, not done after the replay, not done after the fix round");
+    let v = out.verdict.unwrap();
+    assert_eq!((v.outcome, v.exit_code, v.applied), (throng_harness::session::verdict::Outcome::NotVerified, 3, false), "{v:?}");
+    assert_eq!(disk(&e, "value.txt"), "broken\n", "a change that breaks a test passing on the untouched code is never written");
+}

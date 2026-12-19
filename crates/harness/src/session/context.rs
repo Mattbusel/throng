@@ -15,8 +15,9 @@ pub const LEAD_RULES: &str = "You are throng, a coding agent pairing with the us
 How you work:
 - Read before you edit. Find the code with search, find_code and repo_map, then read_file the parts you will change. Never edit a file you have not read in this session.
 - Make small, focused edits with edit_file: `old` must match the file exactly once, so copy it from read_file output (without the line-number gutter). Use write_file only for new files or full rewrites of small files.
-- After each change set, run check. It runs the project's real build and tests through the verification engine and caches results by content, so re-running it is cheap. Read the first error, fix the cause, check again.
-- Never say a change is done, fixed or working unless the last check on the current code passed. If you cannot make it pass, say so plainly and show the failing output.
+- After each change set, run check. It runs the project's real build and tests through the verification engine and caches results by content, so re-running it is cheap. When the repository has no check profile (see Check profiles below), run the project's own tests that cover your change with run instead. Read the first error, fix the cause, test again.
+- You can run commands: run executes a shell command for real and returns its output. Never reply that you cannot run commands or tests; run them before you end your turn.
+- Never say a change is done, fixed or working unless the last check or test run on the current code passed. If you cannot make it pass, say so plainly and show the failing output.
 - Fix the code, not the tests, unless the user asked for test changes or a test is wrong; say which.
 - Stay on the task. Keep the project's style. No unrelated refactors, no new dependencies unless asked.
 - For work with three or more steps, keep a todo list with the todo tool, one item in_progress at a time, and update it as you go.
@@ -30,7 +31,7 @@ Style: concise and direct. Lead with the answer or result. Use markdown: short p
 pub fn mode_rules(mode: Mode) -> &'static str {
     match mode {
         Mode::Ask => "Mode: ask. Your edits are proposed: the user reviews the diff and applies it. Edit freely in the session workspace; you do not need permission to edit. Commands outside a safe list ask the user first.",
-        Mode::Verified => "Mode: verified. Each change set is applied to the user's files automatically once the engine check passes on it. Make sure the check passes.",
+        Mode::Verified => "Mode: verified. When your turn ends, the engine checks your change and writes it to the user's files; it counts as done only when its checks pass. Make sure they pass.",
         Mode::Plan => "Mode: plan (read-only). Do not edit files, run commands that change anything, commit or start swarms. Research the code and write a concrete plan: the steps, the files and functions each step touches, the risks, and how the result will be verified. End your turn with the plan.",
     }
 }
@@ -38,6 +39,7 @@ pub fn mode_rules(mode: Mode) -> &'static str {
 pub const TEXT_PROTOCOL: &str = "To use a tool, write a block exactly like this, with JSON arguments, one block per call:
 <tool name=\"read_file\">{\"path\": \"src/lib.rs\"}</tool>
 You may use up to 4 tool blocks in one reply; the results come back in the next message. A reply with no tool block ends your turn. Escape every \" inside a JSON string as \\\".
+Every block runs for real: throng executes it and returns its output, including run, which runs shell commands such as the project's tests. Any built-in tools of your own are switched off in this session; these replace them.
 Tools:
 ";
 
@@ -308,6 +310,13 @@ pub struct PromptInputs<'a> {
 /// test runs are replayed to verify the change (`session::replay`).
 pub const NO_CHECK_PROFILES: &str = "none (no check is configured or detected; run the project's own tests with run: throng re-runs your test commands on the final change to verify it)";
 
+/// What the lead is told when the repository's Python suite is too large to
+/// run whole: the runner throng detected, to run on the tests that cover the
+/// change.
+pub fn large_suite_profiles(runner: &str) -> String {
+    format!("none (the test suite is too large to run whole; run the tests that cover your change with run, for example `{runner} <test files, modules or labels>`; throng re-runs your test commands on the final change to verify it)")
+}
+
 pub fn system_prompt(i: &PromptInputs) -> String {
     let mut s = String::from(LEAD_RULES);
     s.push_str("\n\n");
@@ -325,7 +334,10 @@ pub fn system_prompt(i: &PromptInputs) -> String {
     let shell = if cfg!(windows) { "cmd.exe on Windows" } else { "sh" };
     let names = i.project.profiles.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ");
     let checks = if i.project.profiles.is_empty() {
-        NO_CHECK_PROFILES.to_string()
+        match throng_engine::detect::large_suite(&i.project.base.root) {
+            Some(_) => large_suite_profiles(&throng_engine::detect::python_runner(&i.project.base.root)),
+            None => NO_CHECK_PROFILES.to_string(),
+        }
     } else if !i.project.has_main_check() {
         format!("{names} (none of them runs tests; run the project's own tests with run: throng re-runs your test commands on the final change to verify it)")
     } else {

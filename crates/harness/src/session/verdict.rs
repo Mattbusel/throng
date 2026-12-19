@@ -14,6 +14,13 @@
 //! | `unchecked_change` | 3 | files changed and no check could vouch for them: the repository has no check to run, or the only check was the agent's replayed test run of tests that are new in the change |
 //! | `no_change` | 3 | a change was asked for (verified mode) and no file changed |
 //! | `error` | 1 | no model, a provider failure, bad arguments (2: usage errors) |
+//!
+//! `applied` says whether the change is in the user's files when the turn
+//! ends. In verified mode, apply policy `best` (the default) writes the
+//! turn's best attempt even when it is not verified: the outcome stays
+//! `not_verified` or `unchecked_change` (exit 3), `applied` is true, the
+//! line says `applied: yes (not verified)` and the note says why. Policy
+//! `verified` writes only a verified change.
 
 use super::cost::{self, Tally};
 use super::Mode;
@@ -53,6 +60,10 @@ pub const NOTE_ASK_PENDING: &str = "the change passed its checks and is pending:
 /// The note of a verified-mode change whose checks pass but that could not
 /// be written to the files.
 pub const NOTE_NOT_APPLIED: &str = "the change passed its checks but was not applied";
+
+/// Appended to the note of a change that is not verified and was written to
+/// the files anyway as the turn's best attempt (apply policy `best`).
+pub const NOTE_APPLIED_BEST: &str = "written to your files as the turn's best attempt";
 
 /// The note of a change whose only check was the agent's replayed test run
 /// of tests the change itself added, with no independent proof test passed.
@@ -232,6 +243,11 @@ pub struct Verdict {
     /// the change. Its status is the `proof` entry in `gates`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proof: Option<crate::proof::ProofReport>,
+    /// The change is in the user's files at the end of the turn: a verified
+    /// change, or (apply policy `best`, the default) the turn's best attempt
+    /// that is not verified. With exit 3 it means "written, not verified".
+    #[serde(default)]
+    pub applied: bool,
 }
 
 impl Verdict {
@@ -249,6 +265,7 @@ impl Verdict {
             duration_ms: 0,
             note: None,
             proof: None,
+            applied: false,
         }
     }
 
@@ -284,6 +301,9 @@ impl Verdict {
         let mut s = self.outcome.words().to_string();
         if let Some(n) = &self.note {
             s.push_str(&format!(" ({n})"));
+        }
+        if self.applied && self.outcome != Outcome::VerifiedChange {
+            s.push_str(" · applied: yes (not verified)");
         }
         let kept = self.proof.as_ref().map(|p| p.kept.len()).unwrap_or(0);
         let tests = |n: usize| format!("{n} independent proof test{}", if n == 1 { "" } else { "s" });
@@ -730,6 +750,22 @@ mod tests {
         assert_eq!(n.evidence, "existing_tests");
         assert!(n.line().ends_with(&format!(" · proof: not run · {}", n.cost.label())), "{}", n.line());
         assert!(!n.line().contains("independent"), "{}", n.line());
+    }
+
+    /// A best attempt written while not verified: exit 3 stays, and the line
+    /// and the JSON say plainly that it is in the files and not verified.
+    #[test]
+    fn an_applied_change_that_is_not_verified_says_so() {
+        let mut v = Verdict::new(Outcome::NotVerified).with_note("independent proof test fails on the change: test_x");
+        assert_eq!(serde_json::to_value(&v).unwrap()["applied"], false, "not applied by default");
+        assert!(!v.line().contains("applied"), "{}", v.line());
+        v.applied = true;
+        let j = serde_json::to_value(&v).unwrap();
+        assert_eq!((j["applied"].as_bool(), j["exit_code"].as_i64(), j["outcome"].as_str()), (Some(true), Some(3), Some("not_verified")));
+        assert!(v.line().starts_with("NOT verified (independent proof test fails on the change: test_x) · applied: yes (not verified)"), "{}", v.line());
+        let mut ok = Verdict::new(Outcome::VerifiedChange);
+        ok.applied = true;
+        assert!(!ok.line().contains("not verified"), "{}", ok.line());
     }
 
     #[test]

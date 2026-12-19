@@ -9,7 +9,7 @@ use clap::{Command, CommandFactory, FromArgMatches};
 /// The product sentence. It is the first line of `throng --help` and of every
 /// listing (README, crate descriptions, editor and plugin manifests);
 /// scripts/identity-check.mjs keeps them in step.
-pub const IDENTITY: &str = "throng is the open-source coding agent that hands back only the changes your tests verified.";
+pub const IDENTITY: &str = "throng is the open-source coding agent that proves a change before it says done.";
 
 /// The subcommands `throng --help` lists, in this order. A name this build
 /// does not have is skipped, so commands that land later (acp, gc, verify)

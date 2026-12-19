@@ -168,7 +168,7 @@ fn modes(current: Mode) -> acp::SessionModeState {
     acp::SessionModeState::new(
         current.as_str(),
         vec![
-            m(Mode::Verified, "Verified", "Edits reach your files only after the tests pass."),
+            m(Mode::Verified, "Verified", "throng checks each change and writes it to your files; done means its tests pass."),
             m(Mode::Ask, "Ask", "Edits stay in throng's workspace until you approve applying them."),
             m(Mode::Plan, "Plan", "Read-only: throng investigates and plans, nothing is edited."),
         ],
@@ -414,12 +414,12 @@ impl TurnVerdict {
                 let why = self.note.as_deref().map(|n| format!(" {n}.")).unwrap_or_default();
                 // The unverified edits are in the user's files now; say so, and why:
                 // ask mode's "Apply anyway" is the user's choice, while verified mode
-                // applies a change its check accepted (no new failures) that the
-                // verdict still does not call verified (tests that failed before fail).
+                // (apply policy best, the default) writes the turn's best attempt
+                // and says it is not verified.
                 let applied = match (self.applied.is_empty(), self.mode) {
                     (true, _) => String::new(),
                     (false, Mode::Ask) => format!(" Applied anyway, as you chose: {}.", files(&self.applied)),
-                    (false, _) => format!(" Applied to your files, because the check found no new failure: {}.", files(&self.applied)),
+                    (false, _) => format!(" Written to your files as throng's best attempt, not verified: {}.", files(&self.applied)),
                 };
                 let kept = if self.pending.is_empty() {
                     String::new()
@@ -819,10 +819,10 @@ mod tests {
         let v = TurnVerdict::of(&o, Mode::Verified);
         assert_eq!(v.outcome, "not_verified");
         assert!(v.line().contains("1 test failing"), "{}", v.line());
-        // Verified mode applied it (the check accepted it: only failures from before
-        // the change are left). The user chose nothing, and the line says what happened.
+        // Verified mode wrote it as the turn's best attempt (apply policy best).
+        // The user chose nothing, and the line says what happened.
         assert!(!v.line().contains("as you chose"), "{}", v.line());
-        assert!(v.line().contains("Applied to your files, because the check found no new failure: calc.py."), "{}", v.line());
+        assert!(v.line().contains("Written to your files as throng's best attempt, not verified: calc.py."), "{}", v.line());
         o.verdict = None;
         assert_eq!(TurnVerdict::of(&o, Mode::Verified).outcome, "not_verified", "no verdict: not verified");
         o.verified = Some(false);

@@ -131,7 +131,9 @@ fn proof_gate(v: &Value) -> Option<String> {
 }
 
 /// A wrong fix that the existing test accepts: exit 3, not_verified, the
-/// proof gate failed, nothing applied, no proof file in the repository.
+/// proof gate failed, no proof file in the repository. Apply policy `best`
+/// (the default) writes it as the turn's best attempt and the verdict says
+/// so; `--apply verified` keeps it out of the files.
 #[test]
 fn wrong_fix_exits_3_on_the_proof_gate() {
     need_pytest!();
@@ -146,8 +148,16 @@ fn wrong_fix_exits_3_on_the_proof_gate() {
     assert_eq!(v["proof"]["kept"], json!([{"name": "test_sum", "file": "tests/test_throng_proof_0.py"}]), "{v}");
     assert_eq!(v["proof"]["candidate_failures"], json!(["tests/test_throng_proof_0.py::test_sum"]), "{v}");
     assert_eq!(v["proof"]["examiner_model"], MODEL, "the examiner defaults to the session's model");
-    assert_eq!(f.calc(), "def add(a, b):\n    return a - b\n");
+    assert_eq!(v["applied"], true, "{v}");
+    assert!(v["note"].as_str().unwrap_or("").contains("written to your files as the turn's best attempt"), "{v}");
+    assert_eq!(f.calc(), "def add(a, b):\n    return abs(a - b)\n");
     assert!(f.proof_files().is_empty());
+
+    let f = Fixture::new();
+    std::fs::write(f.root.join("home").join("config.toml"), "[session]\nfix_rounds = 1\n").unwrap();
+    let (code, r, err) = f.print_json(json!([edit("return abs(a - b)"), {"text": "Fixed add."}, {"text": "Done."}]), &["--apply", "verified"]);
+    assert_eq!((code, r["verdict"]["applied"].as_bool()), (3, Some(false)), "{r}\n{err}");
+    assert_eq!(f.calc(), "def add(a, b):\n    return a - b\n");
 }
 
 /// `--no-proof`: the old behaviour (the existing test accepts the wrong fix),

@@ -20,6 +20,12 @@
 //! (`add(2, 0) == 2`) passes either way, so the agent's replayed run accepts a
 //! wrong fix. The examiner's test (`add(2, 3) == 5`) fails on the base by an
 //! assertion and is kept.
+//!
+//! These runs use `[session] apply = "verified"`, the strict apply policy, so
+//! they also check that a wrong change is never written. Under the default,
+//! `best`, a wrong fix that only the proof gate catches is written as the
+//! turn's best attempt and still exits 3 (crates/harness/tests/proof_*.rs,
+//! crates/app/tests/proof_cli.rs).
 
 use serde_json::{json, Value};
 use std::io::Read;
@@ -159,6 +165,17 @@ fn write(base: &Path, files: &[(String, String)]) {
     }
 }
 
+/// `text` with `[session] apply = "verified"` added unless it sets `apply`.
+fn strict(text: &str) -> String {
+    if text.contains("apply") {
+        text.to_string()
+    } else if text.contains("[session]\n") {
+        text.replacen("[session]\n", "[session]\napply = \"verified\"\n", 1)
+    } else {
+        format!("{text}\n[session]\napply = \"verified\"\n")
+    }
+}
+
 fn owned(files: &[(&str, &str)]) -> Vec<(String, String)> {
     files.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
 }
@@ -171,7 +188,7 @@ impl Fixture {
         std::fs::create_dir_all(&repo).unwrap();
         write(&repo, &files);
         std::fs::create_dir_all(root.join("home")).unwrap();
-        std::fs::write(root.join("home").join("config.toml"), "").unwrap();
+        std::fs::write(root.join("home").join("config.toml"), strict("")).unwrap();
         Fixture { _tmp: tmp, root, repo, env: vec![] }
     }
 
@@ -248,8 +265,9 @@ impl Fixture {
         f
     }
 
+    /// The user config, with the strict apply policy (module docs) unless it names one.
     fn config(&self, text: &str) {
-        std::fs::write(self.root.join("home").join("config.toml"), text).unwrap();
+        std::fs::write(self.root.join("home").join("config.toml"), strict(text)).unwrap();
     }
 
     /// throng, isolated from the user's config, data and keys.

@@ -1,6 +1,6 @@
 # Research and experiments
 
-throng is the open-source coding agent that hands back only the changes your tests verified. That is the product, and the [README](../README.md) covers it.
+throng is the open-source coding agent that proves a change before it says done. That is the product, and the [README](../README.md) covers it.
 
 This page lists the research built around it. Everything here is **Experimental**: the commands run, the numbers below link to their runs, and any of it can change or go away in a release without notice. `throng --help` does not list these commands; `throng help experimental` does.
 

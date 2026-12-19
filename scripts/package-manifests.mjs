@@ -57,8 +57,8 @@ const url = (repo, version, asset) => `https://github.com/${repo}/releases/downl
 
 // The product sentence (scripts/identity-check.mjs checks both). Homebrew wants
 // a fragment: no leading formula name, no final period, at most 80 characters.
-export const FORMULA_DESC = "Open-source coding agent that hands back only the changes your tests verified";
-export const SCOOP_DESCRIPTION = "throng is the open-source coding agent that hands back only the changes your tests verified. Terminal, desktop app and MCP server.";
+export const FORMULA_DESC = "Open-source coding agent that proves a change before it says done";
+export const SCOOP_DESCRIPTION = "throng is the open-source coding agent that proves a change before it says done. Terminal, desktop app and MCP server.";
 
 export function formula(version, sums, repo = "Mattbusel/throng") {
   const v = normalizeVersion(version);

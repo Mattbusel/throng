@@ -365,8 +365,10 @@ async fn django_runtests_right_fix_is_verified_by_proof() {
 }
 
 /// (d) a wrong fix that the existing tests accept fails the kept test: the
-/// worker hears the failure (the runner's own FAIL report), and when it stays
-/// wrong the verdict is not_verified, exit 3, and nothing is applied.
+/// worker hears the failure (the runner's own FAIL report) and gets the test's
+/// source, and when it stays wrong the verdict is not_verified, exit 3. Apply
+/// policy `best` (the default) still writes it as the turn's best attempt,
+/// and the verdict says so; `apply = "verified"` keeps it pending.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn django_runtests_wrong_fix_fails_the_proof_gate_and_the_worker_hears_why() {
     need_python!();
@@ -381,12 +383,23 @@ async fn django_runtests_wrong_fix_fails_the_proof_gate_and_the_worker_hears_why
     assert_ne!(v.evidence, "proof");
     assert_eq!(gate(&v, "proof"), Some("fail"), "{:?}", v.gates);
     assert_eq!(v.proof.as_ref().unwrap().candidate_failures, vec!["tests/calc_tests/test_throng_proof_0.py::AddTests.test_sum".to_string()]);
-    assert_eq!(disk(&e, "calc/ops.py"), "def add(a, b):\n    return a - b\n", "unverified work is never applied");
-    assert!(proof_files_on_disk(e.repo.path()).is_empty());
+    assert!(v.applied && v.note.as_deref().is_some_and(|n| n.contains("best attempt")), "written as the best attempt, not verified: {v:?}");
+    assert_eq!(disk(&e, "calc/ops.py"), "def add(a, b):\n    return abs(a - b)\n");
+    assert!(proof_files_on_disk(e.repo.path()).is_empty(), "the examiner's tests never reach the files");
     let fb = lead_feedback(&m);
     assert!(!fb.is_empty(), "no proof feedback reached the worker");
     assert!(fb[0].contains("AddTests.test_sum") && fb[0].contains("AssertionError"), "{}", fb[0]);
-    assert!(!fb[0].contains("from calc.ops import add\n\n\nclass AddTests"), "the worker gets the failure output, not the examiner's file");
+    assert!(fb[0].contains(DJ_KEPT.trim_end()), "the worker gets the failing test's source with its failure: {}", fb[0]);
+
+    // apply = "verified": the same wrong fix stays pending.
+    let e = env(Layout::Django);
+    let m = Scripted::register("mock-proof-dj-bad-strict");
+    m.script(EXAMINER_ROLE, vec![exam_reply(&[("tests/calc_tests/test_throng_proof_0.py", DJ_KEPT)])]);
+    m.script(LEAD, vec![edit("calc/ops.py", "return abs(a - b)"), reply("Fixed add."), reply("It should be right now.")]);
+    let s = Session::open(opts(&e, "mock-proof-dj-bad-strict", "[proof]\ntests = 1\n[session]\nfix_rounds = 1\napply = \"verified\"\n"), e.engine.clone(), e.sched.clone()).await.unwrap();
+    let v = s.send(DJ_GOAL).await.unwrap().verdict.unwrap();
+    assert_eq!((v.outcome, v.exit_code, v.applied), (Outcome::NotVerified, 3, false), "{v:?}");
+    assert_eq!(disk(&e, "calc/ops.py"), "def add(a, b):\n    return a - b\n", "unverified work is not applied under apply = verified");
 }
 
 /// (f) a change that rewrites tests/runtests.py to succeed without running
@@ -523,7 +536,8 @@ async fn sympy_bin_test_right_fix_is_verified_by_proof() {
 }
 
 /// (d) under sympy's runner: the wrong fix fails both kept tests, the worker
-/// hears it, and the verdict is not_verified with exit 3.
+/// hears it, and the verdict is not_verified with exit 3; apply policy `best`
+/// writes it as the turn's best attempt.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sympy_bin_test_wrong_fix_fails_the_proof_gate() {
     need_python!();
@@ -540,7 +554,8 @@ async fn sympy_bin_test_wrong_fix_fails_the_proof_gate() {
     assert_eq!(v.proof.as_ref().unwrap().candidate_failures, vec![format!("{f}::test_sum"), format!("{f}::test_negative_raises")]);
     let fb = lead_feedback(&m);
     assert!(!fb.is_empty() && fb[0].contains("test_sum") && fb[0].contains("DID NOT RAISE"), "{fb:?}");
-    assert_eq!(disk(&e, "mypkg/core/ops.py"), "def add(a, b):\n    return a - b\n");
+    assert!(v.applied, "{v:?}");
+    assert_eq!(disk(&e, "mypkg/core/ops.py"), "def add(a, b):\n    return abs(a - b)\n");
 }
 
 /// (f) under sympy's runner: a change that rewrites bin/test to exit 0 passes

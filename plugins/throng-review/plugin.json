@@ -2,7 +2,7 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "throng-review",
   "version": "1.0.0",
-  "description": "throng is the open-source coding agent that hands back only the changes your tests verified. throng-review rechecks a pull request report against Git HEAD, its merge base, changed lines and test result offline, runs a local regression demo, or requests parallel Claude Code and Codex reviews.",
+  "description": "throng is the open-source coding agent that proves a change before it says done. throng-review rechecks a pull request report against Git HEAD, its merge base, changed lines and test result offline, runs a local regression demo, or requests parallel Claude Code and Codex reviews.",
   "author": {
     "name": "Matthew Busel",
     "url": "https://github.com/Mattbusel"

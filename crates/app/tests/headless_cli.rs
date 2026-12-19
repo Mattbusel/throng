@@ -192,6 +192,63 @@ fn an_edit_that_makes_the_check_pass_is_a_verified_change() {
     assert!(f.test_passes(), "the fixture test passes when run directly");
 }
 
+/// Apply policy `best` (the default): a change that is not verified but does
+/// no worse than the untouched code on its checks is written to the files as
+/// the turn's best attempt. The verdict stays `not_verified`, exit 3, and says
+/// so: `applied: true` and a note naming why it is the best attempt.
+#[test]
+fn an_unverified_change_is_written_as_the_best_attempt_and_says_so() {
+    let f = Fixture::new();
+    let edit = json!({"name": "edit_file", "args": {"path": "README.md", "old": "# demo", "new": "# demo\n\nThe value is fixed."}});
+    let (code, r, err) = print_json(&f, json!([{"text": "", "calls": [edit]}, {"text": "Done: the README says the value is fixed."}]), &[]);
+    let v = verdict_of(&r);
+    assert_eq!((code, v["outcome"].as_str(), v["applied"].as_bool()), (3, Some("not_verified"), Some(true)), "{r}\n{err}");
+    let note = v["note"].as_str().unwrap_or("");
+    assert!(note.contains("written to your files as the turn's best attempt") && note.contains("the existing check finds no new failure"), "{note}");
+    assert_eq!(r["outcome"]["applied"], json!(["README.md"]), "{r}");
+    assert!(r.get("not_applied").is_none(), "nothing stays pending: {r}");
+    assert!(std::fs::read_to_string(f.repo.join("README.md")).unwrap().contains("The value is fixed."), "the best attempt is in the files");
+    assert!(!f.test_passes(), "and it is still not verified: the fixture test fails");
+}
+
+/// `--apply verified` keeps 0.6.0's strict contract: a change that is not
+/// verified stays pending, and the result says how to apply it anyway.
+#[test]
+fn apply_verified_keeps_an_unverified_change_pending() {
+    let f = Fixture::new();
+    let edit = json!({"name": "edit_file", "args": {"path": "README.md", "old": "# demo", "new": "# demo\n\nThe value is fixed."}});
+    let (code, r, err) = print_json(&f, json!([{"text": "", "calls": [edit]}, {"text": "Done."}]), &["--apply", "verified"]);
+    let v = verdict_of(&r);
+    assert_eq!((code, v["outcome"].as_str(), v["applied"].as_bool()), (3, Some("not_verified"), Some(false)), "{r}\n{err}");
+    assert_eq!(r["not_applied"]["files"], json!(["README.md"]), "{r}");
+    assert_eq!(std::fs::read_to_string(f.repo.join("README.md")).unwrap().replace("\r\n", "\n"), "# demo\n", "not written");
+    let mut c = f.cmd(None);
+    c.args(["-p", "x", "--json", "--model", MODEL, "--apply", "sometimes"]);
+    let o = run(c, 60);
+    assert_eq!(o.status.code(), Some(1), "an unknown policy is refused: {o:?}");
+}
+
+/// A change whose check fails where the untouched code passes is never
+/// written, whatever the apply policy: it stays pending, `applied: false`.
+#[test]
+fn a_change_that_breaks_a_passing_test_is_never_written() {
+    let f = Fixture::new();
+    let passing = if cfg!(windows) {
+        "findstr /C:ok status.txt >NUL && (echo 1 passed in 0.01s) || (echo 1 failed in 0.01s & exit 1)"
+    } else {
+        "grep -q ok status.txt && echo '1 passed in 0.01s' || { echo '1 failed in 0.01s'; exit 1; }"
+    };
+    std::fs::write(f.repo.join("status.txt"), "ok\n").unwrap();
+    std::fs::write(f.repo.join("throng.toml"), format!("[check.test]\nrun = \"{passing}\"\n")).unwrap();
+    std::fs::write(f.root.join("home").join("config.toml"), "[session]\nfix_rounds = 0\n").unwrap();
+    let edit = json!({"name": "edit_file", "args": {"path": "status.txt", "old": "ok", "new": "bad"}});
+    let (code, r, err) = print_json(&f, json!([{"text": "", "calls": [edit]}, {"text": "Done."}]), &[]);
+    let v = verdict_of(&r);
+    assert_eq!((code, v["outcome"].as_str(), v["applied"].as_bool()), (3, Some("not_verified"), Some(false)), "{r}\n{err}");
+    assert_eq!(std::fs::read_to_string(f.repo.join("status.txt")).unwrap().replace("\r\n", "\n"), "ok\n", "never written");
+    assert_eq!(r["not_applied"]["files"], json!(["status.txt"]), "{r}");
+}
+
 #[test]
 fn a_change_in_a_repo_without_a_check_is_unchecked() {
     let f = Fixture::new();

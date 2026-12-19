@@ -2,7 +2,7 @@
   "id": "throng",
   "name": "throng",
   "version": "0.6.0",
-  "description": "throng is the open-source coding agent that hands back only the changes your tests verified. Runs on your Claude plan, an API key or local models.",
+  "description": "throng is the open-source coding agent that proves a change before it says done. Runs on your Claude plan, an API key or local models.",
   "repository": "https://github.com/Mattbusel/throng",
   "website": "https://github.com/Mattbusel/throng/blob/main/docs/acp.md",
   "authors": [

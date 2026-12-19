@@ -5,7 +5,7 @@ use crate::guard::is_secret_path;
 use crate::tools::unified_diff;
 use anyhow::{anyhow, Context, Result};
 use std::path::{Path, PathBuf};
-use throng_engine::tree::{hex, is_git_path, walk_files, BaseTree, GitOrigin, HashMemo, WorkspaceState};
+use throng_engine::tree::{hex, is_git_path, BaseTree, GitOrigin, HashMemo, WorkspaceState};
 
 fn hide(c: &mut std::process::Command) {
     #[cfg(windows)]
@@ -31,9 +31,14 @@ pub fn git(dir: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&o.stdout).to_string())
 }
 
-/// Copy the repo's working tree (tracked and untracked, minus ignored files,
-/// build output and secret files) into a stable snapshot directory that the
-/// engine verifies against. Only files whose content changed are rewritten.
+/// Copy the repo's working tree (every file git tracks, plus untracked files
+/// that are not ignored, minus untracked build output and secret files:
+/// `throng_engine::tree::walk_files`) into a stable snapshot directory that
+/// the engine verifies against. Only files whose content changed are
+/// rewritten. The snapshot's manifest lists exactly the files copied, so the
+/// engine indexes the snapshot from it: the copy has no `.git`, and its own
+/// walk would drop a tracked fixture in a `target/` folder or a tracked file
+/// .gitignore matches.
 pub fn snapshot(repo: &Path, data_dir: &Path) -> Result<PathBuf> {
     let repo = repo.canonicalize().with_context(|| format!("open {}", repo.display()))?;
     let repo = throng_engine::tree::strip_verbatim(&repo);
@@ -42,7 +47,10 @@ pub fn snapshot(repo: &Path, data_dir: &Path) -> Result<PathBuf> {
     std::fs::create_dir_all(&dest)?;
     let memo = HashMemo::default();
     let src = BaseTree::index(&repo, &memo)?;
+    // The last snapshot's own list, when it has one.
     let have = BaseTree::index(&dest, &memo)?;
+    // A copy that stops part way must leave no list describing other files.
+    throng_engine::tree::remove_manifest(&dest);
     for (rel, rec) in &src.files {
         if is_secret_path(rel) {
             continue;
@@ -70,8 +78,7 @@ pub fn snapshot(repo: &Path, data_dir: &Path) -> Result<PathBuf> {
     // Installed dependencies (node_modules) are not copied; link the
     // repository's own so the engine's slots can link them in turn.
     let _ = throng_engine::link_dependency_dirs(&repo, &dest);
-    // Keep a .gitignore-less walk consistent: drop now-empty dirs lazily (harmless if left).
-    let _ = walk_files(&dest);
+    throng_engine::tree::write_manifest(&dest, src.files.keys().filter(|rel| !is_secret_path(rel)).map(String::as_str)).with_context(|| format!("write the file list of {}", dest.display()))?;
     Ok(dest)
 }
 

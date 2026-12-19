@@ -15,15 +15,17 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { FORMULA_ASSETS, SCOOP_ASSETS, formula, scoop } from "./package-manifests.mjs";
 
-export const SENTENCE = "throng is the open-source coding agent that hands back only the changes your tests verified.";
+export const SENTENCE = "throng is the open-source coding agent that proves a change before it says done.";
 
 // The same sentence where a listing wants a fragment (Homebrew's `desc`: no
 // leading product name, no final period, at most 80 characters).
-export const SHORT_SENTENCE = "Open-source coding agent that hands back only the changes your tests verified";
+export const SHORT_SENTENCE = "Open-source coding agent that proves a change before it says done";
 
 // Superseded identities, never again on a listed surface. The tagline
 // "Be a throng of one." is current and is not on this list.
 export const BANNED = [
+  // 0.6.0 writes a turn's best attempt even when it is not verified (apply policy best), so this one is no longer true.
+  { label: "hands back only the changes your tests verified", re: /hands back only the changes your tests verified/i },
   { label: "21,534", re: /21,534/ },
   { label: "Own the swarm", re: /own the swarm/i },
   { label: "Don't rent intelligence", re: /don['\u2019]?t rent intelligence/i },

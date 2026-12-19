@@ -200,6 +200,7 @@ pub struct AgentResult {
 const TEXT_PROTOCOL: &str = r#"To use a tool, write a block exactly like this (JSON arguments, one block per call):
 <tool name="read_file">{"path": "src/lib.rs"}</tool>
 You may use up to 4 tool blocks in one reply. After each reply you will receive the results.
+Every block runs for real: throng executes it and returns its output. Any built-in tools of your own are switched off; these replace them.
 Tools:
 "#;
 

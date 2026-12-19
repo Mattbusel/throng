@@ -109,6 +109,11 @@ struct Cli {
     /// Add the kept proof tests to the change (default: they stay in throng's build slots).
     #[arg(long)]
     keep_proof_tests: bool,
+    /// Verified mode, what a finished turn writes to your files: best (default) writes the
+    /// turn's best attempt even when it is not verified (the verdict says so and exits 3);
+    /// verified writes only a verified change. Also `[session] apply`.
+    #[arg(long, value_name = "POLICY")]
+    apply: Option<String>,
     /// Check the setup (`throng doctor`) and, when no model is usable, choose one
     /// in the terminal: your Claude plan, your ChatGPT plan, an API key or Ollama. Editors run this
     /// as the ACP sign-in step.
@@ -579,8 +584,15 @@ fn main() {
     // Without the desktop feature a bare `throng` is always the terminal session.
     let bare = cli.cmd.is_none() && !cli.selftest && cli.print.is_none() && !cli.setup;
     // Session flags mean the terminal session, even without a shared console.
-    let session_flags =
-        cli.resume.is_some() || cli.repo.is_some() || cli.mode.is_some() || cli.model.is_some() || cli.budget.is_some() || cli.no_proof || cli.examiner.is_some() || cli.keep_proof_tests;
+    let session_flags = cli.resume.is_some()
+        || cli.repo.is_some()
+        || cli.mode.is_some()
+        || cli.model.is_some()
+        || cli.budget.is_some()
+        || cli.no_proof
+        || cli.examiner.is_some()
+        || cli.keep_proof_tests
+        || cli.apply.is_some();
     let gui = cfg!(feature = "desktop") && (matches!(cli.cmd, Some(Cmd::App(_))) || (bare && !session_flags && !launched_from_terminal()));
     let repl = bare && !gui;
     #[cfg(windows)]
@@ -628,7 +640,11 @@ fn main() {
                     Some(e) => Some(throng_harness::session::config::ModelSpec::parse(e).ok_or_else(|| anyhow::anyhow!("--examiner must be provider/model, e.g. claude-code/haiku"))?),
                     None => None,
                 };
-                let proof = headless::ProofFlags { off: cli.no_proof, examiner, keep_tests: cli.keep_proof_tests };
+                let apply = match cli.apply.as_deref() {
+                    Some(p) => Some(throng_harness::session::config::ApplyPolicy::parse(p).ok_or_else(|| anyhow::anyhow!("--apply must be best or verified"))?),
+                    None => None,
+                };
+                let proof = headless::ProofFlags { off: cli.no_proof, examiner, keep_tests: cli.keep_proof_tests, apply };
                 // The interactive session needs a terminal: without one, say so
                 // in one plain line and exit 2 instead of drawing to nobody.
                 if repl && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {

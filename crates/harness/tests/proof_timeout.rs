@@ -59,7 +59,7 @@ async fn a_proof_run_that_times_out_passes_nothing() {
     // Right for add(2, 3), but that call leaves a thread the interpreter waits for.
     let hang = "import threading, time\n    if b == 3:\n        threading.Thread(target=time.sleep, args=(120,)).start()\n    return a + b";
     m.script(LEAD, vec![call("edit_file", json!({"path": "calc.py", "old": "return a - b", "new": hang})), reply("Fixed add."), reply("Done."), reply("Done.")]);
-    let config = Config::parse("[models]\nlead = \"mock-proof-timeout/lead-model\"\n[proof]\ntests = 1\n[session]\nfix_rounds = 1\n").unwrap();
+    let config = Config::parse("[models]\nlead = \"mock-proof-timeout/lead-model\"\n[proof]\ntests = 1\n[session]\nfix_rounds = 1\napply = \"verified\"\n").unwrap();
     let opts = SessionOptions {
         repo: r.to_path_buf(),
         data_dir: data.path().to_path_buf(),
@@ -118,7 +118,7 @@ async fn a_unittest_proof_run_that_times_out_passes_nothing() {
     );
     let hang = "import threading, time\n    if b == 3:\n        threading.Thread(target=time.sleep, args=(120,)).start()\n    return a + b";
     m.script(LEAD, vec![call("edit_file", json!({"path": "calc.py", "old": "return a - b", "new": hang})), reply("Fixed add."), reply("Done."), reply("Done.")]);
-    let config = Config::parse("[models]\nlead = \"mock-proof-timeout-unittest/lead-model\"\n[proof]\ntests = 1\n[session]\nfix_rounds = 1\n").unwrap();
+    let config = Config::parse("[models]\nlead = \"mock-proof-timeout-unittest/lead-model\"\n[proof]\ntests = 1\n[session]\nfix_rounds = 1\napply = \"verified\"\n").unwrap();
     let opts = SessionOptions {
         repo: r.to_path_buf(),
         data_dir: data.path().to_path_buf(),

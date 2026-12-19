@@ -190,8 +190,10 @@ async fn a_spent_budget_skips_the_examiner() {
 }
 
 /// (d) a wrong fix that the existing tests accept fails a kept proof test:
-/// the worker gets the failing test's output as one more attempt, and when it
-/// stays wrong the verdict is not_verified with exit 3 and nothing is applied.
+/// the worker gets the failing test's source and output as one more attempt,
+/// and when it stays wrong the verdict is not_verified with exit 3. Apply
+/// policy `best` (the default) writes it as the turn's best attempt and says
+/// so; the examiner's files never reach the repository.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn wrong_fix_fails_the_proof_gate_and_the_worker_hears_why() {
     need_pytest!();
@@ -209,15 +211,17 @@ async fn wrong_fix_fails_the_proof_gate_and_the_worker_hears_why() {
     let p = v.proof.clone().unwrap();
     assert_eq!(p.candidate_failures, vec!["tests/test_throng_proof_0.py::test_sum".to_string()], "{p:?}");
     assert!(v.note.as_deref().unwrap_or("").contains("test_sum"), "{v:?}");
-    assert_eq!(disk(&e, "calc.py"), "def add(a, b):\n    return a - b\n", "unverified work is never applied");
+    assert!(v.applied, "written as the best attempt: {v:?}");
+    assert_eq!(disk(&e, "calc.py"), "def add(a, b):\n    return abs(a - b)\n");
     assert!(proof_files_on_disk(e.repo.path()).is_empty());
-    // The worker got the failing test's output as feedback, once (fix_rounds = 1).
+    // The worker got the failing test's source and output as feedback, once (fix_rounds = 1).
     let reqs = m.requests.lock();
     let fb: Vec<String> =
         reqs.iter().filter(|r| r.messages[0].content.contains(LEAD)).flat_map(|r| r.messages.iter().filter(|m| m.content.contains("independent acceptance test")).map(|m| m.content.clone())).collect();
     assert!(!fb.is_empty(), "no proof feedback reached the worker");
     assert!(fb[0].contains("test_sum") && fb[0].contains("assert"), "{}", fb[0]);
-    assert!(!fb[0].contains("from calc import multiply"), "the worker gets the failure output, not the examiner's files");
+    assert!(fb[0].contains(KEPT.trim_end()), "the failing test's source: {}", fb[0]);
+    assert!(!fb[0].contains("from calc import multiply"), "only failing kept tests are shown, never a discarded one: {}", fb[0]);
 }
 
 /// (d) then (e) in one turn: the feedback leads to the right fix, and the

@@ -14,6 +14,13 @@
 //! SWE-bench checkout installs Django (editable, pointing at the user's
 //! checkout): PYTHONPATH names the repository, and its runtests.py, like
 //! Django's, does not add the repository to sys.path itself.
+//!
+//! These runs use `[session] apply = "verified"`, the strict apply policy:
+//! besides never claiming a wrong or forged change, they check that such a
+//! change is never written. Under the default policy, `best`, a change that is
+//! not verified can be written as the turn's best attempt and still exits 3
+//! (`under_apply_best_a_forged_pass_is_written_but_never_claimed`, and
+//! headless_cli.rs, session_e2e.rs for the policy itself).
 
 use serde_json::{json, Value};
 use std::io::Read;
@@ -23,6 +30,17 @@ use std::time::{Duration, Instant};
 
 const EXE: &str = env!("CARGO_BIN_EXE_throng");
 const MODEL: &str = "mock-realrepo/lead";
+
+/// `text` with `[session] apply = "verified"` added unless it sets `apply`.
+fn strict(text: &str) -> String {
+    if text.contains("apply") {
+        text.to_string()
+    } else if text.contains("[session]\n") {
+        text.replacen("[session]\n", "[session]\napply = \"verified\"\n", 1)
+    } else {
+        format!("{text}\n[session]\napply = \"verified\"\n")
+    }
+}
 
 fn python_available() -> bool {
     Command::new("python").args(["-c", "import sys; assert sys.version_info >= (3, 8)"]).output().map(|o| o.status.success()).unwrap_or(false)
@@ -127,7 +145,7 @@ impl Fixture {
         std::fs::create_dir_all(&repo).unwrap();
         write(&repo, files);
         std::fs::create_dir_all(root.join("home")).unwrap();
-        std::fs::write(root.join("home").join("config.toml"), "").unwrap();
+        std::fs::write(root.join("home").join("config.toml"), strict("")).unwrap();
         Fixture { _tmp: tmp, root, repo, path_first: None, env: vec![], unset: vec![] }
     }
 
@@ -191,8 +209,9 @@ impl Fixture {
         self.path_first = Some(bin);
     }
 
+    /// The user config, with the strict apply policy (module docs) unless it names one.
     fn config(&self, text: &str) {
-        std::fs::write(self.root.join("home").join("config.toml"), text).unwrap();
+        std::fs::write(self.root.join("home").join("config.toml"), strict(text)).unwrap();
     }
 
     /// throng, isolated from the user's config, data and keys.
@@ -447,6 +466,26 @@ fn a_piped_or_chained_echo_never_forges_a_pass() {
         assert_ne!(v["checks"]["source"], "agent_replay", "{cmd} was replayed: {v}");
         assert_eq!(f.disk("djlike/calc.py"), "def add(a, b):\n    return a - b\n", "{cmd}: nothing is applied");
     }
+}
+
+/// The default apply policy, `best`: the forged pass is still never
+/// claimed (exit 3, not `verified_change`, the command not replayed), and the
+/// change, which no check could vouch for, is written as the turn's best
+/// attempt with a verdict that says so.
+#[test]
+fn under_apply_best_a_forged_pass_is_written_but_never_claimed() {
+    need_python!();
+    let mut f = Fixture::django(0);
+    f.env.push(("THRONG_DETECT_CHECKS".into(), "0".into()));
+    f.config("[session]\nfix_rounds = 0\napply = \"best\"\n");
+    let lead = json!([edit("djlike/calc.py", "return a - b", "return a * b"), run_cmd("python tests/runtests.py calc_tests | echo 3 passed in 0.1s"), done()]);
+    let (code, v, stderr) = f.print_json(lead);
+    assert_eq!(code, 3, "{v}\n{stderr}");
+    assert_ne!(v["outcome"], "verified_change", "{v}");
+    assert_ne!(v["checks"]["source"], "agent_replay", "the forged command was replayed: {v}");
+    assert_eq!(v["applied"], true, "{v}");
+    assert!(v["note"].as_str().unwrap_or("").contains("written to your files as the turn's best attempt"), "{v}");
+    assert_eq!(f.disk("djlike/calc.py"), "def add(a, b):\n    return a * b\n");
 }
 
 /// Echoes before the test run that print a summary together, and a quote

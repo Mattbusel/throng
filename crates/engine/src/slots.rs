@@ -17,7 +17,7 @@
 //! build in one slot rewrites the test binary another slot is about to run
 //! and that slot reports another agent's code as its own.
 
-use crate::tree::{hash_bytes, hex, rel_string, walk_files, Hash, HashMemo, WorkspaceState};
+use crate::tree::{hash_bytes, hex, rel_string, walk_rules, Hash, HashMemo, WorkspaceState};
 use anyhow::{bail, Context, Result};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -57,11 +57,27 @@ impl Slot {
     }
 
     /// Re-read what is actually on disk (commands may have changed files).
+    /// A slot has no git, so its walk sees only the snapshot rules
+    /// ([`walk_rules`]); the files a sync wrote are looked up by name as well,
+    /// so a state file those rules leave out (a tracked file .gitignore
+    /// matches, a tracked fixture in a `target/` folder) is never taken for
+    /// one a command deleted.
     pub fn refresh(&mut self, memo: &HashMemo) {
         let mut m = HashMap::new();
-        for p in walk_files(&self.src) {
+        for p in walk_rules(&self.src) {
             if let (Some(rel), Ok((h, _))) = (rel_string(&self.src, &p), memo.hash_file(&p)) {
                 m.insert(rel, h);
+            }
+        }
+        for rel in self.synced.keys() {
+            if m.contains_key(rel) {
+                continue;
+            }
+            let p = self.src.join(rel);
+            if std::fs::symlink_metadata(&p).map(|md| md.is_file()).unwrap_or(false) {
+                if let Ok((h, _)) = memo.hash_file(&p) {
+                    m.insert(rel.clone(), h);
+                }
             }
         }
         self.synced = m;
@@ -452,6 +468,29 @@ mod tests {
         std::fs::write(cache.join("other.cpython-312.pyc"), b"bytecode").unwrap();
         slot.sync(&st2.with_deleted("pkg/other.py")).unwrap();
         assert!(!cache.join("other.cpython-312.pyc").exists());
+    }
+
+    /// A slot has no git, so its walk leaves out a state file .gitignore
+    /// matches (a tracked fixture such as `tests/data/expected.log`). After a
+    /// command ran, the refresh took it for a file the command deleted, and the
+    /// `run` tool dropped it from the agent's workspace.
+    #[test]
+    fn refresh_keeps_state_files_the_walk_rules_leave_out() {
+        let base_dir = tempfile::tempdir().unwrap();
+        std::fs::write(base_dir.path().join(".gitignore"), b"*.log\n").unwrap();
+        std::fs::write(base_dir.path().join("a.py"), b"x = 1\n").unwrap();
+        let memo = HashMemo::default();
+        let st = WorkspaceState::new(BaseTree::index(base_dir.path(), &memo).unwrap()).with_file("tests/data/expected.log", b"tracked fixture\n".to_vec());
+        let slot_dir = tempfile::tempdir().unwrap();
+        let mut slot = Slot::create(0, slot_dir.path().to_path_buf(), &st).unwrap();
+        assert!(slot.src.join("tests/data/expected.log").is_file());
+        slot.refresh(&memo);
+        assert_eq!(slot.diff_against(&st), vec![], "nothing changed on disk");
+        assert_eq!(slot.sync(&st).unwrap(), 0, "nothing to rewrite");
+        // A command that really deletes it is still seen.
+        std::fs::remove_file(slot.src.join("tests/data/expected.log")).unwrap();
+        slot.refresh(&memo);
+        assert_eq!(slot.diff_against(&st), vec![("tests/data/expected.log".to_string(), None)]);
     }
 
     #[test]

@@ -8,9 +8,12 @@
 //! 0 verified change (written to the files), or an answer in ask/plan mode;
 //! 3 not verified, not applied, changed without a check, or no change
 //! (verified mode asks for a change); 1 error (no model, provider failure,
-//! bad arguments); 2 usage error. A change that exits 3 is never in the
-//! files: it stays pending in the session, and [`apply_hint`] says how to
-//! write it anyway.
+//! bad arguments); 2 usage error. Under apply policy `best` (the default,
+//! `--apply best`) a change that exits 3 may be in the files: the turn's best
+//! attempt is written, and the verdict's `applied` field and its line
+//! ("applied: yes (not verified)") say so. Under `--apply verified`, or when
+//! no attempt qualifies, it stays pending in the session, and
+//! [`apply_hint`] says how to write it anyway.
 
 use crate::core::Core;
 use serde_json::json;
@@ -33,12 +36,14 @@ pub struct PrintArgs {
 }
 
 /// `--no-proof`, `--examiner`, `--keep-proof-tests`: the proof gate's
-/// command-line settings, over the `[proof]` config.
+/// command-line settings, over the `[proof]` config; and `--apply`, the
+/// apply policy over `[session] apply`.
 #[derive(Clone, Debug, Default)]
 pub struct ProofFlags {
     pub off: bool,
     pub examiner: Option<ModelSpec>,
     pub keep_tests: bool,
+    pub apply: Option<throng_harness::session::config::ApplyPolicy>,
 }
 
 impl ProofFlags {
@@ -51,6 +56,9 @@ impl ProofFlags {
         }
         if self.keep_tests {
             c.proof.keep_tests = Some(true);
+        }
+        if let Some(p) = self.apply {
+            c.session.apply = Some(p.as_str().to_string());
         }
     }
 }

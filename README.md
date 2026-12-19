@@ -1,6 +1,6 @@
 # throng
 
-**throng is the open-source coding agent that hands back only the changes your tests verified.**
+**throng is the open-source coding agent that proves a change before it says done.**
 
 Be a throng of one.
 
@@ -25,12 +25,12 @@ throng doctor                              # which model throng will use, and th
 throng -p "make the failing tests pass"
 ```
 
-throng edits the code, runs your tests through its engine and applies a change only after they pass. When your repository has no test command throng can run, it re-runs your agent's own test commands instead and says so ("verified by replaying your agent's test run"). The exit code tells your script or CI what happened:
+throng edits the code, runs your tests through its engine, and says done (exit 0) only for a change they pass. When your repository has no test command throng can run, it re-runs your agent's own test commands instead and says so ("verified by replaying your agent's test run"). When the change is not verified, throng still writes its best attempt to your files, like other coding agents leave their edits, and the verdict says `applied: yes (not verified)` and why. It never writes an empty change or one that makes a test fail that passes without it. `--apply verified` (or `[session] apply = "verified"`) writes only verified changes. The exit code tells your script or CI what happened:
 
 | Exit | Meaning |
 | --- | --- |
 | 0 | Verified: the change passed your tests (or your agent's test run, replayed) and was applied |
-| 3 | Not verified, not applied, no change, or nothing was checked. Your files are untouched; a pending change can still be applied with `throng --resume <id>`, then `/apply` |
+| 3 | Not verified, no change, or nothing was checked. The verdict's `applied` says whether the best attempt is in your files (the default) or pending (`--apply verified`, or no attempt to write); a pending change can still be applied with `throng --resume <id>`, then `/apply` |
 | 1 | Error |
 | 2 | Usage error |
 

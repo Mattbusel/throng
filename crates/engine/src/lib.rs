@@ -1832,7 +1832,7 @@ impl Engine {
                         shell_argv(&[profile.program.clone()].into_iter().chain(profile.args.clone()).collect::<Vec<_>>())
                     };
                     // Installed dependencies are never copied into a slot
-                    // (tree::SKIP_DIRS); link the repository's own.
+                    // (tree::is_build_output); link the repository's own.
                     let linked = link_dependency_dirs(&job.project.base.root, &slot.src);
                     let r =
                         self.spawn_job(faults::Site::new(&agent, faults::Phase::Test, &profile.name), obj, Spawn { program: &prog, args: &args, cwd: &slot.src, env: &env, timeout }, &cancel).await;
@@ -2822,7 +2822,7 @@ pub fn link_dependency_dirs(repo: &Path, slot_src: &Path) -> LinkedDeps {
     if let Ok(rd) = std::fs::read_dir(repo) {
         for e in rd.flatten() {
             let n = e.file_name().to_string_lossy().into_owned();
-            if e.file_type().map(|t| t.is_dir()).unwrap_or(false) && !tree::SKIP_DIRS.contains(&n.as_str()) && !n.starts_with('.') {
+            if e.file_type().map(|t| t.is_dir()).unwrap_or(false) && !tree::SKIP_DIRS.contains(&n.as_str()) && !tree::is_build_output_name(&n) && !n.starts_with('.') {
                 dirs.push(n);
             }
         }

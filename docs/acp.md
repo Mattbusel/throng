@@ -6,11 +6,12 @@ Status: **Experimental** in 0.6.0. The protocol flow (initialize, new session, p
 
 ## What you get
 
-- **Verified mode by default.** Each editor thread is a throng session on the folder you opened. Edits reach your files only when the turn's verdict is verified: the checks pass on them.
+- **Verified mode by default.** Each editor thread is a throng session on the folder you opened. A turn's change counts as verified only when the checks pass on it. Under the default apply policy (`best`) a change that is not verified is still written to your files as the turn's best attempt, and the turn's line says so; with `[session] apply = "verified"` in your config only verified changes are written.
 - **What the editor shows.** The answer streams in as text. Every tool call (read, edit, check, run) appears as an entry, and edits carry their diffs. The todo list appears as the plan, and the hand-back check appears as its own entry.
 - **One outcome line at the end of every turn:**
   - `throng: verified. Applied calc.py. Check: PASS test ...` The tests passed on the change, and the change is in your files.
-  - `throng: not verified. ...` The check failed. Your files were not changed, and the edits stay in throng's workspace for the next turn. In `ask` mode you can still choose **Apply anyway**; the line then names the files that were applied. In a project whose tests already failed before the change, a change that adds no new failure is still `not verified` (those tests fail), so verified mode does not apply it either; the edits stay in throng's workspace.
+  - `throng: not verified. ... Written to your files as throng's best attempt, not verified: calc.py.` The check failed or did not vouch for the change, and the turn's best attempt is in your files (apply policy `best`). It is never one that makes a test fail that passes without it.
+  - `throng: not verified. ... Your files were not changed; the edits to calc.py stay in throng's workspace.` No attempt could be written (or `apply = "verified"`). In `ask` mode you can still choose **Apply anyway**; the line then names the files that were applied.
   - `throng: no change. No files were edited.` If a check ran, its result follows.
 
   Clients can also read the outcome from the prompt response, in `_meta.throng.outcome` (`verified`, `not_verified` or `no_change`). It comes from the turn's verdict: `verified` only for a `verified_change`. `_meta.throng.verdict` carries the whole verdict (schema `throng.verdict/1`, see [DETAILS.md](DETAILS.md#exit-codes-and-the-verdict)).

@@ -93,6 +93,7 @@ test("banned phrases: superseded identities only; the tagline stays allowed", ()
   assert.deepEqual(bannedIn("# Throng · 21,534 edits"), ["21,534"]);
   assert.deepEqual(bannedIn("AI gives one person a one-person organization"), ["one-person organization"]);
   assert.deepEqual(bannedIn("Build the preview CLI for `throng change`."), ["`throng change` (unshipped command)"]);
+  assert.deepEqual(bannedIn("throng is the open-source coding agent that hands back only the changes your tests verified."), ["hands back only the changes your tests verified"]);
 });
 
 test("surfaces: manifests must start with the sentence, READMEs must carry it before the first ## heading", () => {
