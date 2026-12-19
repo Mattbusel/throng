@@ -100,11 +100,27 @@ pub fn plan_lane_model(kind: &str, model: &str) -> Option<(&'static str, String)
     }
 }
 
+/// Credentials that make Claude Code bill a metered account instead of the
+/// Claude plan. Claude Code picks them ahead of a plan sign-in or
+/// `CLAUDE_CODE_OAUTH_TOKEN` (a cloud provider, a bearer token, an API key,
+/// which `claude -p` always uses when present, a named Anthropic profile), and
+/// the claude-code lane's processes inherit throng's environment.
+const CLAUDE_CODE_METERED_ENV: &[&str] = &["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_PROFILE"];
+
 /// Who pays for calls of a provider kind: `claude-plan` (Claude Code on the
 /// user's Claude login), `chatgpt-plan` (a ChatGPT-plan lane), `local` (a
-/// model on the user's own hardware) or `api` (a metered key).
+/// model on the user's own hardware) or `api` (a metered key). Claude Code
+/// with an API key, a bearer token, a cloud provider or a named profile in
+/// the environment bills that account: `api`.
 pub fn billed_to(kind: &str) -> &'static str {
+    billed_to_in(kind, &|k| std::env::var(k).ok())
+}
+
+/// [`billed_to`] with the environment given as a lookup.
+pub fn billed_to_in(kind: &str, env: &dyn Fn(&str) -> Option<String>) -> &'static str {
+    let set = |k: &str| env(k).is_some_and(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "" | "0" | "false"));
     match kind {
+        "claude-code" if CLAUDE_CODE_METERED_ENV.iter().any(|k| set(k)) => "api",
         "claude-code" => "claude-plan",
         "codex" | "codex-cli" => "chatgpt-plan",
         k if is_free(k) => "local",
@@ -268,14 +284,30 @@ mod tests {
         let list = price_call("claude-code", "haiku", &u, None).expect("claude-code is priced");
         assert!(list > 0.0);
         assert_eq!(price_call_reported("claude-code", "haiku", &u, None, Some(0.0013)), Some(0.0013));
-        assert_eq!(billed_to("claude-code"), "claude-plan");
-        assert_eq!(billed_to("ollama"), "local");
-        assert_eq!(billed_to("anthropic"), "api");
+        let none = |_: &str| -> Option<String> { None };
+        assert_eq!(billed_to_in("claude-code", &none), "claude-plan");
+        assert_eq!(billed_to_in("ollama", &none), "local");
+        assert_eq!(billed_to_in("anthropic", &none), "api");
+        // Claude Code bills these ahead of the plan: the plan does not pay.
+        for k in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "ANTHROPIC_PROFILE"] {
+            let env = move |q: &str| (q == k).then(|| "1".to_string());
+            assert_eq!(billed_to_in("claude-code", &env), "api", "{k}");
+        }
+        // The plan's own token, and switched-off flags, leave it on the plan.
+        let env = |q: &str| match q {
+            "CLAUDE_CODE_OAUTH_TOKEN" => Some("t".to_string()),
+            "CLAUDE_CODE_USE_BEDROCK" => Some("0".to_string()),
+            "ANTHROPIC_API_KEY" => Some(" ".to_string()),
+            _ => None,
+        };
+        assert_eq!(billed_to_in("claude-code", &env), "claude-plan");
         let mut l = Ledger::default();
         l.record("lead", "claude-code", "haiku@high", &u, None);
         assert!(l.unpriced.is_empty(), "{:?}", l.unpriced);
-        assert_eq!(l.billed_to(), "claude-plan");
-        assert!(l.report(None).contains("billed to your Claude plan"));
+        assert_eq!(l.billed_to(), billed_to("claude-code"));
+        if billed_to("claude-code") == "claude-plan" {
+            assert!(l.report(None).contains("billed to your Claude plan"));
+        }
         assert_eq!(usd_label(0.00102, "claude-plan"), "$0.0010 list-price equivalent, billed to your Claude plan");
         assert_eq!(thousands(124_758), "124,758");
     }

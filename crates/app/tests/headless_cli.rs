@@ -227,6 +227,29 @@ fn no_model_prints_one_json_error_line_and_exits_1() {
 }
 
 #[test]
+fn a_bad_flag_with_json_prints_one_usage_error_line_and_exits_2() {
+    let f = Fixture::new();
+    let mut c = f.cmd(None);
+    c.args(["-p", "x", "--json", "--no-such-flag"]);
+    let o = run(c, 60);
+    let stdout = String::from_utf8_lossy(&o.stdout).to_string();
+    let lines: Vec<&str> = stdout.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert_eq!(lines.len(), 1, "stdout:\n{stdout}\nstderr:\n{}", String::from_utf8_lossy(&o.stderr));
+    let r: Value = serde_json::from_str(lines[0]).unwrap();
+    assert_eq!(r["type"], "result");
+    let v = verdict_of(&r);
+    assert_eq!((v["outcome"].as_str(), v["exit_code"].as_i64()), (Some("error"), Some(2)), "{r}");
+    assert!(r["error"].as_str().unwrap_or("").contains("--no-such-flag"), "{r}");
+    assert_eq!(o.status.code(), Some(2));
+    // Help is not an error: no result line, exit 0.
+    let mut c = f.cmd(None);
+    c.args(["-p", "x", "--json", "--help"]);
+    let o = run(c, 60);
+    assert_eq!(o.status.code(), Some(0));
+    assert!(!String::from_utf8_lossy(&o.stdout).contains("\"type\":\"result\""));
+}
+
+#[test]
 fn bare_throng_without_a_terminal_exits_2_in_plain_text() {
     let f = Fixture::new();
     let mut runs = vec![];

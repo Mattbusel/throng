@@ -17,7 +17,7 @@ use throng_harness::llm::claude_lane::{parse_result, reported_cost};
 use throng_harness::llm::sched::LlmScheduler;
 use throng_harness::llm::ChatResponse;
 use throng_harness::session::config::Config;
-use throng_harness::session::cost::{billed_to, price_call_reported};
+use throng_harness::session::cost::{billed_to, billed_to_in, price_call_reported};
 use throng_harness::session::mock::{reply, Scripted};
 use throng_harness::session::verdict::Outcome;
 use throng_harness::session::{Mode, Session, SessionOptions};
@@ -34,7 +34,7 @@ fn reported_total_cost_prices_the_call_within_two_percent() {
     let reported = reported_cost(&out).expect("fixture has total_cost_usd");
     let usd = price_call_reported("claude-code", "haiku", &u, None, Some(reported)).expect("priced");
     assert!((usd - reported).abs() / reported <= 0.02, "priced {usd}, Claude Code reported {reported}");
-    assert_eq!(billed_to("claude-code"), "claude-plan");
+    assert_eq!(billed_to_in("claude-code", &|_| None), "claude-plan");
 }
 
 #[test]
@@ -89,13 +89,18 @@ async fn scripted_claude_code_run_leaves_nothing_unpriced() {
     let v2 = second.verdict.expect("verdict");
     assert!(v2.cost.usd_list_equivalent > 0.0 && v2.cost.usd_list_equivalent < 0.0042, "{:?}", v2.cost);
     assert!((l.usd() - (v1.cost.usd_list_equivalent + v2.cost.usd_list_equivalent)).abs() < 1e-12);
+    // The plan pays unless Claude Code would bill an API key, a token, a
+    // cloud provider or a profile from this environment instead.
+    let plan = billed_to("claude-code");
     for v in [&v1, &v2] {
-        assert_eq!(v.cost.billed_to, "claude-plan");
+        assert_eq!(v.cost.billed_to, plan);
         assert_eq!(v.outcome, Outcome::Answered);
         assert!(v.cost.tokens_in > 0 && v.cost.tokens_out > 0);
     }
-    assert!(v1.cost.label().contains("list-price equivalent, billed to your Claude plan"), "{}", v1.cost.label());
+    if plan == "claude-plan" {
+        assert!(v1.cost.label().contains("list-price equivalent, billed to your Claude plan"), "{}", v1.cost.label());
+    }
     let st = s.status();
-    assert_eq!(st.billed_to, "claude-plan");
+    assert_eq!(st.billed_to, plan);
     assert_eq!(st.tokens, l.total.tokens());
 }

@@ -1704,7 +1704,8 @@ mod tests {
         let v = outcome(true).verdict(&prov());
         assert_eq!((v.outcome.as_str(), v.exit_code), ("verified_change", EXIT_VERIFIED));
         assert_eq!(v.files_changed, vec!["lib.rs".to_string()]);
-        assert_eq!(v.cost.billed_to, "claude-plan");
+        // The plan pays unless Claude Code would bill a key or a cloud provider from this environment.
+        assert_eq!(v.cost.billed_to, billed_to("claude-code"));
         assert_eq!((v.cost.tokens_in, v.cost.cache_read, v.cost.tokens_out), (100_000, 20_000, 3_456));
         assert!((v.cost.usd_list_equivalent - 0.8421).abs() < 1e-9);
         assert_eq!(v.model, "claude-code/sonnet");
@@ -1750,7 +1751,8 @@ mod tests {
         assert!(body.contains("| Gate | test, secrets ok |"), "{body}");
         assert!(body.contains("| Workers | 3 started, 2 verified; false \"done\" caught: 1 of 3 |"), "{body}");
         assert!(body.contains("claude-code/haiku, then claude-code/sonnet"), "{body}");
-        assert!(body.contains("| Cost | $0.84 list-price equivalent, billed to your Claude plan, 123,456 tokens, 6m 12s |"), "{body}");
+        let plan = plan_note(billed_to("claude-code")).map(|n| format!(" {n}")).unwrap_or_default();
+        assert!(body.contains(&format!("| Cost | $0.84{plan}, 123,456 tokens, 6m 12s |")), "{body}");
         assert!(body.contains("| Verdict | `verified_change` (exit 0) |"), "{body}");
         assert!(body.contains("| Run log | https://github.com/o/r/actions/runs/1 |"), "{body}");
         assert!(body.contains("Verified by [throng](https://github.com/Mattbusel/throng)"), "{body}");

@@ -49,7 +49,7 @@ claude mcp add throng --scope user -- throng mcp
 
 ## Exit codes and the verdict
 
-Every run ends with one verdict: what happened, the exit code that goes with it, and the evidence. `throng -p "<goal>"` exits with the verdict's code. With `--json`, the last line on stdout is `{"type":"result", ...}` with a `verdict` field, also when the run fails before the model is called (for example, when no model is set up). `throng ci` puts the same object in its JSON summary and a Verdict row in its PR receipt. The MCP tools `throng_result` and `throng_verify` return it, and `throng serve` sends it on the `session.turn` end event. The VS Code extension and the desktop app read it from that event.
+Every run ends with one verdict: what happened, the exit code that goes with it, and the evidence. `throng -p "<goal>"` exits with the verdict's code. With `--json`, the last line on stdout is `{"type":"result", ...}` with a `verdict` field, also when the run fails before the model is called (for example, when no model is set up). `throng ci` puts the same object in its JSON summary and a Verdict row in its PR receipt. The MCP tools `throng_result` and `throng_verify` return it, and `throng serve` sends it on the `session.turn` end event. The VS Code extension reads it from that event for its changed-files notice and its warning when the chat is closed. The desktop app does not show it yet.
 
 `-p` runs in `verified` mode unless you pass `--mode`. In that mode the goal must produce a change. A turn that changes nothing exits 3. Use `--mode ask` or `--mode plan` for questions.
 
@@ -61,7 +61,7 @@ Every run ends with one verdict: what happened, the exit code that goes with it,
 | `unchecked_change` | 3 | Files changed, but the repository has no check. throng prints one line on stderr saying how to add one: `[check.test]` with `run = "<your test command>"` in `throng.toml`. |
 | `no_change` | 3 | `verified` mode, and no file changed. |
 | `error` | 1 | No model, a provider failure, or bad arguments. |
-| (usage) | 2 | The command line can't run: `-p` with no prompt, or a bare `throng` with no terminal on stdin. A bare `throng` prints one plain line on stderr and exits 2. |
+| (usage) | 2 | The command line can't run: an unknown flag, `-p` with no prompt, or a bare `throng` with no terminal on stdin. Under `-p --json` the result line's verdict is `error` with `exit_code` 2. A bare `throng` prints one plain line on stderr and exits 2. |
 
 The verdict object (schema `throng.verdict/1`):
 
@@ -84,7 +84,7 @@ The verdict object (schema `throng.verdict/1`):
 
 - `evidence` is `existing_tests` when a check ran and `none` when none did. `proof` is reserved for examiner-written tests that fail before the change and pass after it.
 - `checks.passed` and `checks.failed` count tests. A check unit whose output has no test counts counts as one test.
-- `cost.billed_to` is `claude-plan`, `chatgpt-plan`, `api` or `local`. Calls through Claude Code on your Claude login are billed to your Claude plan. throng prices them at their list-price equivalent: the `total_cost_usd` Claude Code reports, or else the API list price of the model behind the alias. They are labelled "list-price equivalent, billed to your Claude plan" in the `-p` result line, the terminal status line, `throng stats`, `/cost` and the `throng ci` receipt.
+- `cost.billed_to` is `claude-plan`, `chatgpt-plan`, `api` or `local`. Calls through Claude Code on your Claude login are billed to your Claude plan. throng prices them at their list-price equivalent: the `total_cost_usd` Claude Code reports, or else the API list price of the model behind the alias. They are labelled "list-price equivalent, billed to your Claude plan" in the `-p` result line, the terminal status line, `throng stats`, `/cost` and the `throng ci` receipt. If `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_PROFILE` or a cloud provider switch (`CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, `CLAUDE_CODE_USE_FOUNDRY`) is set, Claude Code bills that account instead, and throng reports `api`.
 - Every field `-p --json` printed before 0.6 is still there (`exit_code`, `session`, `outcome`, `cost`).
 
 ## Make better: a swarm that learns your project
