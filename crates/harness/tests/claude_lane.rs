@@ -95,7 +95,9 @@ fn lane_settings_keep_only_the_users_login_settings() {
 }
 
 /// A fake `claude` that records its arguments, a listing of its working
-/// folder, the folder's mode (Unix) and its stdin, then prints a result.
+/// folder, the mode of the call folder around it (Unix: the private folder
+/// that holds the working folder and the settings file) and its stdin, then
+/// prints a result.
 fn fake_claude(d: &Path) -> PathBuf {
     let p = |n: &str| d.join(n).display().to_string();
     let result = r#"{"type":"result","subtype":"success","is_error":false,"result":"pong","usage":{"input_tokens":3,"output_tokens":1}}"#;
@@ -115,7 +117,7 @@ fn fake_claude(d: &Path) -> PathBuf {
     } else {
         let exe = d.join("claude");
         let script = format!(
-            "#!/bin/sh\nfor a in \"$@\"; do printf '[%s]\\n' \"$a\"; done > '{args}'\nls -A > '{cwd}'\npwd > '{path}'\nls -ld . > '{mode}'\ncat > '{stdin}'\ncat '{result}'\nexit 0\n",
+            "#!/bin/sh\nfor a in \"$@\"; do printf '[%s]\\n' \"$a\"; done > '{args}'\nls -A > '{cwd}'\npwd > '{path}'\nls -ld .. > '{mode}'\ncat > '{stdin}'\ncat '{result}'\nexit 0\n",
             args = p("args.txt"),
             cwd = p("cwd.txt"),
             path = p("cwd-path.txt"),
