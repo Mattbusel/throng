@@ -1176,7 +1176,8 @@ pub async fn run(args: CiArgs, data_dir: Option<PathBuf>) -> Result<i32> {
                 let run_line = ctx.run_url().map(|u| format!("\n\nRun log: {u}")).unwrap_or_default();
                 let _ = gh.comment(n, &format!("throng stopped with an error: {}{run_line}", clip(&format!("{e:#}"), 600))).await;
             }
-            emit(&json!({"status": "error", "error": format!("{e:#}")}));
+            let msg = format!("{e:#}");
+            emit(&json!({"status": "error", "error": msg, "exit_code": EXIT_ERROR, "verdict": Verdict::error(&msg, EXIT_ERROR)}));
             Err(e)
         }
     }
