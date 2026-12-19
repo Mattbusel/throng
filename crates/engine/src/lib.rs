@@ -431,6 +431,9 @@ struct Inner {
     /// Which build-slot namespace this process owns, and the lock that holds it.
     instance: usize,
     _instance_lock: Option<std::fs::File>,
+    /// `instances/<N>.projects.lock`: tells a GC that this instance locks
+    /// every project folder it uses (see `gc::marker_path`).
+    _gc_marker: Option<std::fs::File>,
     counters: Counters,
     lanes_now: Mutex<HashMap<u64, Vec<usize>>>,
     /// The arena's fault hook (see `faults`).
@@ -547,9 +550,11 @@ impl Engine {
         let cache_dir = if cfg.persist_cache { Some(cfg.data_dir.join("cache")) } else { None };
         let (tx, _) = broadcast::channel(8192);
         let (instance, lock) = claim_instance(&cfg.data_dir);
+        let gc_marker = lock.as_ref().and_then(|_| gc::hold_marker(&cfg.data_dir, instance));
         let inner = Arc::new(Inner {
             instance,
             _instance_lock: lock,
+            _gc_marker: gc_marker,
             topo,
             salt: toolchain_salt(),
             memo: HashMemo::default(),
@@ -773,8 +778,9 @@ impl Engine {
         let dir = projects_dir.join(&dir_name);
         {
             // Hold the folder's lock before using it, so no GC evicts it.
+            // A lock that could not be taken before is tried again.
             let mut locks = self.inner.project_locks.lock();
-            if !locks.contains_key(&dir_name) {
+            if !matches!(locks.get(&dir_name), Some(Some(_))) {
                 let l = gc::hold_project(&projects_dir, &dir_name);
                 locks.insert(dir_name.clone(), l);
             }

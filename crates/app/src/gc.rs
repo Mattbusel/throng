@@ -4,7 +4,8 @@
 //! holds, least recently used first, until projects/ is at or under the cap
 //! (`--max-gb`, else THRONG_GC_MAX_GB, else `[gc] max_gb` in the user config,
 //! else 50). Sessions, knowledge, the vault, run results and the result
-//! cache are never touched. The same eviction runs by itself when a session
+//! cache are never touched, and neither is a folder in projects/ that throng
+//! did not name. The same eviction runs by itself when a session
 //! or run opens a project (at most every 30 minutes, at most 20 s; THRONG_GC=off
 //! turns that off). See crates/engine/src/gc.rs.
 

@@ -120,7 +120,7 @@ throng gc --max-gb 20        # down to 20 GB
 throng gc --max-gb 0 --json  # every idle project folder
 ```
 
-It never deletes anything outside `projects/`: sessions, knowledge, the vault, run results and the result cache stay. A running throng holds a lock on each project folder it uses, and those folders are skipped. A folder made by throng 0.5.x has no lock file; it is kept while the 0.5.x process that made it is running.
+It never deletes anything outside `projects/`: sessions, knowledge, the vault, run results and the result cache stay. Inside `projects/` it only touches the folders throng names itself (a 16-character hex id, optionally followed by `-i<N>`); any other folder there is left alone and not counted. A running throng holds a lock on each project folder it uses, and those folders are skipped. throng 0.5.x takes no such locks, so while a 0.5.x process is running, every project folder of its engine instance is kept.
 
 - Cap: `THRONG_GC_MAX_GB`, or `[gc] max_gb = 50` in the user config.
 - Automatic run: off with `THRONG_GC=off`, or `[gc] auto = false`.

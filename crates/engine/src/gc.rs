@@ -5,14 +5,16 @@
 //! build slots: a source copy and a cargo target dir each, often gigabytes.
 //! `collect` evicts those folders, least recently used first, until
 //! projects/ fits under a cap. It never touches anything outside projects/
-//! (sessions, knowledge, vault, runs, cache, instances), and never a project
+//! (sessions, knowledge, vault, runs, cache, instances), nothing in projects/
+//! that the engine did not name (`is_project_folder`), and never a project
 //! a live engine holds:
 //!
 //! - an engine holds `projects/<name>.lock` (an exclusive OS lock) for every
 //!   project it opened, for the life of its process;
-//! - a project folder without a lock file was made by an older throng that
-//!   took no project locks: it counts as held while its owner instance
-//!   (`<data>/instances/<N>.lock`) is held by a live process.
+//! - an engine also holds `instances/<N>.projects.lock` next to its instance
+//!   lock `instances/<N>.lock`. An instance held without that marker belongs
+//!   to an older throng (0.5.x) that takes no project locks: every folder of
+//!   that instance counts as held while it runs, lock file or not.
 //!
 //! An evicted folder is first renamed into `projects/.trash/` (so no engine
 //! ever sees half of it), then deleted. Deleting stops at the deadline; the
@@ -144,9 +146,10 @@ pub fn collect(data_dir: &Path, opts: &Options) -> Result<Report> {
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
         // Never follow a link out of projects/, and skip files (lock files,
-        // the stamp) and our own dot folders.
+        // the stamp), our own dot folders and every folder the engine did
+        // not name: those are not build slots.
         let Ok(ft) = e.file_type() else { continue };
-        if !ft.is_dir() || ft.is_symlink() || name.starts_with('.') {
+        if !ft.is_dir() || ft.is_symlink() || !is_project_folder(&name) {
             continue;
         }
         dirs.push(name);
@@ -338,34 +341,61 @@ pub fn hold_project(projects: &Path, name: &str) -> Option<File> {
     }
 }
 
+/// Is `name` a folder the engine makes under projects/: the project id (16
+/// lowercase hex digits), then `-i<N>` for engine instance N > 0? Nothing
+/// else there is a build slot, so nothing else is measured or touched: the
+/// data folder may be one the user points THRONG_HOME or --data-dir at.
+pub fn is_project_folder(name: &str) -> bool {
+    let (id, instance) = match name.split_once("-i") {
+        Some((id, n)) => (id, Some(n)),
+        None => (name, None),
+    };
+    id.len() == 16 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) && instance.is_none_or(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// Owner instance from a folder name: `<id>` is instance 0, `<id>-i<N>` is N.
 pub fn owner_instance(name: &str) -> usize {
     name.rsplit_once("-i").and_then(|(_, n)| n.parse::<usize>().ok()).unwrap_or(0)
+}
+
+/// The marker an engine of this version holds next to its instance lock
+/// (`instances/<N>.projects.lock`): it takes a project lock for every folder
+/// it uses, so its unlocked folders are idle. An instance held without the
+/// marker belongs to an older throng (0.5.x) that takes no project locks.
+pub fn marker_path(data_dir: &Path, n: usize) -> PathBuf {
+    data_dir.join("instances").join(format!("{n}.projects.lock"))
+}
+
+/// Hold the marker of engine instance `n` (see `marker_path`) for the life
+/// of the returned file.
+pub fn hold_marker(data_dir: &Path, n: usize) -> Option<File> {
+    match try_lock(&marker_path(data_dir, n), true) {
+        Lock::Free(f) => Some(f),
+        _ => None,
+    }
 }
 
 fn instance_live(data_dir: &Path, n: usize) -> bool {
     matches!(try_lock(&data_dir.join("instances").join(format!("{n}.lock")), false), Lock::Held)
 }
 
+/// Is `name`'s owner instance alive in a throng that takes no project locks
+/// (0.5.x)? Then that throng may be using the folder, lock file or not.
+fn held_by_older_owner(data_dir: &Path, name: &str, own: Option<usize>) -> bool {
+    let n = owner_instance(name);
+    own != Some(n) && instance_live(data_dir, n) && !matches!(try_lock(&marker_path(data_dir, n), false), Lock::Held)
+}
+
 fn is_held(data_dir: &Path, projects: &Path, name: &str, own: Option<usize>) -> bool {
-    match try_lock(&lock_path(projects, name), false) {
-        Lock::Held => true,
-        Lock::Free(_) => false,
-        // An older throng's folder: held while its instance is alive.
-        Lock::Missing => {
-            let n = owner_instance(name);
-            own != Some(n) && instance_live(data_dir, n)
-        }
-    }
+    matches!(try_lock(&lock_path(projects, name), false), Lock::Held) || held_by_older_owner(data_dir, name, own)
 }
 
 /// Move `projects/<name>` into the trash under its lock. Returns where it went.
 fn evict(projects: &Path, name: &str, data_dir: &Path, own: Option<usize>) -> std::result::Result<PathBuf, String> {
-    let lp = lock_path(projects, name);
-    let legacy = matches!(try_lock(&lp, false), Lock::Missing);
-    if legacy && own != Some(owner_instance(name)) && instance_live(data_dir, owner_instance(name)) {
+    if held_by_older_owner(data_dir, name, own) {
         return Err("in use by a running throng".into());
     }
+    let lp = lock_path(projects, name);
     let lock = match try_lock(&lp, true) {
         Lock::Free(f) => f,
         _ => return Err("in use by a running throng".into()),
@@ -393,7 +423,7 @@ fn remove_stale_locks(projects: &Path) {
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
         let Some(stem) = name.strip_suffix(".lock") else { continue };
-        if !e.file_type().map(|t| t.is_file()).unwrap_or(false) || projects.join(stem).exists() {
+        if !is_project_folder(stem) || !e.file_type().map(|t| t.is_file()).unwrap_or(false) || projects.join(stem).exists() {
             continue;
         }
         if let Lock::Free(f) = try_lock(&e.path(), false) {
@@ -524,6 +554,11 @@ mod tests {
         f.set_modified(SystemTime::now() - Duration::from_secs(secs_ago)).unwrap();
     }
 
+    const A: &str = "aaaaaaaaaaaaaaaa";
+    const B: &str = "bbbbbbbbbbbbbbbb";
+    const C: &str = "cccccccccccccccc";
+    const H: &str = "dddddddddddddddd";
+
     #[test]
     fn owner_from_name() {
         assert_eq!(owner_instance("0123456789abcdef"), 0);
@@ -532,28 +567,38 @@ mod tests {
     }
 
     #[test]
+    fn project_folder_names() {
+        assert!(is_project_folder("0123456789abcdef"));
+        assert!(is_project_folder("0123456789abcdef-i3"));
+        assert!(is_project_folder("0123456789abcdef-i1064"));
+        for n in ["my-code", "0123456789ABCDEF", "0123456789abcde", "0123456789abcdef0", "0123456789abcdef-i", "0123456789abcdef-ix", "0123456789abcdef-3", ".trash", "", "0123456789abcdef-i3-i4"] {
+            assert!(!is_project_folder(n), "{n}");
+        }
+    }
+
+    #[test]
     fn evicts_lru_idle_only_and_skips_held() {
         let t = tempfile::tempdir().unwrap();
         let data = t.path();
         let pr = data.join("projects");
-        for (name, ago) in [("aaaa", 300), ("bbbb", 200), ("cccc", 100), ("held", 400)] {
+        for (name, ago) in [(A, 300), (B, 200), (C, 100), (H, 400)] {
             put(&pr.join(name).join("slots/0/target/x.bin"), 1000);
             std::fs::write(lock_path(&pr, name), b"").unwrap();
             age(&lock_path(&pr, name), ago);
         }
         put(&data.join("sessions/s.jsonl"), 10);
-        let _h = hold_project(&pr, "held").unwrap();
-        // Dry run: the oldest idle one only, nothing deleted.
+        let _h = hold_project(&pr, H).unwrap();
+        // Dry run: the oldest idle ones only, nothing deleted.
         let r = collect(data, &Options { max_bytes: 2500, dry_run: true, deadline: None, own_instance: None }).unwrap();
         assert_eq!(r.before_bytes, 4000);
-        assert_eq!(r.evicted().map(|e| e.name.as_str()).collect::<Vec<_>>(), vec!["aaaa", "bbbb"]);
-        assert!(pr.join("aaaa").exists() && pr.join("bbbb").exists());
+        assert_eq!(r.evicted().map(|e| e.name.as_str()).collect::<Vec<_>>(), vec![A, B]);
+        assert!(pr.join(A).exists() && pr.join(B).exists());
         let r = collect(data, &Options { max_bytes: 0, dry_run: false, deadline: None, own_instance: None }).unwrap();
         assert_eq!(r.evicted().count(), 3);
         assert_eq!(r.after_bytes, 1000);
-        assert!(pr.join("held").exists());
-        assert!(!pr.join("aaaa").exists() && !pr.join("bbbb").exists() && !pr.join("cccc").exists());
-        assert!(!lock_path(&pr, "aaaa").exists());
+        assert!(pr.join(H).exists());
+        assert!(!pr.join(A).exists() && !pr.join(B).exists() && !pr.join(C).exists());
+        assert!(!lock_path(&pr, A).exists());
         assert!(data.join("sessions/s.jsonl").exists());
         assert!(!pr.join(TRASH).exists() || std::fs::read_dir(pr.join(TRASH)).unwrap().next().is_none());
     }
@@ -563,8 +608,9 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let data = t.path();
         let pr = data.join("projects");
-        put(&pr.join("abcd-i2/slots/0/f"), 100);
-        put(&pr.join("abcd-i5/slots/0/f"), 100);
+        let (i2, i5) = (format!("{A}-i2"), format!("{A}-i5"));
+        put(&pr.join(&i2).join("slots/0/f"), 100);
+        put(&pr.join(&i5).join("slots/0/f"), 100);
         std::fs::create_dir_all(data.join("instances")).unwrap();
         std::fs::write(data.join("instances/5.lock"), b"").unwrap();
         let live = match try_lock(&data.join("instances/2.lock"), true) {
@@ -572,8 +618,8 @@ mod tests {
             _ => panic!("instance lock"),
         };
         let r = collect(data, &Options { max_bytes: 0, dry_run: false, deadline: None, own_instance: None }).unwrap();
-        assert!(pr.join("abcd-i2").exists(), "instance 2 is alive");
-        assert!(!pr.join("abcd-i5").exists(), "instance 5 is not");
+        assert!(pr.join(&i2).exists(), "instance 2 is alive");
+        assert!(!pr.join(&i5).exists(), "instance 5 is not");
         assert_eq!(r.evicted().count(), 1);
         // The caller's own instance does not hold its legacy folders.
         let r = collect(data, &Options { max_bytes: 0, dry_run: false, deadline: None, own_instance: Some(2) }).unwrap();
@@ -581,13 +627,91 @@ mod tests {
         drop(live);
     }
 
+    /// throng 0.5.x takes no project locks. Every folder of an instance it
+    /// holds is in use, even one with a free lock file left by an earlier
+    /// run of this version. An instance this version holds (its marker held)
+    /// uses only the folders it locked.
+    #[test]
+    fn older_owner_holds_its_folders_despite_a_stale_lock_file() {
+        let t = tempfile::tempdir().unwrap();
+        let data = t.path();
+        let pr = data.join("projects");
+        let (stale, bare) = (format!("{A}-i2"), format!("{B}-i2"));
+        put(&pr.join(&stale).join("slots/0/f"), 100);
+        put(&pr.join(&bare).join("slots/0/f"), 100);
+        std::fs::write(lock_path(&pr, &stale), b"").unwrap();
+        std::fs::create_dir_all(data.join("instances")).unwrap();
+        let live = match try_lock(&data.join("instances/2.lock"), true) {
+            Lock::Free(f) => f,
+            _ => panic!("instance lock"),
+        };
+        let opts = Options { max_bytes: 0, dry_run: false, deadline: None, own_instance: None };
+        let r = collect(data, &opts).unwrap();
+        assert_eq!(r.evicted().map(|e| e.name.as_str()).collect::<Vec<_>>(), Vec::<&str>::new(), "a 0.5.x instance is using these");
+        assert!(pr.join(&stale).exists() && pr.join(&bare).exists());
+        // The same instance held by this version: it locks what it uses.
+        let marker = hold_marker(data, 2).unwrap();
+        let r = collect(data, &opts).unwrap();
+        assert_eq!(r.evicted().count(), 2);
+        assert!(!pr.join(&stale).exists() && !pr.join(&bare).exists());
+        drop((marker, live));
+    }
+
     #[test]
     fn deadline_in_the_past_deletes_nothing_new() {
         let t = tempfile::tempdir().unwrap();
         let pr = t.path().join("projects");
-        put(&pr.join("aaaa/slots/0/f"), 100);
+        put(&pr.join(A).join("slots/0/f"), 100);
         let r = collect(t.path(), &Options { max_bytes: 0, dry_run: false, deadline: Some(Instant::now()), own_instance: None }).unwrap();
         assert!(r.timed_out);
-        assert!(pr.join("aaaa").exists());
+        assert!(pr.join(A).exists());
+    }
+
+    /// THRONG_HOME or --data-dir pointed at a folder that has a projects/ of
+    /// its own: only folders named the way the engine names them are build
+    /// slots. Everything else there, and its lock-like files, stays.
+    #[test]
+    fn folders_throng_did_not_make_are_never_touched() {
+        let t = tempfile::tempdir().unwrap();
+        let data = t.path();
+        let pr = data.join("projects");
+        put(&pr.join(A).join("slots/0/f"), 100);
+        let foreign = ["my-code", "0123456789ABCDEF", "0123456789abcdef-x", "0123456789abcde", "0123456789abcdef-i"];
+        for name in foreign {
+            put(&pr.join(name).join("src/main.rs"), 100);
+        }
+        put(&pr.join("notes.lock"), 3);
+        let r = collect(data, &Options { max_bytes: 0, dry_run: false, deadline: None, own_instance: None }).unwrap();
+        assert_eq!(r.evicted().map(|e| e.name.as_str()).collect::<Vec<_>>(), vec![A]);
+        assert_eq!(r.before_bytes, 100);
+        assert!(!pr.join(A).exists());
+        for name in foreign {
+            assert_eq!(std::fs::read(pr.join(name).join("src/main.rs")).map(|b| b.len()).ok(), Some(100), "{name} was touched");
+        }
+        assert!(pr.join("notes.lock").is_file());
+    }
+
+    /// A slot links the repository's node_modules (a junction on Windows, a
+    /// symlink elsewhere). Measuring skips the link, and evicting the slot
+    /// removes the link, never what it points to: on the time-bounded path
+    /// (automatic GC) and the unbounded one (`throng gc`).
+    #[test]
+    fn links_out_of_a_slot_are_never_followed() {
+        for deadline in [None, Some(Instant::now() + Duration::from_secs(600))] {
+            let t = tempfile::tempdir().unwrap();
+            let data = t.path().join("data");
+            let pr = data.join("projects");
+            let deps = t.path().join("repo/node_modules");
+            put(&deps.join("pkg/index.js"), 50);
+            let src = pr.join(A).join("slots/0/src");
+            put(&src.join("package.json"), 2);
+            assert!(crate::link_dir(&deps, &src.join("node_modules")), "could not link node_modules");
+            assert!(src.join("node_modules/pkg/index.js").is_file());
+            let r = collect(&data, &Options { max_bytes: 0, dry_run: false, deadline, own_instance: None }).unwrap();
+            assert_eq!(r.before_bytes, 2, "the link was followed while measuring ({deadline:?})");
+            assert_eq!(r.evicted().count(), 1);
+            assert!(!pr.join(A).exists());
+            assert_eq!(std::fs::read(deps.join("pkg/index.js")).map(|b| b.len()).ok(), Some(50), "the link was followed while deleting ({deadline:?})");
+        }
     }
 }

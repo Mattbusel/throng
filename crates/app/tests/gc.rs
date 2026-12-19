@@ -1,8 +1,9 @@
 //! `throng gc` on a synthetic data folder over its cap: three idle project
 //! folders, one held by a second process through its project lock, one
 //! older-format folder whose engine instance that process holds, and files
-//! in sessions/, knowledge/, vault/, runs/, cache/ and instances/. Only the
-//! idle folders go; nothing outside projects/ changes by a byte.
+//! in sessions/, knowledge/, vault/, runs/, cache/ and instances/, plus a
+//! folder in projects/ that throng did not make. Only the idle folders go;
+//! nothing else changes by a byte.
 
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
@@ -168,10 +169,15 @@ fn gc_evicts_only_idle_projects_and_touches_nothing_else() {
     put(&data.join("cache/results.bin"), 6 * KB);
     put(&data.join("instances/2.lock"), 0);
     put(&data.join("limits.json"), 100);
+    // A folder in projects/ that throng did not make (a data folder the user
+    // pointed somewhere shared): never measured, never deleted.
+    let foreign = projects.join("my-code");
+    put(&foreign.join("src/main.rs"), KB);
+    let foreign_before = hashes(&foreign, None);
     let outside = hashes(&data, Some("projects"));
     assert_eq!(outside.len(), 8);
     let held_before = (hashes(&projects.join("4444444444444444"), None), hashes(&projects.join("5555555555555555-i2"), None));
-    assert_eq!(size(&projects), 1500 * KB as u64);
+    assert_eq!(size(&projects), 1501 * KB as u64);
 
     let holder = hold(&format!("project={}|instance={}", projects.join("4444444444444444").display(), data.join("instances/2.lock").display()));
 
@@ -182,7 +188,7 @@ fn gc_evicts_only_idle_projects_and_touches_nothing_else() {
     let (_, out) = gc(&data, &["--dry-run", "--max-gb", "0.0007"]);
     assert_eq!(out.matches("would delete").count(), 3, "{out}");
     assert!(out.contains("(dry run: nothing deleted)"), "{out}");
-    assert_eq!(size(&projects), 1500 * KB as u64);
+    assert_eq!(size(&projects), 1501 * KB as u64);
     for n in ["1111111111111111", "2222222222222222", "3333333333333333-i4", "4444444444444444", "5555555555555555-i2"] {
         assert!(projects.join(n).is_dir(), "dry run deleted {n}");
     }
@@ -204,6 +210,8 @@ fn gc_evicts_only_idle_projects_and_touches_nothing_else() {
     // With the second process gone, nothing holds the other two.
     let (_, out) = gc(&data, &["--max-gb", "0", "--json"]);
     assert_eq!(evicted(&out).len(), 2, "{out}");
-    assert_eq!(size(&projects), 0);
+    assert!(!out.contains("my-code"), "{out}");
+    assert_eq!(size(&projects), KB as u64);
+    assert_eq!(hashes(&foreign, None), foreign_before, "a folder throng did not make changed");
     assert_eq!(hashes(&data, Some("projects")), outside, "a file outside projects/ changed");
 }
