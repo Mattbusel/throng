@@ -665,7 +665,7 @@ struct CallDir(tempfile::TempDir);
 
 impl CallDir {
     fn new() -> std::io::Result<CallDir> {
-        let d = tempfile::Builder::new().prefix("throng-codex-call-").tempdir()?;
+        let d = super::private_tempdir("throng-codex-call-")?;
         std::fs::create_dir(d.path().join("work"))?;
         Ok(CallDir(d))
     }

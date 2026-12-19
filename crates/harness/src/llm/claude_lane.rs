@@ -124,7 +124,7 @@ struct CallDir(tempfile::TempDir);
 
 impl CallDir {
     fn new() -> std::io::Result<CallDir> {
-        let d = tempfile::Builder::new().prefix("throng-claude-call-").tempdir()?;
+        let d = super::private_tempdir("throng-claude-call-")?;
         std::fs::create_dir(d.path().join("work"))?;
         Ok(CallDir(d))
     }

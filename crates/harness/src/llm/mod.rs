@@ -267,6 +267,21 @@ impl ProviderConfig {
     }
 }
 
+/// A new folder for one plan-lane call (`claude -p`, `codex exec`): a random
+/// name under the temp directory, never a folder that already exists, and
+/// private to the user. On Unix it is created 0700 (tempfile's default is the
+/// umask's, usually 0755); on Windows the temp directory is per-user.
+pub(crate) fn private_tempdir(prefix: &str) -> std::io::Result<tempfile::TempDir> {
+    let mut b = tempfile::Builder::new();
+    b.prefix(prefix);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        b.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    b.tempdir()
+}
+
 pub fn build_provider(cfg: &ProviderConfig) -> Result<Arc<dyn Provider>> {
     // A registered instance stands in for its kind, built-in kinds included,
     // so tests can script a `claude-code` lane without a Claude Code process.

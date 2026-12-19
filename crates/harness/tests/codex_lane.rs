@@ -159,8 +159,9 @@ impl Fake {
                 format!("    pwd > '{cwd}'\n    sh '{child}'\n    exit 0 ;;\n", cwd = p("cwd-path.txt"), child = p("child.sh"))
             } else {
                 format!(
-                    "{reject}    ls -A > '{cwd}'\n    cp ../instructions.md '{ins}'\n    cat > '{stdin}'\n    cat '{events}'\n    exit 0 ;;\n",
+                    "{reject}    ls -A > '{cwd}'\n    ls -ld .. > '{mode}'\n    cp ../instructions.md '{ins}'\n    cat > '{stdin}'\n    cat '{events}'\n    exit 0 ;;\n",
                     cwd = p("cwd.txt"),
+                    mode = p("mode.txt"),
                     ins = p("instructions.txt"),
                     stdin = p("stdin.txt"),
                     events = p("events.jsonl"),
@@ -617,6 +618,10 @@ async fn call_folder_is_new_even_when_a_predictable_name_is_taken() {
     }
     assert_eq!(resp.expect("call").text, "pong");
     assert_eq!(fake.read("cwd.txt").trim(), "", "Codex runs in a new, empty folder");
+    if !cfg!(windows) {
+        // The call folder (around Codex's `work` folder) is private: 0700.
+        assert!(fake.read("mode.txt").starts_with("drwx------"), "the call folder is private: {}", fake.read("mode.txt"));
+    }
     std::env::remove_var("THRONG_CODEX");
 }
 
