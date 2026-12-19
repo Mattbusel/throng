@@ -8,7 +8,7 @@ const out = fileURLToPath(new URL('../../dist/', import.meta.url))
 const stage = mkdtempSync(join(tmpdir(), 'throng-pack-'))
 try {
   mkdirSync(out, { recursive: true })
-  for (const path of ['package.json', 'README.md', 'cli.mjs', '../../review.mjs', '../../LICENSE']) {
+  for (const path of ['package.json', 'README.md', 'cli.mjs', '../../review.mjs', '../../coordinates.mjs', '../../coordinates.d.mts', '../../LICENSE']) {
     const name = path.split('/').at(-1)
     const content = readFileSync(new URL(path, import.meta.url), 'utf8').replaceAll('\r\n', '\n')
     writeFileSync(join(stage, name), content)

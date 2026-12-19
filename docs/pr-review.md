@@ -7,7 +7,7 @@ Run `node review.mjs --demo` with Node 20+ and Git. It creates a temporary Git r
 Install the versioned GitHub release with Node 20+ and commit the resulting package manifest and lockfile. The package contains the review runner and no install scripts or transitive dependencies.
 
 ```sh
-npm install --save-dev https://github.com/Mattbusel/throng/releases/download/review-npm-v0.1.0/mattbusel-throng-review-0.1.0.tgz
+npm install --save-dev https://github.com/Mattbusel/throng/releases/download/review-npm-v0.2.0/mattbusel-throng-review-0.2.0.tgz
 npx --no-install throng-review --demo
 npx --no-install throng-review --base origin/main -- node --test
 ```
