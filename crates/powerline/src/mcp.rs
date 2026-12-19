@@ -37,7 +37,7 @@ impl Ctx {
         }
     }
     fn sessions(&self, only: Option<&str>) -> Result<Vec<Session>, String> {
-        let found = coord::discover(self.coord(), self.src(), self.targets(), Duration::from_millis(800))?;
+        let found = coord::discover(self.coord(), self.src(), self.targets(), Duration::from_secs(3))?;
         found.iter().filter(|f| only.map(|o| o == f.name).unwrap_or(true)).map(|f| coord::connect(self.coord(), self.src(), f)).collect()
     }
 }

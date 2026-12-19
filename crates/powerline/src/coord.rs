@@ -116,13 +116,24 @@ pub fn discover(st: &CoordState, src: IpAddr, targets: &[SocketAddr], wait: Dura
     let probe = Signed::seal(&st.id, &Probe { magic: crate::DISCOVERY_MAGIC.into(), nonce: nonce.clone(), ts: throng_swarmnet::now_ms() });
     let bytes = serde_json::to_vec(&probe).unwrap_or_default();
     let t0 = Instant::now();
-    for t in targets {
-        let _ = udp.send_to(&bytes, t);
-    }
+    let send = || {
+        for t in targets {
+            let _ = udp.send_to(&bytes, t);
+        }
+    };
+    send();
+    let mut last_probe = Instant::now();
     udp.set_read_timeout(Some(Duration::from_millis(100))).ok();
     let mut found: Vec<Found> = Vec::new();
     let mut buf = vec![0u8; 8192];
-    while t0.elapsed() < wait {
+    // UDP probes can be lost and a loaded host can answer late: probe again every
+    // 250 ms (same nonce, answers are deduplicated by node) and stop as soon as
+    // every enrolled node has answered.
+    while t0.elapsed() < wait && found.len() < st.reg.nodes.len() {
+        if last_probe.elapsed() >= Duration::from_millis(250) {
+            send();
+            last_probe = Instant::now();
+        }
         let Ok((n, _from)) = udp.recv_from(&mut buf) else { continue };
         let Ok(s) = serde_json::from_slice::<Signed>(&buf[..n]) else { continue };
         let Some(signer) = s.signer_key() else { continue };

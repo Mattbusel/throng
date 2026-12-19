@@ -169,7 +169,7 @@ impl Home {
     }
 
     pub fn discover(&self) -> Result<Vec<Found>, String> {
-        coord::discover(&self.coord, self.src, &self.targets, Duration::from_millis(800))
+        coord::discover(&self.coord, self.src, &self.targets, Duration::from_secs(3))
     }
 
     pub fn connect_all(&self) -> Result<Vec<Session>, String> {
