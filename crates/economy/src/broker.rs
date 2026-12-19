@@ -233,7 +233,9 @@ pub fn verify_log(p: &Path) -> Result<usize> {
         if v["prev"].as_str().unwrap_or("") != prev {
             bail!("line {}: chain broken", i + 1);
         }
-        v.as_object_mut().unwrap().remove("hash");
+        // `retain` keeps the other keys in file order whether or not serde_json
+        // preserves insertion order (`remove` would move the last key into the gap).
+        v.as_object_mut().unwrap().retain(|k, _| k != "hash");
         if blake3_hex(v.to_string().as_bytes()) != h {
             bail!("line {}: hash mismatch (record changed)", i + 1);
         }
@@ -1069,6 +1071,19 @@ pub fn call(base: &str, token_file: &Path, path: &str, job: &str, body: &Value) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A log written with sorted keys ("hash" in the middle, as builds without
+    /// serde_json's preserve_order write it) verifies in every build.
+    #[test]
+    fn sorted_key_logs_verify() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("calls.jsonl");
+        let body = r#"{"method":"GET","prev":"","ts":"2026-12-18T00:00:00Z","url":"https://api.github.com/x"}"#;
+        let h = blake3_hex(body.as_bytes());
+        let line = format!(r#"{{"hash":"{h}","method":"GET","prev":"","ts":"2026-12-18T00:00:00Z","url":"https://api.github.com/x"}}"#);
+        std::fs::write(&p, format!("{line}\n")).unwrap();
+        assert_eq!(verify_log(&p).unwrap(), 1);
+    }
 
     #[test]
     fn github_rules_keep_ownership_and_default_branches() {

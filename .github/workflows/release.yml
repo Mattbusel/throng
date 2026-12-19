@@ -58,6 +58,8 @@ jobs:
           # Linux desktop app (needs libwebkit2gtk-4.1 at run time). 22.04 keeps the glibc floor at 2.35.
           - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04, asset: throng-desktop-x86_64-unknown-linux-gnu, desktop: true, run: true }
           - { target: aarch64-apple-darwin, os: macos-latest, asset: throng-aarch64-apple-darwin, desktop: true, run: true }
+          # Intel Macs: the CLI only, cross-built on the Apple silicon runner (the ACP registry lists darwin-x86_64).
+          - { target: x86_64-apple-darwin, os: macos-latest, asset: throng-x86_64-apple-darwin, desktop: false, run: false }
           - { target: x86_64-pc-windows-msvc, os: windows-latest, asset: throng-x86_64-pc-windows-msvc, desktop: true, run: true }
           - { target: aarch64-pc-windows-msvc, os: windows-latest, asset: throng-aarch64-pc-windows-msvc, desktop: true, run: false }
     steps:

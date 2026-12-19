@@ -75,9 +75,14 @@ impl Slot {
         let mut touched = 0;
         let started = std::time::Instant::now();
         let mut stats = crate::fastcopy::CopyStats::default();
+        // Python modules rewritten or removed by this sync (their bytecode goes, below).
+        let mut python: Vec<String> = Vec::new();
         for (rel, hash) in &desired {
             if self.synced.get(rel) == Some(hash) {
                 continue;
+            }
+            if rel.ends_with(".py") {
+                python.push(rel.clone());
             }
             let from_base = !state.overlay.contains_key(rel) && state.base.root.join(rel).is_file();
             let dst = self.src.join(rel);
@@ -126,7 +131,13 @@ impl Slot {
         for rel in stale {
             let _ = std::fs::remove_file(self.src.join(&rel));
             self.synced.remove(&rel);
+            if rel.ends_with(".py") {
+                python.push(rel);
+            }
             touched += 1;
+        }
+        for rel in &python {
+            drop_bytecode(&self.src, rel, &want);
         }
         self.last_state = Some(state.id());
         stats.elapsed = started.elapsed();
@@ -242,10 +253,66 @@ fn link_tree(src: &Path, dst: &Path) -> Result<(u64, u64)> {
     }
 }
 
+/// Remove the bytecode an earlier check left for the module `rel` in the slot.
+/// Python trusts a `__pycache__/<stem>.*.pyc` whose recorded source size and
+/// mtime (whole seconds) match; a same-size rewrite within the same second
+/// (`a - b` -> `a + b`, an off-by-one fix) would run the old code, and the
+/// check would grade the previous state instead of this one. Bytecode that is
+/// part of the state itself (a repository that keeps it) is left alone.
+fn drop_bytecode(src: &Path, rel: &str, keep: &BTreeSet<&str>) {
+    let p = src.join(rel);
+    let (Some(dir), Some(stem)) = (p.parent(), p.file_stem().and_then(|s| s.to_str())) else { return };
+    let prefix = format!("{stem}.");
+    let Ok(entries) = std::fs::read_dir(dir.join("__pycache__")) else { return };
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if !(name.starts_with(&prefix) && name.ends_with(".pyc")) {
+            continue;
+        }
+        let path = e.path();
+        if rel_string(src, &path).is_some_and(|r| keep.contains(r.as_str())) {
+            continue;
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::tree::BaseTree;
+
+    /// A same-size edit synced within the same second must not run the
+    /// bytecode Python cached for the previous content.
+    #[test]
+    fn sync_drops_stale_python_bytecode() {
+        let base_dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(base_dir.path().join("pkg")).unwrap();
+        std::fs::write(base_dir.path().join("pkg/calc.py"), b"def add(a, b):\n    return a - b\n").unwrap();
+        std::fs::write(base_dir.path().join("pkg/other.py"), b"X = 1\n").unwrap();
+        let memo = HashMemo::default();
+        let base = BaseTree::index(base_dir.path(), &memo).unwrap();
+        let st = WorkspaceState::new(base);
+        let slot_dir = tempfile::tempdir().unwrap();
+        let mut slot = Slot::create(0, slot_dir.path().to_path_buf(), &st).unwrap();
+        // What a check run leaves behind.
+        let cache = slot.src.join("pkg/__pycache__");
+        std::fs::create_dir_all(&cache).unwrap();
+        for f in ["calc.cpython-312.pyc", "calc.cpython-312.opt-1.pyc", "other.cpython-312.pyc", "calculator.cpython-312.pyc"] {
+            std::fs::write(cache.join(f), b"bytecode").unwrap();
+        }
+        let st2 = st.with_file("pkg/calc.py", b"def add(a, b):\n    return a + b\n".to_vec());
+        slot.sync(&st2).unwrap();
+        assert!(!cache.join("calc.cpython-312.pyc").exists(), "stale bytecode of the rewritten module survived");
+        assert!(!cache.join("calc.cpython-312.opt-1.pyc").exists());
+        assert!(cache.join("other.cpython-312.pyc").exists(), "bytecode of unchanged modules stays");
+        assert!(cache.join("calculator.cpython-312.pyc").exists());
+        // A removed module loses its bytecode too.
+        std::fs::write(cache.join("other.cpython-312.pyc"), b"bytecode").unwrap();
+        slot.sync(&st2.with_deleted("pkg/other.py")).unwrap();
+        assert!(!cache.join("other.cpython-312.pyc").exists());
+    }
 
     #[test]
     fn local_artifact_names() {

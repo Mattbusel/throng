@@ -117,6 +117,20 @@ pub struct Scenario {
     pub origin: Origin,
 }
 
+/// Objects rebuilt with their keys in sorted order, so a content id does not
+/// depend on whether serde_json keeps insertion order (its `preserve_order`
+/// feature, which a dependency of the throng binary turns on).
+fn sorted_keys(v: Value) -> Value {
+    match v {
+        Value::Object(o) => {
+            let kv: std::collections::BTreeMap<String, Value> = o.into_iter().map(|(k, v)| (k, sorted_keys(v))).collect();
+            Value::Object(kv.into_iter().collect())
+        }
+        Value::Array(a) => Value::Array(a.into_iter().map(sorted_keys).collect()),
+        other => other,
+    }
+}
+
 fn format_v() -> u32 {
     FORMAT
 }
@@ -128,7 +142,7 @@ impl Scenario {
         if let Some(o) = v.as_object_mut() {
             o.remove("origin");
         }
-        let h = blake3::hash(v.to_string().as_bytes());
+        let h = blake3::hash(sorted_keys(v).to_string().as_bytes());
         format!("sc-{}", &h.to_hex()[..12])
     }
 
@@ -311,6 +325,14 @@ pub fn schema() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Scenario ids are content ids kept in archives: the same scenario must
+    /// keep its id whatever key order serde_json uses (preserve_order or not).
+    #[test]
+    fn ids_do_not_depend_on_json_key_order() {
+        let s = basic(42, Lang::Rust, Bug::OffByOne, vec![Fault { kind: FaultKind::FlakyTest { p: 0.5 }, target: Some("w-0".into()), start_after: 1, times: Some(2) }]);
+        assert_eq!(s.id(), "sc-bba820264b01");
+    }
 
     #[test]
     fn roundtrip_and_ids() {

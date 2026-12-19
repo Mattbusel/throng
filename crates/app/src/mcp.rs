@@ -7,6 +7,13 @@
 //!
 //! stdout carries only JSON-RPC messages (one per line); everything else goes
 //! to stderr.
+//!
+//! Protocol revisions: 2026-07-28 (stateless: every request carries its
+//! version and client capabilities in `_meta`, `server/discover` lists what the
+//! server supports, an unsupported version gets `UnsupportedProtocolVersion`
+//! -32022 with the supported list) and the `initialize` handshake revisions
+//! 2025-06-18, 2025-03-26 and 2024-11-05. A request with no per-request version
+//! is served as the handshake era always was. Prompts: `verify` and `swarm`.
 
 use crate::core::Core;
 use anyhow::{anyhow, Result};
@@ -16,7 +23,144 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-const PROTOCOLS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
+/// Revisions that use the `initialize` handshake, newest first.
+const LEGACY: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
+/// Stateless revisions (version and capabilities in each request's `_meta`), newest first.
+const MODERN: &[&str] = &["2026-07-28"];
+const META_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
+const META_CLIENT_CAPS: &str = "io.modelcontextprotocol/clientCapabilities";
+const META_SERVER_INFO: &str = "io.modelcontextprotocol/serverInfo";
+/// `UnsupportedProtocolVersionError` (2026-07-28).
+const UNSUPPORTED_VERSION: i64 = -32022;
+/// Lists never change while the binary runs: let clients cache them for an hour.
+const LIST_TTL_MS: u64 = 3_600_000;
+const INSTRUCTIONS: &str = "throng runs swarms of coding agents on a repo and verifies every result with real builds and tests. Typical flow: throng_swarm -> throng_status(wait_seconds) -> throng_result -> throng_apply (only if the user wants the change). throng_verify runs a repo's tests through the cached engine and is useful on its own.";
+
+/// Every revision this server speaks, newest first.
+fn supported_versions() -> Vec<&'static str> {
+    MODERN.iter().chain(LEGACY.iter()).copied().collect()
+}
+
+fn server_info() -> Value {
+    json!({"name": "throng", "version": crate::core::VERSION})
+}
+
+fn capabilities() -> Value {
+    json!({"tools": {"listChanged": false}, "prompts": {"listChanged": false}})
+}
+
+/// How one request is served.
+#[derive(Clone, Debug, PartialEq)]
+enum Era {
+    /// No per-request version (or a handshake revision named in `_meta`): served as before.
+    Legacy,
+    /// A stateless revision named in `_meta`: results carry `resultType`, server info and cache hints.
+    Modern,
+}
+
+/// The era of a request from its `_meta`, or the JSON-RPC error to answer with.
+fn era_of(params: &Value) -> std::result::Result<Era, Value> {
+    let meta = params.get("_meta");
+    let Some(v) = meta.and_then(|m| m.get(META_VERSION)) else { return Ok(Era::Legacy) };
+    let Some(v) = v.as_str() else {
+        return Err(json!({"code": -32602, "message": format!("{META_VERSION} must be a string")}));
+    };
+    if !supported_versions().contains(&v) {
+        return Err(json!({"code": UNSUPPORTED_VERSION, "message": "Unsupported protocol version", "data": {"supported": supported_versions(), "requested": v}}));
+    }
+    if !MODERN.contains(&v) {
+        return Ok(Era::Legacy);
+    }
+    if meta.and_then(|m| m.get(META_CLIENT_CAPS)).is_none() {
+        return Err(json!({"code": -32602, "message": format!("missing {META_CLIENT_CAPS} in _meta (required by protocol {v})")}));
+    }
+    Ok(Era::Modern)
+}
+
+/// The `initialize` result (handshake era). A known handshake revision is
+/// echoed; any other gets the newest handshake revision, which the client may
+/// accept or not. A stateless revision is never negotiated here: 2026-07-28
+/// has no `initialize`, and an `initialize` selects handshake semantics.
+fn initialize(params: &Value) -> Value {
+    let asked = params["protocolVersion"].as_str().unwrap_or(LEGACY[0]);
+    let v = if LEGACY.contains(&asked) { asked } else { LEGACY[0] };
+    json!({"protocolVersion": v, "capabilities": capabilities(), "serverInfo": server_info(), "instructions": INSTRUCTIONS})
+}
+
+/// `server/discover` (2026-07-28): versions, capabilities and identity in one call.
+fn discover() -> Value {
+    json!({
+        "resultType": "complete",
+        "supportedVersions": supported_versions(),
+        "capabilities": capabilities(),
+        "instructions": INSTRUCTIONS,
+        "ttlMs": LIST_TTL_MS,
+        "cacheScope": "public",
+        "_meta": {META_SERVER_INFO: server_info()},
+    })
+}
+
+/// Fields every 2026-07-28 result carries; list results also get cache hints.
+fn modernize(method: &str, r: &mut Value) {
+    let Some(o) = r.as_object_mut() else { return };
+    o.entry("resultType").or_insert_with(|| json!("complete"));
+    let meta = o.entry("_meta").or_insert_with(|| json!({}));
+    if let Some(m) = meta.as_object_mut() {
+        m.insert(META_SERVER_INFO.to_string(), server_info());
+    }
+    if matches!(method, "tools/list" | "prompts/list" | "resources/list" | "resources/templates/list") {
+        o.insert("ttlMs".into(), json!(LIST_TTL_MS));
+        o.insert("cacheScope".into(), json!("public"));
+    }
+}
+
+fn prompts() -> Value {
+    json!([
+        {
+            "name": "verify",
+            "title": "Verify with throng",
+            "description": "Run this repository's build and tests through throng's engine and report the real result.",
+            "arguments": [
+                {"name": "repo", "description": "Absolute path of the repository (default: the working directory).", "required": false},
+                {"name": "profile", "description": "Check profile: test, check, clippy, build or a throng.toml name (default: test).", "required": false}
+            ]
+        },
+        {
+            "name": "swarm",
+            "title": "Hand a goal to a throng swarm",
+            "description": "Start a swarm of coding agents on a goal; only a change your tests passed comes back.",
+            "arguments": [
+                {"name": "goal", "description": "What the swarm must achieve, stated so a test run can confirm it.", "required": true},
+                {"name": "repo", "description": "Absolute path of the repository (default: the working directory).", "required": false}
+            ]
+        }
+    ])
+}
+
+/// `prompts/get`: the prompt text with its arguments filled in.
+fn get_prompt(params: &Value) -> std::result::Result<Value, Value> {
+    let name = params["name"].as_str().unwrap_or("");
+    let arg = |k: &str| params["arguments"][k].as_str().map(str::trim).filter(|v| !v.is_empty()).map(String::from);
+    let repo = arg("repo").map(|r| format!("the repository at {r}")).unwrap_or_else(|| "the current repository (absolute path of the working directory)".into());
+    let (description, text) = match name {
+        "verify" => {
+            let profile = arg("profile").map(|p| format!(", with profile `{p}`")).unwrap_or_default();
+            (
+                "Run the repo's checks through throng's engine",
+                format!("Call the throng `throng_verify` tool on {repo}{profile}. Then report in a few lines: pass or fail, tests passed and failed, the failing test names with the first relevant lines of their output, and whether results came from cache. If something failed, say which change most likely caused it and offer to fix it. Never describe work as done while this check is failing."),
+            )
+        }
+        "swarm" => {
+            let Some(goal) = arg("goal") else { return Err(json!({"code": -32602, "message": "prompt swarm needs the argument goal"})) };
+            (
+                "Hand a goal to a throng swarm",
+                format!("Start a throng swarm on {repo} with the `throng_swarm` tool, goal = {goal:?}. Then call `throng_status` with wait_seconds 300 (repeat until it reports finished), and `throng_result`. Show the user: how many agents verified a change, the engine's check line, the diff stat and the patch. Ask before calling `throng_apply`; it refuses if any touched file changed meanwhile."),
+            )
+        }
+        other => return Err(json!({"code": -32602, "message": format!("unknown prompt '{other}'; prompts: verify, swarm")})),
+    };
+    Ok(json!({"description": description, "messages": [{"role": "user", "content": {"type": "text", "text": text}}]}))
+}
 
 fn tools() -> Value {
     let repo = json!({"type": "string", "description": "Absolute path of the repository folder. Never modified unless you call throng_apply."});
@@ -572,6 +716,45 @@ async fn call(core: &Arc<Core>, name: &str, a: &Value) -> Result<Value> {
     }
 }
 
+async fn dispatch(core: &Arc<Core>, method: &str, params: &Value) -> std::result::Result<Value, Value> {
+    match method {
+        "initialize" => Ok(initialize(params)),
+        "server/discover" => Ok(discover()),
+        "ping" => Ok(json!({})),
+        "tools/list" => Ok(json!({"tools": tools()})),
+        "tools/call" => {
+            let name = params["name"].as_str().unwrap_or("").to_string();
+            let args = params.get("arguments").cloned().unwrap_or(json!({}));
+            Ok(match call(core, &name, &args).await {
+                Ok(v) => v,
+                Err(e) => error_text(format!("{e:#}")),
+            })
+        }
+        "resources/list" => Ok(json!({"resources": []})),
+        "resources/templates/list" => Ok(json!({"resourceTemplates": []})),
+        "prompts/list" => Ok(json!({"prompts": prompts()})),
+        "prompts/get" => get_prompt(params),
+        m => Err(json!({"code": -32601, "message": format!("method not found: {m}")})),
+    }
+}
+
+/// One JSON-RPC request: its reply, with the fields its protocol revision requires.
+async fn reply(core: &Arc<Core>, id: Value, method: &str, params: &Value) -> Value {
+    let era = match era_of(params) {
+        Ok(e) => e,
+        Err(e) => return json!({"jsonrpc": "2.0", "id": id, "error": e}),
+    };
+    match dispatch(core, method, params).await {
+        Ok(mut r) => {
+            if era == Era::Modern {
+                modernize(method, &mut r);
+            }
+            json!({"jsonrpc": "2.0", "id": id, "result": r})
+        }
+        Err(e) => json!({"jsonrpc": "2.0", "id": id, "error": e}),
+    }
+}
+
 pub async fn serve(data_dir: Option<PathBuf>) -> Result<i32> {
     let core = Core::new(data_dir);
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
@@ -585,6 +768,8 @@ pub async fn serve(data_dir: Option<PathBuf>) -> Result<i32> {
             }
         }
     });
+    // Requests in flight, by JSON id, so notifications/cancelled can stop them.
+    let inflight: Arc<parking_lot::Mutex<std::collections::HashMap<String, tokio::task::AbortHandle>>> = Default::default();
     while let Ok(Some(line)) = lines.next_line().await {
         let line = line.trim().to_string();
         if line.is_empty() {
@@ -600,42 +785,30 @@ pub async fn serve(data_dir: Option<PathBuf>) -> Result<i32> {
         let id = msg.get("id").cloned();
         let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("").to_string();
         let params = msg.get("params").cloned().unwrap_or(Value::Null);
-        let Some(id) = id else { continue }; // notifications need no reply
+        let Some(id) = id else {
+            // Notifications need no reply; a cancel stops its request, which then never answers.
+            if method == "notifications/cancelled" {
+                if let Some(h) = params.get("requestId").and_then(|r| inflight.lock().remove(&r.to_string())) {
+                    h.abort();
+                }
+            }
+            continue;
+        };
         let core = core.clone();
         let tx = tx.clone();
+        let key = id.to_string();
+        let done = inflight.clone();
+        let k2 = key.clone();
         // Tool calls can block (throng_status wait_seconds), so each request runs on its own task.
-        tokio::spawn(async move {
-            let reply = match method.as_str() {
-                "initialize" => {
-                    let asked = params["protocolVersion"].as_str().unwrap_or(PROTOCOLS[0]);
-                    let v = if PROTOCOLS.contains(&asked) { asked } else { PROTOCOLS[0] };
-                    Ok(json!({
-                        "protocolVersion": v,
-                        "capabilities": {"tools": {"listChanged": false}},
-                        "serverInfo": {"name": "throng", "version": crate::core::VERSION},
-                        "instructions": "throng runs swarms of coding agents on a repo and verifies every result with real builds and tests. Typical flow: throng_swarm -> throng_status(wait_seconds) -> throng_result -> throng_apply (only if the user wants the change). throng_verify runs a repo's tests through the cached engine and is useful on its own.",
-                    }))
-                }
-                "ping" => Ok(json!({})),
-                "tools/list" => Ok(json!({"tools": tools()})),
-                "tools/call" => {
-                    let name = params["name"].as_str().unwrap_or("").to_string();
-                    let args = params.get("arguments").cloned().unwrap_or(json!({}));
-                    Ok(match call(&core, &name, &args).await {
-                        Ok(v) => v,
-                        Err(e) => error_text(format!("{e:#}")),
-                    })
-                }
-                "resources/list" => Ok(json!({"resources": []})),
-                "prompts/list" => Ok(json!({"prompts": []})),
-                m => Err(json!({"code": -32601, "message": format!("method not found: {m}")})),
-            };
-            let out = match reply {
-                Ok(r) => json!({"jsonrpc": "2.0", "id": id, "result": r}),
-                Err(e) => json!({"jsonrpc": "2.0", "id": id, "error": e}),
-            };
+        let task = tokio::spawn(async move {
+            let out = reply(&core, id, &method, &params).await;
+            done.lock().remove(&k2);
             let _ = tx.send(out.to_string());
         });
+        inflight.lock().insert(key.clone(), task.abort_handle());
+        if task.is_finished() {
+            inflight.lock().remove(&key);
+        }
     }
     drop(tx);
     let _ = writer.await;
@@ -668,5 +841,68 @@ mod objective_tests {
         assert!(names.contains(&"throng_objective_run"));
         let run = t.as_array().unwrap().iter().find(|x| x["name"] == "throng_objective_run").unwrap();
         assert_eq!(run["inputSchema"]["required"], json!(["cycles"]));
+    }
+}
+
+#[cfg(test)]
+mod protocol_tests {
+    use super::*;
+
+    fn meta(v: &str) -> Value {
+        json!({"_meta": {META_VERSION: v, META_CLIENT_CAPS: {}}})
+    }
+
+    #[test]
+    fn eras_and_versions() {
+        assert_eq!(era_of(&json!({})), Ok(Era::Legacy));
+        assert_eq!(era_of(&Value::Null), Ok(Era::Legacy));
+        assert_eq!(era_of(&meta("2026-07-28")), Ok(Era::Modern));
+        assert_eq!(era_of(&meta("2025-06-18")), Ok(Era::Legacy));
+        let e = era_of(&meta("1900-01-01")).unwrap_err();
+        assert_eq!(e["code"], -32022);
+        assert_eq!(e["data"]["requested"], "1900-01-01");
+        assert_eq!(e["data"]["supported"][0], "2026-07-28");
+        assert!(e["data"]["supported"].as_array().unwrap().contains(&json!("2025-06-18")));
+        let e = era_of(&json!({"_meta": {META_VERSION: "2026-07-28"}})).unwrap_err();
+        assert_eq!(e["code"], -32602);
+    }
+
+    #[test]
+    fn initialize_negotiates() {
+        assert_eq!(initialize(&json!({"protocolVersion": "2025-06-18"}))["protocolVersion"], "2025-06-18");
+        assert_eq!(initialize(&json!({"protocolVersion": "2024-11-05"}))["protocolVersion"], "2024-11-05");
+        assert_eq!(initialize(&json!({"protocolVersion": "2099-01-01"}))["protocolVersion"], "2025-06-18");
+        // The stateless revision has no handshake: an `initialize` asking for it gets a handshake revision.
+        assert_eq!(initialize(&json!({"protocolVersion": "2026-07-28"}))["protocolVersion"], "2025-06-18");
+    }
+
+    #[test]
+    fn modern_results_carry_required_fields() {
+        let mut r = json!({"tools": []});
+        modernize("tools/list", &mut r);
+        assert_eq!(r["resultType"], "complete");
+        assert_eq!(r["ttlMs"], LIST_TTL_MS);
+        assert_eq!(r["cacheScope"], "public");
+        assert_eq!(r["_meta"][META_SERVER_INFO]["name"], "throng");
+        let mut c = json!({"content": []});
+        modernize("tools/call", &mut c);
+        assert_eq!(c["resultType"], "complete");
+        assert!(c.get("ttlMs").is_none());
+        let d = discover();
+        assert_eq!(d["supportedVersions"][0], "2026-07-28");
+        assert!(d["capabilities"]["tools"].is_object());
+    }
+
+    #[test]
+    fn prompts_fill_arguments() {
+        let all = prompts();
+        let names: Vec<&str> = all.as_array().unwrap().iter().filter_map(|p| p["name"].as_str()).collect();
+        assert_eq!(names, vec!["verify", "swarm"]);
+        let v = get_prompt(&json!({"name": "swarm", "arguments": {"goal": "make the tests pass", "repo": "/r"}})).unwrap();
+        let text = v["messages"][0]["content"]["text"].as_str().unwrap();
+        assert!(text.contains("throng_swarm") && text.contains("make the tests pass") && text.contains("/r"), "{text}");
+        assert_eq!(get_prompt(&json!({"name": "swarm"})).unwrap_err()["code"], -32602);
+        assert_eq!(get_prompt(&json!({"name": "nope"})).unwrap_err()["code"], -32602);
+        assert!(get_prompt(&json!({"name": "verify"})).unwrap()["messages"][0]["content"]["text"].as_str().unwrap().contains("throng_verify"));
     }
 }

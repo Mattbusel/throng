@@ -96,6 +96,29 @@ jobs:
           key: desktop
       - run: cargo check -p throng --locked
 
+  acp-registry:
+    name: ACP registry entry
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install "jsonschema>=4,<5"
+      # packaging/acp/throng against the ACP registry's own validator at a pinned
+      # commit: schema, id, version pinning, icon. URL checks wait for the release.
+      - name: agent.json and icon.svg
+        run: python packaging/acp/validate.py
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: acp-cli
+      - name: throng (Linux CLI)
+        run: cargo build -p throng --no-default-features --locked
+      # The registry's auth check: `throng acp` answers initialize with an agent or terminal auth method.
+      - name: registry auth check
+        run: python packaging/acp/validate.py --auth-check target/debug/throng
+
   ui:
     name: web UI
     runs-on: ubuntu-latest
