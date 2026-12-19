@@ -242,8 +242,15 @@ struct TurnMark {
 struct ProofTurn {
     /// None until a check the proof gate has a template for is known: taken
     /// from the project's main check when the turn starts, else from the
-    /// check the hand-back ran.
+    /// check the hand-back ran (for a replay, the first replayed command
+    /// with a template).
     runner: Option<crate::proof::Runner>,
+    /// The runner came from the agent's replayed test commands.
+    from_replay: bool,
+    /// Why there is no runner when the hand-back check was a replay none of
+    /// whose commands has a proof template (`npm test`, `go test`): the
+    /// verdict's proof gate then reads `not_run` with this reason.
+    no_template: Option<String>,
     examiner: ModelSpec,
     /// What the examiner tests, taken when the turn starts: a compaction
     /// later in the turn may fold the request into a summary.
@@ -259,6 +266,10 @@ impl ProofTurn {
     /// The status and report for the verdict. None when the turn changed
     /// nothing and the examiner never ran.
     fn finish(self, changed: bool) -> Option<(crate::proof::Status, crate::proof::ProofReport)> {
+        if let (None, Some(why), true) = (&self.runner, &self.no_template, changed) {
+            let discarded = vec![crate::proof::Discarded { name: "examiner".into(), reason: why.clone() }];
+            return Some((crate::proof::Status::NotRun, crate::proof::ProofReport { examiner_model: self.examiner.label(), discarded, ..Default::default() }));
+        }
         if self.runner.is_none() || (self.exam.is_none() && !changed) {
             return None;
         }
@@ -1364,12 +1375,39 @@ impl Session {
                             let mut proof_fb: Option<String> = None;
                             if let Some(pt) = proof_turn.as_mut() {
                                 pt.status = crate::proof::Status::NotRun;
-                                if pt.runner.is_none() {
+                                if replayed {
+                                    // The check is the agent's own test run: the proof tests run
+                                    // under the first replayed command's runner with a template,
+                                    // with their own narrow selection, never the agent's labels.
+                                    // It stands in for a detected runner that could not start.
+                                    // Fixed once the examiner has written tests for a runner.
+                                    if pt.exam.is_none() && (pt.runner.is_none() || pt.from_replay || meta.unavailable.is_some()) {
+                                        match crate::proof::runner_for_replay(meta.replay.iter().map(|x| x.command.as_str())) {
+                                            Some(rr) => {
+                                                if pt.runner.as_ref() != Some(&rr) {
+                                                    self.notice(
+                                                        "info",
+                                                        format!("proof: tests run under your agent's replayed test runner ({}: `{}`), one proof file at a time", rr.kind.as_str(), rr.command),
+                                                    );
+                                                }
+                                                pt.runner = Some(rr);
+                                                pt.from_replay = true;
+                                                pt.no_template = None;
+                                            }
+                                            None if pt.runner.is_none() => {
+                                                let n = meta.replay.len();
+                                                pt.no_template =
+                                                    Some(format!("not run: the proof gate has no test template for the replayed command{} `{}`", if n == 1 { "" } else { "s" }, meta.command));
+                                            }
+                                            None => {}
+                                        }
+                                    }
+                                } else if pt.runner.is_none() {
                                     pt.runner = crate::proof::runner_for_profile(&project, &r.profile);
                                 }
                                 if good && self.mode() == Mode::Verified && pt.runner.is_some() {
                                     let goal = pt.goal.clone();
-                                    if let (Some(tool), None) = (&meta.unavailable, &pt.exam) {
+                                    if let (Some(tool), None, false) = (&meta.unavailable, &pt.exam, pt.from_replay) {
                                         // The proof tests need the runner the check is missing.
                                         let why = format!("not run: {tool} is not installed, so proof tests cannot run");
                                         pt.exam = Some(crate::proof::Exam {
@@ -1678,7 +1716,7 @@ impl Session {
         }
         let runner = crate::proof::runner(&self.project());
         let examiner = self.inner.cfg.proof.examiner.as_deref().and_then(ModelSpec::parse).unwrap_or_else(|| self.model("lead"));
-        Some(ProofTurn { runner, examiner, goal: self.proof_goal(), exam: None, last: None, status: crate::proof::Status::NotRun })
+        Some(ProofTurn { runner, from_replay: false, no_template: None, examiner, goal: self.proof_goal(), exam: None, last: None, status: crate::proof::Status::NotRun })
     }
 
     /// What the examiner tests: this turn's request, with the person's

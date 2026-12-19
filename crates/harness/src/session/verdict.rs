@@ -266,17 +266,25 @@ impl Verdict {
         if let Some(n) = &self.note {
             s.push_str(&format!(" ({n})"));
         }
+        let kept = self.proof.as_ref().map(|p| p.kept.len()).unwrap_or(0);
+        let tests = |n: usize| format!("{n} independent proof test{}", if n == 1 { "" } else { "s" });
+        // A replayed check with proof: the agent's tests were replayed AND the
+        // examiner's tests passed on the change.
+        let replay_proof = self.checks.source == SOURCE_REPLAY && self.evidence == "proof";
         if self.checks.source == SOURCE_REPLAY {
             let verb = if self.outcome == Outcome::VerifiedChange { "verified by replaying" } else { "replayed" };
             s.push_str(&format!(" · {verb} your agent's test run: {}", self.checks.command));
+            if replay_proof {
+                s.push_str(&format!(", and {} passed", tests(kept)));
+            }
         }
         if self.checks.ran {
             s.push_str(&format!(" · check: {} passed, {} failed", self.checks.passed, self.checks.failed));
         }
-        if let Some(g) = self.gates.iter().find(|g| g.name == "proof") {
-            let kept = self.proof.as_ref().map(|p| p.kept.len()).unwrap_or(0);
+        if let (Some(g), false) = (self.gates.iter().find(|g| g.name == "proof"), replay_proof) {
             s.push_str(&match g.status.as_str() {
                 "none_kept" => " · proof: none kept".to_string(),
+                "not_run" => " · proof: not run".to_string(),
                 st => format!(" · proof: {st} ({kept} independent test{})", if kept == 1 { "" } else { "s" }),
             });
         }
@@ -614,6 +622,38 @@ mod tests {
         }
         let e = Verdict::error("no model found. Use one of:\n  - ...", EXIT_ERROR);
         assert_eq!((e.outcome, e.exit_code, e.note.as_deref()), (Outcome::Error, 1, Some("no model found. Use one of:")));
+    }
+
+    /// A replayed check with kept proof tests that pass: the line says the
+    /// agent's tests were replayed and how many independent tests passed;
+    /// the source stays agent_replay. No proof template: not run, no claim.
+    #[test]
+    fn replayed_check_with_proof_says_both() {
+        use crate::proof::{Kept, ProofReport, Status};
+        let cmd = "python tests/runtests.py calc_tests";
+        let replayed = |o: Outcome| {
+            let mut v = Verdict::new(o).with_check(&check(o == Outcome::VerifiedChange, vec![unit(o == Outcome::VerifiedChange, 1, 0)]), cmd);
+            v.checks.source = SOURCE_REPLAY.into();
+            v
+        };
+        let kept = vec![Kept { name: "AddTests.test_sum".into(), file: "tests/calc_tests/test_throng_proof_0.py".into() }];
+        let v = replayed(Outcome::VerifiedChange).with_proof(Status::Pass, ProofReport { kept: kept.clone(), ..Default::default() });
+        assert_eq!((v.evidence.as_str(), v.checks.source.as_str()), ("proof", SOURCE_REPLAY));
+        assert!(v.line().contains("verified by replaying your agent's test run: python tests/runtests.py calc_tests, and 1 independent proof test passed"), "{}", v.line());
+        assert_eq!(v.line().matches("independent").count(), 1, "said once: {}", v.line());
+        let two = replayed(Outcome::VerifiedChange).with_proof(Status::Pass, ProofReport { kept: vec![kept[0].clone(), kept[0].clone()], ..Default::default() });
+        assert!(two.line().contains(", and 2 independent proof tests passed"), "{}", two.line());
+        // A kept test that fails on the change: replayed, never "verified by", and the test is named.
+        let f = replayed(Outcome::NotVerified)
+            .with_proof(Status::Fail, ProofReport { kept: kept.clone(), candidate_failures: vec!["tests/calc_tests/test_throng_proof_0.py::AddTests.test_sum".into()], ..Default::default() });
+        assert_ne!(f.evidence, "proof");
+        assert!(f.line().contains("replayed your agent's test run") && !f.line().contains("verified by") && !f.line().contains("passed, and"), "{}", f.line());
+        assert!(f.line().contains("independent proof test fails on the change: AddTests.test_sum") && f.line().contains("proof: fail (1 independent test)"), "{}", f.line());
+        // No template for the replayed command: the gate did not run, and nothing claims proof.
+        let n = replayed(Outcome::VerifiedChange).with_proof(Status::NotRun, ProofReport::default());
+        assert_eq!(n.evidence, "existing_tests");
+        assert!(n.line().ends_with(&format!(" · proof: not run · {}", n.cost.label())), "{}", n.line());
+        assert!(!n.line().contains("independent"), "{}", n.line());
     }
 
     #[test]
