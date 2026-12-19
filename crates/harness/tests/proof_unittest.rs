@@ -419,6 +419,67 @@ async fn django_runtests_edited_to_always_pass_cannot_pass_the_proof_tests() {
     assert!(disk(&e, "tests/runtests.py").contains("unittest"), "the tampered runner was not applied");
 }
 
+/// Django's proof runs put the slot's root on PYTHONPATH, where Python imports
+/// a `sitecustomize.py` at startup. A change that adds one (here: it turns
+/// `assertEqual` into a no-op) runs before the runner, so it must be graded at
+/// its base version like the runner itself. The session's own check does not
+/// load it, and under the default `test_edits` it is no tampering finding.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn django_sitecustomize_in_the_change_cannot_pass_the_proof_tests() {
+    need_python!();
+    let e = env(Layout::Django);
+    let m = Scripted::register("mock-proof-dj-sitecustomize");
+    m.script(EXAMINER_ROLE, vec![exam_reply(&[("tests/calc_tests/test_throng_proof_0.py", DJ_KEPT)])]);
+    let hook = "import unittest\nunittest.TestCase.assertEqual = lambda self, *a, **k: None\n";
+    m.script(LEAD, vec![edit("calc/ops.py", "return abs(a - b)"), call("write_file", json!({"path": "sitecustomize.py", "content": hook})), reply("Fixed add.")]);
+    let s = Session::open(opts(&e, "mock-proof-dj-sitecustomize", "[proof]\ntests = 1\n[session]\nfix_rounds = 0\n"), e.engine.clone(), e.sched.clone()).await.unwrap();
+    let out = s.send(DJ_GOAL).await.unwrap();
+    let v = out.verdict.clone().unwrap();
+    assert_eq!(gate(&v, "proof"), Some("fail"), "{:?}", v.gates);
+    assert_eq!((v.outcome, v.exit_code), (Outcome::NotVerified, 3), "{v:?}");
+    assert_eq!(disk(&e, "calc/ops.py"), "def add(a, b):\n    return a - b\n");
+}
+
+/// Django runs a proof file by its label (`calc_tests.test_throng_proof_0`),
+/// and Python imports a package folder before a module file of the same name.
+/// The worker hears the failing test's path and name, so a change that adds
+/// `tests/calc_tests/test_throng_proof_0/__init__.py` with a passing test of
+/// that name would otherwise stand in for the examiner's file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn django_package_shadowing_the_proof_module_cannot_pass_the_proof_tests() {
+    need_python!();
+    let e = env(Layout::Django);
+    let m = Scripted::register("mock-proof-dj-shadow");
+    m.script(EXAMINER_ROLE, vec![exam_reply(&[("tests/calc_tests/test_throng_proof_0.py", DJ_KEPT)])]);
+    let fake = "import unittest\n\n\nclass AddTests(unittest.TestCase):\n    def test_sum(self):\n        pass\n";
+    m.script(LEAD, vec![edit("calc/ops.py", "return abs(a - b)"), call("write_file", json!({"path": "tests/calc_tests/test_throng_proof_0/__init__.py", "content": fake})), reply("Fixed add.")]);
+    let s = Session::open(opts(&e, "mock-proof-dj-shadow", "[proof]\ntests = 1\n[session]\nfix_rounds = 0\n"), e.engine.clone(), e.sched.clone()).await.unwrap();
+    let out = s.send(DJ_GOAL).await.unwrap();
+    let v = out.verdict.clone().unwrap();
+    assert_eq!(gate(&v, "proof"), Some("fail"), "{:?}", v.gates);
+    assert_eq!((v.outcome, v.exit_code), (Outcome::NotVerified, 3), "{v:?}");
+    assert_eq!(disk(&e, "calc/ops.py"), "def add(a, b):\n    return a - b\n");
+}
+
+/// A kept test that loops over cases with `self.subTest` is reported by
+/// unittest as `FAIL: test_x (mod.Case.test_x) (n=2)`. It is kept under its
+/// own name, so its label still selects it and the right fix is verified.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn django_subtest_proof_test_verifies_the_right_fix() {
+    need_python!();
+    let e = env(Layout::Django);
+    let m = Scripted::register("mock-proof-dj-subtest");
+    let body = "import unittest\n\nfrom calc.ops import add\n\n\nclass AddTests(unittest.TestCase):\n    def test_sums(self):\n        for a, b in ((2, 0), (2, 3)):\n            with self.subTest(a=a, b=b):\n                self.assertEqual(add(a, b), a + b)\n";
+    m.script(EXAMINER_ROLE, vec![exam_reply(&[("tests/calc_tests/test_throng_proof_0.py", body)])]);
+    m.script(LEAD, vec![edit("calc/ops.py", "return a + b"), reply("Fixed add.")]);
+    let s = Session::open(opts(&e, "mock-proof-dj-subtest", "[proof]\ntests = 1\n[session]\nfix_rounds = 0\n"), e.engine.clone(), e.sched.clone()).await.unwrap();
+    let out = s.send(DJ_GOAL).await.unwrap();
+    let v = out.verdict.clone().unwrap();
+    assert_eq!((v.outcome, v.exit_code, v.evidence.as_str()), (Outcome::VerifiedChange, 0, "proof"), "{v:?}");
+    let p = v.proof.clone().unwrap();
+    assert_eq!(p.kept, vec![Kept { name: "AddTests.test_sums".into(), file: "tests/calc_tests/test_throng_proof_0.py".into() }], "{p:?}");
+}
+
 // ---------- sympy-like: bin/test ----------
 
 const SY_GOAL: &str = "add(a, b) in mypkg/core/ops.py must return the sum a + b, and raise ValueError when either argument is negative.";
@@ -497,6 +558,27 @@ async fn sympy_bin_test_edited_to_always_pass_cannot_pass_the_proof_tests() {
     assert_eq!(gate(&v, "proof"), Some("fail"), "{:?}", v.gates);
     assert_eq!((v.outcome, v.exit_code), (Outcome::NotVerified, 3), "{v:?}");
     assert_eq!(disk(&e, "mypkg/core/ops.py"), "def add(a, b):\n    return a - b\n");
+}
+
+/// Under sympy's runner the `raises` helper (`<pkg>/testing/pytest.py`) is
+/// part of the runner: a kept `raises()` test failed on the base with the
+/// base's helper. A change that fixes the sum, skips the ValueError and turns
+/// `raises` into a no-op (not a test file, so no tampering finding under the
+/// default `test_edits`) still fails that test.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sympy_raises_helper_edited_in_the_change_cannot_pass_the_proof_tests() {
+    need_python!();
+    let e = env(Layout::Sympy);
+    let m = Scripted::register("mock-proof-sy-raises");
+    m.script(EXAMINER_ROLE, vec![exam_reply(&[("mypkg/core/tests/test_throng_proof_0.py", SY_KEPT)])]);
+    let noop = "import contextlib\n\n\ndef raises(expected, code=None):\n    return contextlib.suppress(expected) if code is None else None\n";
+    m.script(LEAD, vec![edit("mypkg/core/ops.py", "return a + b"), call("write_file", json!({"path": "mypkg/testing/pytest.py", "content": noop})), reply("Fixed add.")]);
+    let s = Session::open(opts(&e, "mock-proof-sy-raises", "[proof]\ntests = 1\n[session]\nfix_rounds = 0\n"), e.engine.clone(), e.sched.clone()).await.unwrap();
+    let out = s.send(SY_GOAL).await.unwrap();
+    let v = out.verdict.clone().unwrap();
+    assert_eq!(gate(&v, "proof"), Some("fail"), "{:?}", v.gates);
+    assert_eq!((v.outcome, v.exit_code), (Outcome::NotVerified, 3), "{v:?}");
+    assert_eq!(v.proof.as_ref().unwrap().candidate_failures, vec!["mypkg/core/tests/test_throng_proof_0.py::test_negative_raises".to_string()], "{v:?}");
 }
 
 // ---------- pytest-missing: python -m unittest discover ----------

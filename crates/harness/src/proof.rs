@@ -1302,13 +1302,44 @@ fn verbose_results(kind: RunnerKind, output: &str) -> Vec<TestResult> {
 /// what only the verbose report shows ([`verbose_results`]) for tests
 /// `classify` did not name.
 fn file_results(kind: RunnerKind, output: &str, stem: &str) -> Vec<TestResult> {
-    let mut v: Vec<TestResult> = classify(kind, output).into_iter().filter(|r| belongs(&r.name, stem)).collect();
+    let mut v: Vec<TestResult> = vec![];
+    // A test's subtests (`self.subTest`) count for the test: it passes only
+    // when every one does, and one that errors makes it an error.
+    let rank = |s: TestStatus| match s {
+        TestStatus::Pass => 0,
+        TestStatus::Skip => 1,
+        TestStatus::AssertFail => 2,
+        TestStatus::Error => 3,
+    };
+    for mut r in classify(kind, output).into_iter().filter(|r| belongs(&r.name, stem)) {
+        if matches!(kind, RunnerKind::Unittest | RunnerKind::DjangoRuntests) {
+            if let Some(parent) = subtest_parent(&r.name) {
+                r.name = parent;
+            }
+        }
+        match v.iter_mut().find(|x| x.name == r.name) {
+            Some(x) if rank(r.status) > rank(x.status) => x.status = r.status,
+            Some(_) => {}
+            None => v.push(r),
+        }
+    }
     for r in verbose_results(kind, output) {
         if belongs(&r.name, stem) && !v.iter().any(|x| short_name(kind, &x.name) == short_name(kind, &r.name)) {
             v.push(r);
         }
     }
     v
+}
+
+/// The test a unittest subtest report names: `test_a (mod.Case.test_a) (n=2)`
+/// (`test_a (mod.Case) (n=2)` before Python 3.11) -> `mod.Case.test_a`.
+fn subtest_parent(name: &str) -> Option<String> {
+    let (method, rest) = name.trim().split_once(" (")?;
+    let (inner, params) = rest.split_once(") (")?;
+    if method.is_empty() || method.contains(' ') || inner.is_empty() || inner.contains(' ') || !params.ends_with(')') {
+        return None;
+    }
+    Some(if inner.ends_with(&format!(".{method}")) { inner.to_string() } else { format!("{inner}.{method}") })
 }
 
 /// Does a runner's test name belong to the proof file with this stem?
@@ -1434,8 +1465,13 @@ pub fn keep_classified(kind: RunnerKind, file: &str, source: &[u8], output: &str
             TestStatus::AssertFail => kept.push(Kept { name: short.clone(), file: file.to_string() }),
             TestStatus::Error => {
                 let method = short.rsplit('.').next().unwrap_or(&short);
-                let key = if kind == RunnerKind::SympyBinTest { format!(":{method} ") } else { format!("{method} (") };
-                let d = error_detail(output, &key);
+                // unittest: the ERROR section (a test whose subtests both
+                // failed and errored also has a FAIL section).
+                let d = if kind == RunnerKind::SympyBinTest {
+                    error_detail(output, &format!(":{method} "))
+                } else {
+                    Some(error_detail(output, &format!("ERROR: {method} ("))).filter(|d| !d.is_empty()).unwrap_or_else(|| error_detail(output, &format!("{method} (")))
+                };
                 // sympy's raises() that saw no exception raises its own
                 // `Failed: DID NOT RAISE`: an assertion about the code.
                 if kind == RunnerKind::SympyBinTest && not_raised(&d) {
@@ -1582,13 +1618,62 @@ pub fn runner_config_files(runner: &Runner) -> Vec<String> {
 }
 
 /// `state` with the test runner's configuration as in the untouched
-/// repository: every `conftest.py`, plus [`runner_config_files`]. A change
-/// that rewrites `tests/runtests.py` or `bin/test` to report success (or
-/// adds a conftest hook) cannot grade the proof tests; they failed on the
-/// base under the base's runner, and are graded under it.
+/// repository: every `conftest.py`, every `sitecustomize.py` and
+/// `usercustomize.py` (Python imports them at startup from any folder on
+/// `PYTHONPATH`, and Django's proof runs put the root there), plus
+/// [`runner_config_files`] and, under sympy's runner, the package's own runner
+/// and `raises` modules ([`sympy_runner_module`]). A change that rewrites
+/// `tests/runtests.py` or `bin/test` to report success, turns `raises` into a
+/// no-op, or adds a conftest or startup hook cannot grade the proof tests;
+/// they failed on the base under the base's runner, and are graded under it.
 pub fn base_runner_files(state: &WorkspaceState, runner: &Runner) -> WorkspaceState {
     let files = runner_config_files(runner);
-    restore_base(state, |p| p.rsplit('/').next() == Some("conftest.py") || files.iter().any(|f| f == p))
+    let sympy = runner.kind == RunnerKind::SympyBinTest;
+    restore_base(state, |p| matches!(p.rsplit('/').next(), Some("conftest.py" | "sitecustomize.py" | "usercustomize.py")) || files.iter().any(|f| f == p) || (sympy && sympy_runner_module(p)))
+}
+
+/// sympy's test runner and `raises` helper, which `bin/test` and the proof
+/// tests import from the package itself: `<pkg>/testing/runtests.py` and
+/// `<pkg>/testing/pytest.py` (`<pkg>/utilities/...` in older releases).
+pub fn sympy_runner_module(path: &str) -> bool {
+    !path.contains("/tests/") && ["/testing/runtests.py", "/testing/pytest.py", "/utilities/runtests.py", "/utilities/pytest.py"].iter().any(|s| path.ends_with(s))
+}
+
+/// `state` without what a change adds that Python would load in place of a
+/// proof file `dir/stem.py`: a package folder `dir/stem/` (imported before a
+/// module of the same name), a compiled module or bytecode
+/// (`dir/stem.*`, `dir/__pycache__/stem.*`), or the same path in another
+/// letter case (one file on Windows and macOS). Runners that import proof
+/// tests by name (Django labels, `python -m unittest <module>`) would
+/// otherwise run the change's stand-in, and the worker hears the failing
+/// test's path and name.
+pub fn without_shadows(state: &WorkspaceState, files: &[&TestFile]) -> WorkspaceState {
+    let proofs: Vec<(String, String, String)> = files
+        .iter()
+        .map(|f| {
+            let p = f.path.to_lowercase();
+            let (dir, name) = match p.rfind('/') {
+                Some(i) => (p[..=i].to_string(), p[i + 1..].to_string()),
+                None => (String::new(), p.clone()),
+            };
+            let stem = name.strip_suffix(".py").unwrap_or(&name).to_string();
+            (p, dir, stem)
+        })
+        .collect();
+    let exact: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+    restore_base(state, |p| {
+        if exact.contains(&p) {
+            return false;
+        }
+        let l = p.to_lowercase();
+        proofs.iter().any(|(path, dir, stem)| {
+            l == *path
+                || l.strip_prefix(dir.as_str()).is_some_and(|rest| {
+                    let rest = rest.strip_prefix("__pycache__/").unwrap_or(rest);
+                    rest.strip_prefix(stem.as_str()).is_some_and(|r| r.starts_with('/') || r.starts_with('.'))
+                })
+        })
+    })
 }
 
 /// `state` with the changed paths that `pick` selects back at their base
@@ -1615,7 +1700,7 @@ pub async fn gate(engine: &Engine, project: &Arc<Project>, candidate: &Workspace
     }
     match (runner.lang, runner.kind) {
         (Lang::Python, RunnerKind::Pytest) => {
-            let mut st = base_runner_files(candidate, runner);
+            let mut st = without_shadows(&base_runner_files(candidate, runner), &exam.kept_files());
             for f in exam.kept_files() {
                 st = st.with_file(&f.path, f.content.clone());
             }
@@ -1650,7 +1735,7 @@ pub async fn gate(engine: &Engine, project: &Arc<Project>, candidate: &Workspace
         // unittest, Django's runner, sympy's runner: every kept test must be
         // reported as passed, by name, under the base's runner files.
         (Lang::Python, _) => {
-            let mut st = base_runner_files(candidate, runner);
+            let mut st = without_shadows(&base_runner_files(candidate, runner), &exam.kept_files());
             for f in exam.kept_files() {
                 st = st.with_file(&f.path, f.content.clone());
             }
@@ -2004,6 +2089,66 @@ Traceback (most recent call last):\n    assert add(2, 3) == 5\nAssertionError\n\
         assert_eq!(st.read("tests/conftest.py").unwrap(), b"BASE\n");
         assert!(!st.exists("tests/app/conftest.py"));
         assert_eq!(st.read("tests/app/tests.py").unwrap(), b"y", "the change itself stays");
+        // Startup hooks Python imports from PYTHONPATH are runner configuration too.
+        let hooked = base.with_file("sitecustomize.py", b"HOOK\n".to_vec()).with_file("src/usercustomize.py", b"HOOK\n".to_vec());
+        let st = base_runner_files(&hooked, &dj);
+        assert!(!st.exists("sitecustomize.py") && !st.exists("src/usercustomize.py"));
+        // sympy: the package's runner and raises helper, only under its runner.
+        let (_d2, sbase) = state(&[("bin/test", "BIN\n"), ("pkg/testing/pytest.py", "RAISES\n"), ("pkg/testing/runtests.py", "RUNNER\n"), ("pkg/core/add.py", "x")]);
+        let sy = runner_for_command("python bin/test", "test").unwrap();
+        let cand = sbase.with_file("pkg/testing/pytest.py", b"NOOP\n".to_vec()).with_file("pkg/testing/runtests.py", b"FAKE\n".to_vec()).with_file("pkg/core/add.py", b"y".to_vec());
+        let st = base_runner_files(&cand, &sy);
+        assert_eq!((st.read("pkg/testing/pytest.py").unwrap(), st.read("pkg/testing/runtests.py").unwrap()), (b"RAISES\n".to_vec(), b"RUNNER\n".to_vec()));
+        assert_eq!(st.read("pkg/core/add.py").unwrap(), b"y");
+        assert_eq!(base_runner_files(&cand, &dj).read("pkg/testing/pytest.py").unwrap(), b"NOOP\n", "only under sympy's runner");
+    }
+
+    #[test]
+    fn nothing_the_change_adds_stands_in_for_a_proof_file() {
+        let (_d, base) = state(&[("tests/app/__init__.py", ""), ("tests/app/tests.py", "x")]);
+        let proof = TestFile { path: "tests/app/test_throng_proof_0.py".into(), content: b"REAL\n".to_vec() };
+        let cand = base
+            .with_file("tests/app/test_throng_proof_0/__init__.py", b"FAKE\n".to_vec())
+            .with_file("tests/app/test_throng_proof_0.cp312-win_amd64.pyd", b"FAKE\n".to_vec())
+            .with_file("tests/app/__pycache__/test_throng_proof_0.cpython-312.pyc", b"FAKE\n".to_vec())
+            .with_file("tests/app/Test_Throng_Proof_0.py", b"FAKE\n".to_vec())
+            .with_file("tests/app/test_throng_proof_01.py", b"other\n".to_vec())
+            .with_file("tests/app/test_throng_proof_0.py", b"WORKER COPY\n".to_vec())
+            .with_file("tests/app/tests.py", b"y".to_vec());
+        let st = without_shadows(&cand, &[&proof]);
+        for p in [
+            "tests/app/test_throng_proof_0/__init__.py",
+            "tests/app/test_throng_proof_0.cp312-win_amd64.pyd",
+            "tests/app/__pycache__/test_throng_proof_0.cpython-312.pyc",
+            "tests/app/Test_Throng_Proof_0.py",
+        ] {
+            assert!(!st.exists(p), "{p} was not removed");
+        }
+        assert_eq!(st.read("tests/app/test_throng_proof_01.py").unwrap(), b"other\n");
+        assert_eq!(st.read("tests/app/tests.py").unwrap(), b"y", "the change itself stays");
+        assert!(st.exists("tests/app/test_throng_proof_0.py"), "the proof file's own path is overlaid by the gate, not removed");
+    }
+
+    #[test]
+    fn subtests_count_for_their_test() {
+        let src = b"import unittest\n\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n\n    def test_b(self):\n        pass\n";
+        let out = "test_a (app.test_throng_proof_0.T.test_a) ... \n  test_a (app.test_throng_proof_0.T.test_a) (n=2) ... FAIL\n\
+test_b (app.test_throng_proof_0.T.test_b) ... \n\n\
+======================================================================\n\
+FAIL: test_a (app.test_throng_proof_0.T.test_a) (n=2)\n\
+----------------------------------------------------------------------\nAssertionError: 2 != 1\n\n\
+======================================================================\n\
+FAIL: test_b (app.test_throng_proof_0.T) (n=1)\n\
+----------------------------------------------------------------------\nAssertionError: 3 != 1\n\n\
+======================================================================\n\
+ERROR: test_b (app.test_throng_proof_0.T) (n=2)\n\
+----------------------------------------------------------------------\nKeyError: 'x'\n\nRan 2 tests in 0.001s\n\nFAILED (failures=2, errors=1)\n";
+        let (k, d) = keep_classified(RunnerKind::DjangoRuntests, "tests/app/test_throng_proof_0.py", src, out, false);
+        assert_eq!(k, vec![Kept { name: "T.test_a".into(), file: "tests/app/test_throng_proof_0.py".into() }], "{d:?}");
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert!(d[0].name == "T.test_b" && d[0].reason.contains("KeyError"), "a subtest error makes the test an error: {d:?}");
+        assert_eq!(subtest_parent("test_a (m.C.test_a) (n=2, s='a b')"), Some("m.C.test_a".into()));
+        assert_eq!(subtest_parent("test_a (m.C.test_a)"), None);
     }
 
     #[test]
