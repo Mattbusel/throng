@@ -5,7 +5,8 @@ use futures::StreamExt;
 use serde_json::{json, Value};
 use std::time::Instant;
 
-pub const DEFAULT_MODEL: &str = "gemini-2.5-pro";
+/// A listed row of the llm-prices registry (gemini-2.5-pro is retired there).
+pub const DEFAULT_MODEL: &str = "gemini-3.1-pro-preview";
 const DEFAULT_BASE: &str = "https://generativelanguage.googleapis.com/v1beta";
 
 pub struct Gemini {

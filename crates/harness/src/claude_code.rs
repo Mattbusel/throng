@@ -41,7 +41,9 @@ pub fn claude_exe() -> Option<PathBuf> {
     }
     if cfg!(windows) {
         let npm = std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("npm").join("node_modules").join("@anthropic-ai").join("claude-code").join("bin").join("claude.exe"));
-        return npm.filter(|p| p.is_file());
+        // The native installer (`irm https://claude.ai/install.ps1 | iex`) puts it here.
+        let native = std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(".local").join("bin").join("claude.exe"));
+        return npm.filter(|p| p.is_file()).or(native.filter(|p| p.is_file()));
     }
     // The native installer and `claude migrate-installer` put it here.
     let home = PathBuf::from(std::env::var_os("HOME")?);

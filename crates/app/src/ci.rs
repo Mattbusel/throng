@@ -470,15 +470,9 @@ pub struct ProviderPick {
     pub source: String,
 }
 
+/// A provider's default model: the one default table (`core::default_model`).
 fn default_model_for(kind: &str) -> String {
-    match kind {
-        // Sonnet: the cost-sensible worker for CI runs on a subscription.
-        "claude-code" => "sonnet".into(),
-        "anthropic" => throng_harness::llm::anthropic::DEFAULT_MODEL.into(),
-        "gemini" => throng_harness::llm::gemini::DEFAULT_MODEL.into(),
-        "openai" => crate::core::default_model("openai").into(),
-        k => throng_harness::llm::preset(k).map(|p| p.default_model.to_string()).unwrap_or_else(|| crate::core::default_model(k).to_string()),
-    }
+    crate::core::default_model(kind).to_string()
 }
 
 /// The provider from the config, or (auto) from the first secret present:
@@ -1557,13 +1551,13 @@ mod tests {
     fn provider_order() {
         let c = cfg();
         let p = pick_provider(&c, &env_of(&[("OPENAI_API_KEY", "x"), ("CLAUDE_CODE_OAUTH_TOKEN", "t")])).unwrap();
-        assert_eq!((p.kind.as_str(), p.model.as_str(), p.source.as_str()), ("claude-code", "sonnet", "CLAUDE_CODE_OAUTH_TOKEN"));
+        assert_eq!((p.kind.as_str(), p.model.as_str(), p.source.as_str()), ("claude-code", "haiku", "CLAUDE_CODE_OAUTH_TOKEN"));
         let p = pick_provider(&c, &env_of(&[("OPENAI_API_KEY", "x"), ("ANTHROPIC_API_KEY", "y")])).unwrap();
         assert_eq!(p.kind, "anthropic");
         let p = pick_provider(&c, &env_of(&[("GOOGLE_API_KEY", "g")])).unwrap();
         assert_eq!(p.kind, "gemini");
         let p = pick_provider(&c, &env_of(&[("DEEPSEEK_API_KEY", "d")])).unwrap();
-        assert_eq!((p.kind.as_str(), p.model.as_str()), ("deepseek", "deepseek-chat"));
+        assert_eq!((p.kind.as_str(), p.model.as_str()), ("deepseek", "deepseek-flash"));
         let p = pick_provider(&c, &env_of(&[("OPENROUTER_API_KEY", "o"), ("DEEPSEEK_API_KEY", "d")])).unwrap();
         assert_eq!(p.kind, "openrouter");
         let e = pick_provider(&c, &env_of(&[("OPENAI_API_KEY", "  ")])).unwrap_err();

@@ -190,10 +190,13 @@ fn d_kind() -> String {
     "ollama".into()
 }
 
-/// The default verified cost ladder of a provider when no model is pinned:
-/// on LiveCodeBench v6 (docs/benchmarks.md) the ladder with throng's checks
-/// passed 28/30 at $0.011 per pass against 24/30 at $0.040 for Claude Code on
-/// sonnet alone. Empty: no default ladder for this provider.
+/// The default verified cost ladder of swarm workers (`throng run`, `throng
+/// ci`, the MCP swarm) when no model is pinned. On LiveCodeBench v6
+/// (docs/benchmarks.md, bench/challenge/README.md) the ladder with throng's
+/// checks passed 28/30 at $0.0114 per pass: better than Claude Code on sonnet
+/// alone (25/30), not better than Claude Code on haiku alone (29/30 at
+/// $0.0090). The session's own default is haiku alone (`default_model`).
+/// Empty: no default ladder for this provider.
 pub fn default_ladder(kind: &str) -> &'static [&'static str] {
     match kind {
         "claude-code" => &["claude-code/haiku", "claude-code/sonnet"],
@@ -214,14 +217,9 @@ pub fn default_gate_for(cfg: &throng_harness::session::config::Config, repo: &st
     g
 }
 
-pub fn default_model(kind: &str) -> &'static str {
-    match kind {
-        "anthropic" => throng_harness::llm::anthropic::DEFAULT_MODEL,
-        "openai" => "gpt-4o-mini",
-        "claude-code" => "opus",
-        _ => "qwen3.8:27b",
-    }
-}
+/// The one default model table lives in the harness (session config); swarms,
+/// `throng run`, `throng ci` and the REPL use it through this re-export.
+pub use throng_harness::session::config::default_model;
 
 impl Core {
     pub fn new(data_dir: Option<PathBuf>) -> Arc<Core> {
@@ -986,6 +984,19 @@ pub fn process_memory() -> Value {
 #[cfg(test)]
 mod verified_ladder_defaults {
     use super::*;
+
+    /// One default table: `core::default_model` is the harness's function
+    /// itself (a re-export), so the two can never disagree again.
+    #[test]
+    fn default_model_is_the_session_table() {
+        let core_fn: fn(&str) -> &'static str = default_model;
+        let session_fn: fn(&str) -> &'static str = throng_harness::session::config::default_model;
+        assert!(std::ptr::fn_addr_eq(core_fn, session_fn), "core::default_model must re-export the session table");
+        for k in ["claude-code", "anthropic", "openai", "gemini", "ollama", "openrouter", "deepseek"] {
+            assert_eq!(default_model(k), throng_harness::session::config::default_model(k), "{k}");
+        }
+        assert_eq!(default_model("claude-code"), "haiku");
+    }
 
     #[test]
     fn claude_code_defaults_to_the_haiku_then_sonnet_ladder() {

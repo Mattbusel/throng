@@ -25,11 +25,24 @@ fn provider_id(kind: &str) -> Option<&'static str> {
 }
 
 fn convert(p: &llm_prices::Price) -> Option<ModelPrice> {
-    Some(ModelPrice { input: p.input?, output: p.output?, cache_read: p.cache_read, cache_write: p.cache_write("5m").or_else(|| p.cache_write.first().map(|(_, v)| *v)) })
+    convert_ttl(p, "5m")
+}
+
+/// A price row with cache writes at the rate for `ttl` ("5m", "1h"), or the
+/// first cache-write rate listed when that lifetime is not.
+fn convert_ttl(p: &llm_prices::Price, ttl: &str) -> Option<ModelPrice> {
+    Some(ModelPrice { input: p.input?, output: p.output?, cache_read: p.cache_read, cache_write: p.cache_write(ttl).or_else(|| p.cache_write.first().map(|(_, v)| *v)) })
 }
 
 /// Price for a model on a provider kind; tries the provider-specific row, then a plain lookup.
 pub fn price_for(provider_kind: &str, model: &str) -> Option<ModelPrice> {
+    price_for_ttl(provider_kind, model, "5m")
+}
+
+/// [`price_for`] with cache writes priced for a cache lifetime ("5m", "1h").
+/// Claude Code's own cost reports reconcile with 1-hour cache writes.
+pub fn price_for_ttl(provider_kind: &str, model: &str, ttl: &str) -> Option<ModelPrice> {
+    let convert = |p: &llm_prices::Price| convert_ttl(p, ttl);
     let model = model.trim().trim_start_matches("models/");
     if let Some(id) = provider_id(provider_kind) {
         let mut ids = vec![id];

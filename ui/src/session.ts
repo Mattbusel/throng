@@ -7,6 +7,7 @@
 import { store } from "./store";
 import { diag, host, transport } from "./transport";
 import type { CheckBrief, Push, SwarmEvent } from "./types";
+import { checkPasses, turnVerified, type Verdict } from "./verdict";
 
 export type ChatMode = "ask" | "verified" | "plan";
 export const CHAT_MODES: { id: ChatMode; label: string; hint: string }[] = [
@@ -69,9 +70,21 @@ export type Item =
   | { k: "user"; id: number; text: string }
   | { k: "assistant"; id: number; text: string; open: boolean }
   | { k: "tool"; id: number; call: string; name: string; label: string; ok: boolean | null; output: string; ms: number; diff?: string; added?: number; removed?: number }
-  /** The edits of one turn, shown when it ends: the engine's verdict and Apply / Discard.
-   *  `carried`: still unapplied, and included in a later change set. */
-  | { k: "changes"; id: number; set: number; source: string; files: FileChange[]; check: CheckBrief | null; state: "editing" | "pending" | "applied" | "discarded" | "carried"; verified: boolean | null }
+  /** The edits of one turn, shown when it ends: the turn's verdict and Apply / Discard.
+   *  `verified`: the verdict's outcome is verified_change (null until the turn ends).
+   *  `outcome` and `note`: the verdict's. `carried`: still unapplied, and included in a later change set. */
+  | {
+      k: "changes";
+      id: number;
+      set: number;
+      source: string;
+      files: FileChange[];
+      check: CheckBrief | null;
+      state: "editing" | "pending" | "applied" | "discarded" | "carried";
+      verified: boolean | null;
+      outcome: string | null;
+      note: string | null;
+    }
   | { k: "check"; id: number; check: CheckBrief; source: string }
   | { k: "ask"; id: number; ask: string; question: string; options: string[]; permission: string | null; answer: string | null }
   | { k: "swarm"; id: number; swarm: string; goal: string; pattern: string; agents: number; status: string; summary: string; t0: number; t1: number | null }
@@ -182,7 +195,7 @@ class SessionModel {
 
   /** This turn's change set; it joins the log when the turn ends. */
   private currentSet(source: string): Extract<Item, { k: "changes" }> {
-    if (!this.turnSet) this.turnSet = { k: "changes", id: this.nextId++, set: ++this.set, source, files: [], check: null, state: "editing", verified: null };
+    if (!this.turnSet) this.turnSet = { k: "changes", id: this.nextId++, set: ++this.set, source, files: [], check: null, state: "editing", verified: null, outcome: null, note: null };
     if (source === "swarm") this.turnSet.source = "swarm";
     return this.turnSet;
   }
@@ -217,7 +230,7 @@ class SessionModel {
         } else {
           this.running = false;
           this.closeAssistant();
-          this.finishTurn(e.outcome ?? null);
+          this.finishTurn(e.outcome ?? null, e.verdict ?? null);
           this.bump("running");
         }
         this.bump("items");
@@ -279,8 +292,9 @@ class SessionModel {
       }
       case "session.check":
         if (e.source === "final" && this.turnSet) {
+          // A failing check settles it; a passing one waits for the turn's verdict.
           this.turnSet.check = e.check;
-          this.turnSet.verified = e.check.ok;
+          if (!checkPasses(e.check)) this.turnSet.verified = false;
         } else this.push({ k: "check", check: e.check, source: e.source });
         this.bump("items");
         break;
@@ -353,7 +367,7 @@ class SessionModel {
     }
   }
 
-  private finishTurn(o: TurnOutcome | null) {
+  private finishTurn(o: TurnOutcome | null, v: Verdict | null) {
     const set = this.turnSet;
     this.turnSet = null;
     if (set && set.files.length) {
@@ -361,8 +375,12 @@ class SessionModel {
       if (applied) set.state = "applied";
       else if (!o || o.pending.length) set.state = "pending";
       else set.state = "discarded";
-      if (o && o.verified !== null && set.verified === null) set.verified = o.verified;
       if (o?.check && !set.check) set.check = o.check;
+      // The verdict decides: "Verified by your tests" only for a verified_change.
+      const verified = turnVerified(v, o ? { verified: o.verified, check: o.check ?? set.check } : null);
+      if (verified !== null) set.verified = verified;
+      set.outcome = v?.outcome ?? null;
+      set.note = v?.note ?? null;
       if (set.state === "pending") {
         for (const it of this.items) if (it.k === "changes" && it.state === "pending") it.state = "carried";
         void this.refreshPending(set);
@@ -374,7 +392,7 @@ class SessionModel {
     this.push({ k: "end", outcome: o });
     const said = [...this.items].reverse().find((x) => x.k === "assistant") as Extract<Item, { k: "assistant" }> | undefined;
     const tools = this.items.filter((x) => x.k === "tool").length;
-    diag("turn", JSON.stringify({ session: this.id, assistant: said?.text.slice(0, 400) ?? "", tools, changes: set?.files.length ?? 0, verified: o?.verified ?? null, stopped: o?.stopped ?? null }));
+    diag("turn", JSON.stringify({ session: this.id, assistant: said?.text.slice(0, 400) ?? "", tools, changes: set?.files.length ?? 0, verified: set?.verified ?? null, outcome: v?.outcome ?? null, stopped: o?.stopped ?? null }));
   }
 
   /** Replace a set's per-edit diffs with the cumulative unapplied diff. */
@@ -627,7 +645,7 @@ class SessionModel {
       }
     }
     if (st.pending.length) {
-      const set = this.push<"changes">({ k: "changes", set: ++this.set, source: "lead", files: [], check: null, state: "pending", verified: null });
+      const set = this.push<"changes">({ k: "changes", set: ++this.set, source: "lead", files: [], check: null, state: "pending", verified: null, outcome: null, note: null });
       await this.refreshPending(set);
     }
     this.bump("items");
@@ -643,7 +661,7 @@ interface SessionEventBase {
 type SessionEventMsg = SessionEventBase &
   (
     | { type: "session.started"; session: string; repo: string; model: string; mode: ChatMode; resumed: boolean; messages: number }
-    | { type: "session.turn"; phase: string; text: string; outcome: TurnOutcome | null }
+    | { type: "session.turn"; phase: string; text: string; outcome: TurnOutcome | null; verdict?: Verdict | null }
     | { type: "session.message"; phase: string; role: string; text: string }
     | { type: "session.tool"; phase: string; call_id: string; name: string; label: string; ok: boolean | null; output: string; ms: number }
     | { type: "session.diff"; path: string; diff: string; added: number; removed: number; source: string }

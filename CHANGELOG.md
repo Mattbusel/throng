@@ -13,16 +13,26 @@ Draft: other 0.6.0 work adds its lines here before the tag.
 - `throng help experimental` (also `throng experimental`) lists every command `throng --help` no longer shows, with the research commands marked Experimental.
 - `docs/research.md`: the experiments (evolve, eval, objective, decide, discover, gate, scout, arena, the OpenWrt router and workers, powerline, economy, forge, the Converger branch), each labelled Experimental with its docs and published results.
 - `scripts/identity-check.mjs`, run in CI: the product sentence on every listing surface and on the first line of `throng --help`, no superseded identity on those surfaces, and no README link to a commit outside the branch's history.
+- `bench/smoke/`: the Claude-plan lane fixtures (5 pilot repos, 10 acceptance repos with hidden checks) and `run_lane.py`, which runs `throng -p` on them and scores each run with the fixture's own tests. Results: `bench/results/lane-pilot-0.6.md`, `bench/results/lane-accept-0.6.md`.
 
 ### Changed
 
 - One product sentence everywhere: the README, `throng --help`, every crate description, the VS Code / Open VSX description and README, the Claude Code plugins and marketplace, and the desktop app's description.
 - The README opens with a Claude-plan quick start (`throng -p "make the failing tests pass"` with its exit codes), the surfaces table and the False-Done Challenge.
 - `throng --help` lists the core commands only, most used first, and its usage line says `throng` (not `throng.exe`) on Windows.
+- **The Claude-plan lane works on every model.** The claude-code lane is now a text-protocol lane: the session and swarm agents give it the tool list and the call format in the prompt, and throng runs the calls in its sandbox. Claude Code itself still gets an empty tool allowlist (`--tools ""`), so it can run no tool of its own, including tools later Claude Code releases add. A `native_tools = true` setting no longer applies to the lane (it cannot carry native calls), and a swarm role on the lane gets the tool list even when another role's model uses native calls. Demonstrated on 10 frozen fixtures with hidden checks: 30 of 30 runs (default, `claude-code/sonnet`, `claude-code/haiku`) edited, verified, exited 0 and passed the hidden check; none exited 0 with a failing hidden check (`bench/results/lane-accept-0.6.md`).
+- **On a Claude plan the default model is `claude-code/haiku`** (was `claude-code/sonnet`). On the 0.6 lane pilot haiku alone verified 5 of 5 fixes, the same as the haiku-then-sonnet ladder, for the lowest list-price equivalent (`bench/results/lane-pilot-0.6.md`). Pin `--model claude-code/sonnet` to use Sonnet.
+- One default-model table for every surface (session, `-p`, the editors, ACP, `throng run`, `throng ci`, `throng doctor`). Provider default ids are current, priced rows of the llm-prices registry: openai `gpt-6.2-sol`, gemini `gemini-3.1-pro-preview` (gemini-2.5-pro is retired), openrouter `anthropic/claude-sonnet-5.5`, deepseek `deepseek-flash`, xai `grok-4.7`, mistral `mistral-large-4`, together `Qwen/Qwen3.7-Max`, fireworks `qwen3p8-max`.
+- `throng run` without `--provider` picks the provider the way a bare `throng` does: an API key, then your Claude plan through Claude Code, then Ollama.
+- Claude Code's model aliases (`sonnet`, `haiku`, `opus`, `fable`) get a 200,000-token context window (was 128,000), which decides when the session compacts.
+- When no model is found, the fix points at Claude Code's native installer (`irm https://claude.ai/install.ps1 | iex` on Windows, `curl -fsSL https://claude.ai/install.sh | bash` elsewhere) and `throng doctor`, instead of npm. throng also finds `claude.exe` where the native Windows installer puts it.
+- Claude-plan calls without a reported `total_cost_usd` are priced with 1-hour cache-write rates, the rate Claude Code's own reported costs reconcile with.
 
 ### Fixed
 
 - The README and the Open VSX page no longer headline `throng change`, which is not in any release, or link its unmerged commit.
+- Tool-call markup (`<tool>`, `<tool_call>`, `<function_calls>`, `<invoke>`, `<parameter>`, `<function=...>`, and tool results a model wrote before anything ran) no longer reaches the terminal, `-p --json` events, the final message, the `serve` bridge or ACP. One shared filter does it at the session; ACP uses the same one. Placeholders such as `<function_name>` stay.
+- The desktop app and the VS Code chat said "Verified by your tests" for a README-only edit while the tests failed. They now render the turn's verdict: "Verified by your tests" only for `verified_change`. The VS Code notices use the same rule, and the terminal prints the verdict line at the end of every turn. ACP builds its turn outcome from the shared verdict and adds it to `_meta.throng.verdict`; when verified mode applies a change beside test failures that were there before, its line says the files were applied because the check found no new failure (not "as you chose"). The VS Code Review diff of a change no check ran on is tagged "not checked yet", not "tests fail".
 
 ### Breaking changes
 
@@ -31,6 +41,10 @@ Draft: other 0.6.0 work adds its lines here before the tag.
 - **economy and swarmnet are off in release builds.** Build with their cargo features to get `throng economy` and the swarm network.
 - **`throng ci` run reporting is opt-in.** Runs are reported to the run history only when a run key is set.
 - **Proof gate (wave 2).** Placeholder: the proof-gate work describes what changes for existing users here.
+- **`outcome.verified` follows the verdict.** In the `-p --json` result, the `session.turn` event and every front end, `outcome.verified` is `true` only when `verdict.outcome` is `verified_change`; `false` for any other outcome of a turn that changed files; `null` when nothing changed. Before, it was also `true` when the check only kept failures that were there before the change. ACP's `_meta.throng.outcome` is `verified` on the same rule.
+- **Default models.** With no model pinned, Claude-plan sessions, `-p`, ACP, the editors and `throng ci`'s non-worker roles use `claude-code/haiku` (was sonnet); swarm planners and reviewers on claude-code use haiku (was opus); swarm OpenAI runs use `gpt-6.2-sol` (was gpt-4o-mini; sessions used gpt-5) and Ollama swarms `qwen3.5:9b` (was qwen3.8:27b). Swarm workers on claude-code keep the haiku-then-sonnet ladder.
+- **`throng run` provider.** Without `--provider` it auto-detects instead of using Ollama. Pass `--provider ollama` to keep the old behavior.
+- **Preset and provider default model ids** changed (see Changed). Configs that name a model are not affected.
 
 ## 0.5.20 (2026-12-18)
 

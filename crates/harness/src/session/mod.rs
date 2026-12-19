@@ -14,6 +14,7 @@ pub mod compact;
 pub mod config;
 pub mod context;
 pub mod cost;
+pub mod markup;
 pub mod mock;
 pub mod permission;
 pub mod routing;
@@ -131,7 +132,9 @@ pub struct TurnOutcome {
     pub pending: Vec<String>,
     /// Files written to the user's repo at the end of the turn.
     pub applied: Vec<String>,
-    /// Did the engine check pass on the final state? None when nothing changed.
+    /// Is the turn a verified change: `verdict.outcome == verified_change`
+    /// (since 0.6.0; before, a check that only kept earlier failures from
+    /// growing also counted). None when nothing changed.
     pub verified: Option<bool>,
     pub check: Option<CheckBrief>,
     /// How the verdict was reached: "verified (N pre-existing failures unchanged)",
@@ -303,63 +306,11 @@ fn clip(s: &str, n: usize) -> String {
     }
 }
 
-fn tool_block_strip_re() -> &'static Regex {
-    static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r#"(?s)<tool[\s_>].*?(?:</tool>|</tool_call>|$)"#).unwrap())
-}
-
-/// The visible part of an assistant reply: tool blocks removed.
+/// The visible part of an assistant reply: tool-call markup removed (throng's
+/// `<tool>` blocks and the `<invoke>`, `<function_calls>`, `<function=...>`
+/// and `<parameter>` shapes; see [`markup`]).
 pub fn visible_text(text: &str) -> String {
-    tool_block_strip_re().replace_all(text, "").trim().to_string()
-}
-
-/// Hides `<tool ...>...</tool>` blocks from streamed text.
-#[derive(Default)]
-struct DeltaFilter {
-    hide: bool,
-    buf: String,
-}
-
-impl DeltaFilter {
-    fn push(&mut self, s: &str) -> String {
-        self.buf.push_str(s);
-        let mut out = String::new();
-        loop {
-            if self.hide {
-                let end = ["</tool_call>", "</tool>"].iter().filter_map(|t| self.buf.find(t).map(|i| i + t.len())).min();
-                match end {
-                    Some(e) => {
-                        self.buf.drain(..e);
-                        self.hide = false;
-                    }
-                    None => {
-                        if self.buf.len() > 64 {
-                            let keep = self.buf.len() - 12;
-                            let cut = (0..=keep).rev().find(|i| self.buf.is_char_boundary(*i)).unwrap_or(0);
-                            self.buf.drain(..cut);
-                        }
-                        return out;
-                    }
-                }
-            } else {
-                match self.buf.find("<tool") {
-                    Some(i) => {
-                        out.push_str(&self.buf[..i]);
-                        self.buf.drain(..i);
-                        self.hide = true;
-                    }
-                    None => {
-                        // Hold back a possible partial "<tool" at the end.
-                        let hold = (1..5).rev().find(|k| self.buf.len() >= *k && self.buf.is_char_boundary(self.buf.len() - k) && "<tool".starts_with(&self.buf[self.buf.len() - k..])).unwrap_or(0);
-                        let n = self.buf.len() - hold;
-                        out.push_str(&self.buf[..n]);
-                        self.buf.drain(..n);
-                        return out;
-                    }
-                }
-            }
-        }
-    }
+    markup::strip(text)
 }
 
 /// A reply that announces work instead of doing it ("Let me read the file:").
@@ -749,11 +700,15 @@ impl Session {
         Ok(lane)
     }
 
+    /// Native tool calls for this model? A text-protocol lane (claude-code)
+    /// never, even with `native_tools = true`, so its prompt always carries
+    /// the tool list and the call format. Otherwise a `native_tools` setting
+    /// decides, and other models are native until they turn out not to
+    /// support tools.
     fn native_for(&self, spec: &ModelSpec) -> bool {
-        if let Some(n) = self.inner.cfg.provider(&spec.provider).native_tools {
-            return n;
-        }
-        !self.inner.st.lock().native_off.contains(&spec.label())
+        let setting = self.inner.cfg.provider(&spec.provider).native_tools;
+        let default = !self.inner.st.lock().native_off.contains(&spec.label());
+        crate::llm::native_tools_for(&spec.provider, setting, default)
     }
 
     fn num_ctx_for(&self, spec: &ModelSpec) -> Option<u32> {
@@ -803,13 +758,16 @@ impl Session {
             max_tokens,
             num_ctx: self.num_ctx_for(spec),
         };
-        let filter = Mutex::new(DeltaFilter::default());
+        // A text-protocol lane writes its calls into the text even when the
+        // session was told to use native calls: filter those deltas too.
+        let text_calls = !native || crate::llm::text_tools_kind(&spec.provider);
+        let filter = Mutex::new(markup::MarkupFilter::default());
         let me = self.clone();
         let on_delta = move |s: &str| {
             if !stream {
                 return;
             }
-            let vis = if native { s.to_string() } else { filter.lock().push(s) };
+            let vis = if text_calls { filter.lock().push(s) } else { s.to_string() };
             if !vis.is_empty() {
                 me.emit(SessionEvent::Message { phase: "delta".into(), role: "assistant".into(), text: vis });
             }
@@ -1211,7 +1169,10 @@ impl Session {
             }
             let mut calls = if resp.tool_calls.is_empty() { parse_text_calls(&resp.text, steps * 10) } else { resp.tool_calls.clone() };
             calls.truncate(if native { 16 } else { 4 });
-            let shown = if native { resp.text.trim().to_string() } else { visible_text(&resp.text) };
+            // Calls written as text (a text-protocol lane, or a native model
+            // that fell back to text) are not part of the message people read.
+            let text_calls = !native || crate::llm::text_tools_kind(&lead.provider) || (resp.tool_calls.is_empty() && !calls.is_empty());
+            let shown = if text_calls { visible_text(&resp.text) } else { resp.text.trim().to_string() };
             self.push_msg(Message::assistant(resp.text.clone(), if native { calls.clone() } else { vec![] }, resp.raw.clone()));
             if !shown.is_empty() {
                 out.text = shown.clone();
@@ -1404,7 +1365,14 @@ impl Session {
         self.persist_pending();
         out.cost_usd = self.inner.st.lock().ledger.usd() - cost0;
         let stale = matches!((&last_check, out.stopped.is_some()), (Some(c), true) if !throng_engine::tree::hex(&ws.id()).starts_with(&c.state_id));
-        out.verdict = Some(Box::new(self.turn_verdict(&out, last_check.as_ref(), stale, &tally0, t_start.elapsed().as_millis() as u64)));
+        let v = self.turn_verdict(&out, last_check.as_ref(), stale, &tally0, t_start.elapsed().as_millis() as u64);
+        // The legacy flag says what the verdict says: true only for a verified
+        // change (a README edit beside failing tests is not one). Still null
+        // when the turn changed nothing.
+        if out.verified.is_some() || !v.files_changed.is_empty() {
+            out.verified = Some(v.outcome == verdict::Outcome::VerifiedChange);
+        }
+        out.verdict = Some(Box::new(v));
         Ok(out)
     }
 
@@ -2024,7 +1992,7 @@ mod tests {
 
     #[test]
     fn delta_filter_hides_tool_blocks() {
-        let mut f = DeltaFilter::default();
+        let mut f = markup::MarkupFilter::default();
         let mut out = String::new();
         for piece in ["I will read ", "it.\n<to", "ol name=\"read_file\">{\"path\":", " \"a\"}</tool> done", ""] {
             out.push_str(&f.push(piece));

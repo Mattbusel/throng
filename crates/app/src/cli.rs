@@ -18,8 +18,10 @@ pub struct RunArgs {
     /// Number of agents (fan-out) or concurrent workers (map/pipeline/continuous).
     #[arg(long, default_value_t = 4)]
     pub agents: usize,
-    /// ollama | openai | anthropic
-    #[arg(long, default_value = "ollama")]
+    /// auto (default: the way a bare `throng` picks: an API key, then your
+    /// Claude plan through Claude Code, then Ollama) | claude-code | anthropic |
+    /// openai | gemini | ollama | a preset such as openrouter
+    #[arg(long, default_value = "auto")]
     pub provider: String,
     #[arg(long)]
     pub model: Option<String>,
@@ -123,7 +125,18 @@ fn stamp(t0: Instant) -> String {
     format!("{:>2}:{:05.2}", (s / 60.0) as u64, s % 60.0)
 }
 
-pub async fn run(a: RunArgs, data_dir: Option<PathBuf>) -> anyhow::Result<i32> {
+/// `throng run`'s provider: as given, or for `auto` the one a bare `throng`
+/// would pick. `local` is only probed for `auto`.
+pub fn run_provider(requested: &str, env: &dyn Fn(&str) -> Option<String>, local: impl FnOnce() -> throng_harness::session::config::LocalProviders) -> String {
+    let r = requested.trim();
+    if !r.is_empty() && !r.eq_ignore_ascii_case("auto") {
+        return r.to_ascii_lowercase();
+    }
+    throng_harness::session::config::resolve_provider("auto", env, local())
+}
+
+pub async fn run(mut a: RunArgs, data_dir: Option<PathBuf>) -> anyhow::Result<i32> {
+    a.provider = run_provider(&a.provider, &|k| std::env::var(k).ok(), throng_harness::session::config::LocalProviders::probe);
     let core = Core::new(data_dir);
     let t0 = Instant::now();
     let args = json!({
@@ -621,4 +634,31 @@ pub async fn models(cmd: Option<crate::ModelsCmd>, all: bool, json_out: bool, da
 /// as done, and how many of those throng's check rejected.
 pub fn done_line(claims: usize, caught: usize) -> String {
     format!("false done {caught} of {claims} done claim(s) caught by the check; none handed back")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+    use throng_harness::session::config::LocalProviders;
+
+    #[derive(Parser)]
+    struct Cmd {
+        #[command(flatten)]
+        run: RunArgs,
+    }
+
+    #[test]
+    fn run_auto_detects_the_provider_like_a_bare_throng() {
+        let c = Cmd::try_parse_from(["throng", "--repo", ".", "--goal", "g"]).unwrap();
+        assert_eq!(c.run.provider, "auto", "no --provider means auto, not ollama");
+        let none = |_: &str| -> Option<String> { None };
+        let signed_in = || LocalProviders { claude_code: true, ollama: true };
+        assert_eq!(run_provider(&c.run.provider, &none, signed_in), "claude-code");
+        assert_eq!(run_provider("auto", &none, || LocalProviders { claude_code: false, ollama: true }), "ollama");
+        assert_eq!(run_provider("auto", &none, LocalProviders::default), "ollama", "nothing found: ollama, whose error names the fix");
+        let key = |k: &str| (k == "OPENAI_API_KEY").then(|| "k".to_string());
+        assert_eq!(run_provider("auto", &key, signed_in), "openai", "a key is an explicit choice");
+        assert_eq!(run_provider("Ollama", &none, || panic!("a named provider is not probed")), "ollama");
+    }
 }

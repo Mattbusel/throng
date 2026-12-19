@@ -14,7 +14,16 @@ use throng_harness::session::config::{self, Config, Detected, LocalProviders, Mo
 
 const KEY_VARS: &[&str] = &["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENROUTER_API_KEY", "DEEPSEEK_API_KEY"];
 
-const FIX_CLAUDE_INSTALL: &str = "npm install -g @anthropic-ai/claude-code   (then run `claude` once and sign in)";
+/// Claude Code's native installer for this OS (the install method Claude
+/// Code's setup docs recommend; npm is their advanced option and needs Node).
+#[cfg(windows)]
+const CLAUDE_INSTALL_CMD: &str = "irm https://claude.ai/install.ps1 | iex";
+#[cfg(not(windows))]
+const CLAUDE_INSTALL_CMD: &str = "curl -fsSL https://claude.ai/install.sh | bash";
+#[cfg(windows)]
+const FIX_CLAUDE_INSTALL: &str = "install Claude Code with its native installer, in PowerShell: `irm https://claude.ai/install.ps1 | iex` (then run `claude` once and sign in)";
+#[cfg(not(windows))]
+const FIX_CLAUDE_INSTALL: &str = "install Claude Code with its native installer: `curl -fsSL https://claude.ai/install.sh | bash` (then run `claude` once and sign in)";
 const FIX_CLAUDE_LOGIN: &str = "run `claude` once and sign in with your Claude account";
 const FIX_OLLAMA: &str = "install Ollama from https://ollama.com, then `ollama pull qwen3.5:9b`";
 
@@ -168,7 +177,7 @@ pub fn ensure_model(repo: Option<&Path>, model: Option<&ModelSpec>) -> anyhow::R
     }
     if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
         anyhow::bail!(
-            "no model found. Use one of:\n  - your Claude plan: {FIX_CLAUDE_INSTALL}\n  - an API key: set ANTHROPIC_API_KEY (or OPENAI_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY)\n  - local models: {FIX_OLLAMA}\nor pass --model provider/model. `throng doctor` shows what is missing."
+            "no model found. Use one of:\n  - your Claude plan: {FIX_CLAUDE_INSTALL}\n  - an API key: set ANTHROPIC_API_KEY (or OPENAI_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY, DEEPSEEK_API_KEY)\n  - local models: {FIX_OLLAMA}\nor pass --model provider/model. Then run `throng doctor`: it checks each one and shows what is missing."
         );
     }
     first_run(local).map(Some)
@@ -211,16 +220,16 @@ fn first_run(local: LocalProviders) -> anyhow::Result<ModelSpec> {
 }
 
 fn setup_claude(local: LocalProviders) -> anyhow::Result<Option<ModelSpec>> {
-    let spec = ModelSpec::new("claude-code", "sonnet");
+    let spec = ModelSpec::new("claude-code", config::default_model("claude-code"));
     if local.claude_code || config::claude_code_signed_in() {
         return Ok(Some(spec));
     }
     let Some(exe) = throng_harness::claude_code::claude_exe().filter(|p| p.is_file()) else {
         println!();
-        println!("Claude Code is not installed. Install it, sign in, then run throng again:");
-        println!("  npm install -g @anthropic-ai/claude-code");
+        println!("Claude Code is not installed. Install it with its native installer, sign in, then run throng again:");
+        println!("  {CLAUDE_INSTALL_CMD}");
         println!("  claude");
-        println!("(No npm? See https://docs.claude.com/en/docs/claude-code/setup for the native installer.)");
+        println!("`throng doctor` checks the result. Other ways to install: https://code.claude.com/docs/en/setup");
         anyhow::bail!("Claude Code is not installed yet");
     };
     println!();

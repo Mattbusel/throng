@@ -1,0 +1,46 @@
+{
+ "with_protocol": true,
+ "model": "sonnet",
+ "exit": 0,
+ "wall_s": 3.5,
+ "system_chars": 3499,
+ "result": "<invoke name=\"check\">\n</invoke>\n</tool>\n\nWait, I must use the exact format.\n\n<tool name=\"check\">{\"profile\": \"test\"}</tool>",
+ "usage": {
+  "input_tokens": 2,
+  "cache_creation_input_tokens": 1779,
+  "cache_read_input_tokens": 0,
+  "output_tokens": 66,
+  "output_tokens_details": {
+   "thinking_tokens": 0
+  },
+  "server_tool_use": {
+   "web_search_requests": 0,
+   "web_fetch_requests": 0
+  },
+  "service_tier": "standard",
+  "cache_creation": {
+   "ephemeral_1h_input_tokens": 1779,
+   "ephemeral_5m_input_tokens": 0
+  },
+  "inference_geo": "global",
+  "iterations": [
+   {
+    "input_tokens": 2,
+    "output_tokens": 66,
+    "cache_read_input_tokens": 0,
+    "cache_creation_input_tokens": 1779,
+    "cache_creation": {
+     "ephemeral_5m_input_tokens": 0,
+     "ephemeral_1h_input_tokens": 1779
+    },
+    "type": "message"
+   }
+  ],
+  "speed": "standard",
+  "fallback_credit": null
+ },
+ "total_cost_usd": 0.00778,
+ "model_used": [
+  "claude-sonnet-5-5"
+ ]
+}

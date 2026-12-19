@@ -229,6 +229,14 @@ pub trait Provider: Send + Sync {
         self.price(model).map(|(input, output)| pricing::ModelPrice { input, output, cache_read: None, cache_write: None })
     }
     async fn chat(&self, req: &ChatRequest, on_delta: Delta<'_>) -> std::result::Result<ChatResponse, ProviderError>;
+    /// The provider cannot carry native tool calls: tools are described in
+    /// the system prompt (the text protocol) and the model writes its calls as
+    /// text. The claude-code lane is one: Claude Code runs with an empty tool
+    /// allowlist (`--tools ""`), so the session's tools reach the model only
+    /// through the prompt, and throng runs them in its own sandbox.
+    fn text_tools(&self) -> bool {
+        false
+    }
     async fn list_models(&self) -> Result<Vec<String>> {
         Ok(vec![])
     }
@@ -283,6 +291,25 @@ pub fn build_provider(cfg: &ProviderConfig) -> Result<Arc<dyn Provider>> {
 fn registry() -> &'static parking_lot::Mutex<std::collections::HashMap<String, Arc<dyn Provider>>> {
     static R: std::sync::OnceLock<parking_lot::Mutex<std::collections::HashMap<String, Arc<dyn Provider>>>> = std::sync::OnceLock::new();
     R.get_or_init(Default::default)
+}
+
+/// Does a provider kind take its tools through the text protocol (see
+/// [`Provider::text_tools`])? A registered instance (a scripted test lane)
+/// answers for its kind; otherwise only the claude-code lane does.
+pub fn text_tools_kind(kind: &str) -> bool {
+    match registered(kind) {
+        Some(p) => p.text_tools(),
+        None => kind == "claude-code",
+    }
+}
+
+/// Native tool calls for a provider kind, given its `native_tools` setting
+/// (None when unset) and the default for other kinds. A text-protocol lane is
+/// never native, whatever the setting or another role's choice says: it cannot
+/// carry native calls (the claude-code lane passes the request's tools
+/// nowhere), so a native request would leave the model with no tools at all.
+pub fn native_tools_for(kind: &str, setting: Option<bool>, default: bool) -> bool {
+    !text_tools_kind(kind) && setting.unwrap_or(default)
 }
 
 /// Register a provider instance under a kind name, so `build_provider`

@@ -69,7 +69,8 @@ pub fn price_call(kind: &str, model: &str, u: &Usage, override_io: Option<(f64, 
 /// Like [`price_call`], with the cost the lane itself reported for the call
 /// (`total_cost_usd` from `claude -p`). On a plan lane the reported cost wins;
 /// without one the call is priced at the API list price of the model behind
-/// the lane's alias. A user's price override always wins.
+/// the lane's alias, with cache writes at the 1-hour rate (the rate Claude
+/// Code's own reported costs reconcile with). A user's price override always wins.
 pub fn price_call_reported(kind: &str, model: &str, u: &Usage, override_io: Option<(f64, f64)>, reported: Option<f64>) -> Option<f64> {
     let (i, o, cr, cw) = usage_parts(u);
     if let Some((pi, po)) = override_io {
@@ -82,7 +83,8 @@ pub fn price_call_reported(kind: &str, model: &str, u: &Usage, override_io: Opti
         if let Some(c) = reported.filter(|c| c.is_finite() && *c >= 0.0) {
             return Some(c);
         }
-        let p = crate::llm::pricing::price_for(provider, &id)?;
+        // Claude Code's reported costs reconcile with 1-hour cache writes.
+        let p = crate::llm::pricing::price_for_ttl(provider, &id, crate::llm::claude_lane::PLAN_CACHE_TTL)?;
         return Some(crate::llm::pricing::cost_usd(&p, i, o, cr, cw));
     }
     let p = crate::llm::pricing::price_for(kind, model)?;
@@ -238,7 +240,8 @@ pub fn context_window(kind: &str, model: &str, num_ctx: Option<u32>) -> u64 {
     if kind == "ollama" || kind == "lmstudio" || kind == "vllm" {
         return num_ctx.unwrap_or(8192) as u64;
     }
-    let m = model.to_ascii_lowercase();
+    // Claude Code's aliases (sonnet, haiku, opus, fable) stand for Claude models.
+    let m = if kind == "claude-code" { crate::llm::claude_lane::canonical_model(model) } else { model.to_string() }.to_ascii_lowercase();
     let m = m.rsplit('/').next().unwrap_or(&m);
     if m.contains("gemini") || m.starts_with("gpt-4.1") || m.contains("llama-4") {
         1_000_000

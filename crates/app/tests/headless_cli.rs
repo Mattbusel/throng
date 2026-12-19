@@ -165,6 +165,8 @@ fn readme_only_edit_while_the_test_fails_is_not_verified() {
     assert_eq!((code, v["outcome"].as_str()), (3, Some("not_verified")), "{r}\n{err}");
     assert_eq!(v["files_changed"], json!(["README.md"]));
     assert_eq!(v["checks"]["failed"], 1);
+    // The legacy flag says what the verdict says (it was true here before 0.6).
+    assert_eq!(r["outcome"]["verified"], false, "{r}");
     assert!(!f.test_passes(), "the fixture test still fails");
 }
 
@@ -223,7 +225,13 @@ fn no_model_prints_one_json_error_line_and_exits_1() {
     assert_eq!(r["type"], "result");
     assert_eq!(verdict_of(&r)["outcome"], "error");
     assert_eq!(o.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&o.stderr).contains("no model found"));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("no model found"), "{err}");
+    // The fix names Claude Code's native installer and `throng doctor`, not npm.
+    let native = if cfg!(windows) { "irm https://claude.ai/install.ps1 | iex" } else { "curl -fsSL https://claude.ai/install.sh | bash" };
+    assert!(err.contains(native), "{err}");
+    assert!(err.contains("throng doctor"), "{err}");
+    assert!(!err.contains("npm install"), "{err}");
 }
 
 #[test]
@@ -269,6 +277,89 @@ fn bare_throng_without_a_terminal_exits_2_in_plain_text() {
         assert!(String::from_utf8_lossy(&o.stderr).contains("not a terminal"), "{all}");
         assert_eq!(String::from_utf8_lossy(&o.stderr).lines().count(), 1, "{all}");
     }
+}
+
+// ---------- text-protocol lanes (claude-code): no call markup on any surface ----------
+
+/// Call markup a text-protocol lane writes: throng's `<tool>` blocks and
+/// Claude's `<invoke>`/`<parameter>`/`<function_calls>` shapes.
+fn has_markup(s: &str) -> bool {
+    ["<tool ", "<tool>", "</tool>", "<tool_call", "<tool_result", "<invoke", "</invoke>", "<function_calls>", "<function=", "<parameter"].iter().any(|m| s.contains(m))
+}
+
+/// A scripted lane that behaves like the claude-code lane: its tool calls are
+/// text in the reply (Claude's `<invoke>` markup, then a `<tool>` block).
+fn text_lane_script() -> Value {
+    let edit = "I'll fix the value.\n\n<function_calls>\n<invoke name=\"edit_file\">\n<parameter name=\"path\">value.txt</parameter>\n<parameter name=\"old\">broken</parameter>\n<parameter name=\"new\">fixed</parameter>\n</invoke>\n</function_calls>";
+    let check = "Now the check.\n<tool name=\"check\">{}</tool>\n<tool_result>made up: 1 passed</tool_result>";
+    json!({"kind": "mock-cli", "text_tools": true, "scripts": [{"match": "", "replies": [{"text": edit}, {"text": check}, {"text": "Fixed value.txt. check: pass, 1 test."}]}]})
+}
+
+#[test]
+fn a_text_protocol_lane_runs_its_calls_and_shows_no_markup() {
+    let f = Fixture::new();
+    let mut c = f.cmd(Some(text_lane_script()));
+    c.args(["-p", "make the failing test pass", "--json", "--model", MODEL, "--repo"]).arg(&f.repo);
+    let o = run(c, 180);
+    let stdout = String::from_utf8_lossy(&o.stdout).to_string();
+    let events: Vec<Value> = stdout.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).collect();
+    let result = events.iter().find(|e| e["type"] == "result").unwrap_or_else(|| panic!("no result line:\n{stdout}"));
+    // The calls written as text ran: the edit landed and the check passed.
+    assert_eq!((o.status.code(), result["verdict"]["outcome"].as_str()), (Some(0), Some("verified_change")), "{stdout}");
+    assert!(f.test_passes());
+    let tools: Vec<&str> = events.iter().filter(|e| e["type"] == "session.tool" && e["phase"] == "start").filter_map(|e| e["name"].as_str()).collect();
+    assert_eq!(tools, ["edit_file", "check"], "{stdout}");
+    // No markup in any message event (deltas and finals) or the final message.
+    let texts: Vec<&str> = events.iter().filter(|e| e["type"] == "session.message").filter_map(|e| e["text"].as_str()).collect();
+    assert!(!texts.is_empty());
+    for t in &texts {
+        assert!(!has_markup(t), "markup in a message event: {t:?}");
+    }
+    let shown: String = texts.concat();
+    assert!(shown.contains("I'll fix the value.") && shown.contains("Now the check."), "the words around the calls stay: {shown:?}");
+    assert!(!shown.contains("made up"), "made-up tool results are not shown: {shown:?}");
+    let final_text = result["outcome"]["text"].as_str().unwrap_or("");
+    assert_eq!(final_text, "Fixed value.txt. check: pass, 1 test.");
+    assert_eq!(result["outcome"]["verified"], true);
+}
+
+#[test]
+fn bridge_events_of_a_text_protocol_lane_carry_no_markup() {
+    let f = Fixture::new();
+    let mut c = f.cmd(Some(text_lane_script()));
+    c.args(["serve", "--port", "0", "--token", "t0k", "--exit-with-stdin"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut g = Guard(c.spawn().unwrap());
+    let mut out = BufReader::new(g.0.stdout.take().unwrap());
+    let mut first = String::new();
+    out.read_line(&mut first).unwrap();
+    std::thread::spawn(move || std::io::copy(&mut out, &mut std::io::sink()));
+    let port = serde_json::from_str::<Value>(&first).unwrap()["port"].as_u64().unwrap() as u16;
+    let mut ws = Ws::connect(port, "t0k");
+    let open = http_post(port, "t0k", "/api/session.open", &json!({"repo": f.repo, "mode": "verified", "model": MODEL}));
+    let id = open["ok"]["id"].as_str().unwrap_or_else(|| panic!("{open}")).to_string();
+    let sent = http_post(port, "t0k", "/api/session.send", &json!({"id": id, "text": "make the failing test pass"}));
+    assert_eq!(sent["ok"]["started"], true, "{sent}");
+    let t0 = Instant::now();
+    let mut messages = vec![];
+    let end = loop {
+        assert!(t0.elapsed() < Duration::from_secs(120), "no turn end within 120 s");
+        let m: Value = serde_json::from_str(&ws.next().expect("bridge closed the socket")).unwrap();
+        if m["t"] == "session" && m["event"]["type"] == "session.message" {
+            messages.push(m["event"]["text"].as_str().unwrap_or("").to_string());
+        }
+        if m["t"] == "session" && m["event"]["type"] == "session.turn" && m["event"]["phase"] == "end" {
+            break m;
+        }
+    };
+    assert!(!messages.is_empty());
+    for t in &messages {
+        assert!(!has_markup(t), "markup in a bridge message event: {t:?}");
+    }
+    assert!(!has_markup(end["event"]["text"].as_str().unwrap_or("")), "{end}");
+    assert!(!has_markup(end["event"]["outcome"]["text"].as_str().unwrap_or("")), "{end}");
+    assert_eq!(end["event"]["verdict"]["outcome"], "verified_change", "{end}");
+    assert_eq!(end["event"]["outcome"]["verified"], true, "{end}");
+    assert!(f.test_passes());
 }
 
 // ---------- the `throng serve` bridge ----------
