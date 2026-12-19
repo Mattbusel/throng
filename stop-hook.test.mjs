@@ -3,13 +3,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {execFileSync, spawnSync} from 'node:child_process'
-import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync} from 'node:fs'
 import {join, resolve} from 'node:path'
-import {tmpdir} from 'node:os'
+import {tmpdir, userInfo} from 'node:os'
 
 const HOOK = resolve('editors/claude-code/hooks/throng-stop.mjs')
 
 const FAKE = `
+import {spawn} from 'node:child_process'
 import {appendFileSync} from 'node:fs'
 const args = process.argv.slice(2)
 appendFileSync(process.env.FAKE_THRONG_LOG, process.pid + ' ' + args.join(' ') + '\\n')
@@ -29,7 +30,35 @@ if (mode === 'old') {
   process.stdout.write('test                             FAIL  exit   1      1 passed   1 failed\\nFAIL test, 1 passed, 1 failed\\n'); process.exit(2)
 }
 if (mode === 'hang') setTimeout(() => {}, 120000)
+if (mode === 'hang-tree') {
+  // A job in a session of its own, as throng's engine starts them.
+  const c = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {detached: true, stdio: 'ignore'})
+  appendFileSync(process.env.FAKE_THRONG_LOG, 'child ' + c.pid + '\\n')
+  setTimeout(() => {}, 120000)
+}
+if (mode === 'notests') out({profile: 'test', ok: false, outcome: 'ran', summary: 'FAIL test (1 unit(s): 0 cached, 1 ran; Ran)', units: [unit({ok: false, exit_code: 5, passed: 0, output_tail: '\\nno tests ran in 0.01s'})], gates: []}, 2)
+if (mode === 'nounits') out({profile: 'test', ok: false, outcome: 'hit', summary: 'FAIL test (0 unit(s): 0 cached, 0 ran; Hit)', units: [], gates: []}, 2)
+if (mode === 'utf8split') {
+  // One JSON line in two writes, cut inside a two-byte character.
+  const b = Buffer.from(JSON.stringify({profile: 'test', ok: false, outcome: 'ran', summary: 'FAIL test', units: [unit({ok: false, exit_code: 1, failing: ['tests/test_caf\u00e9.py::test_cr\u00e8me']})], gates: []}) + '\\n')
+  const cut = b.indexOf(Buffer.from('\u00e9')) + 1
+  process.stdout.write(b.subarray(0, cut))
+  setTimeout(() => { process.stdout.write(b.subarray(cut)); process.exitCode = 2 }, 300)
+}
 `
+
+// True once `pid` is gone (polls for about 5 s).
+function gone(pid) {
+  for (let i = 0; i < 50; i++) {
+    try {
+      process.kill(pid, 0)
+    } catch {
+      return true
+    }
+    spawnSync(process.execPath, ['-e', 'setTimeout(()=>{},100)'])
+  }
+  return false
+}
 
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'throng-stop-hook-'))
@@ -50,6 +79,7 @@ function fixture(t) {
   const f = {
     repo,
     log,
+    git,
     edit: () => writeFileSync(join(repo, 'calc.py'), `def add(a, b):\n    return a + b  # edit ${++n}\n`),
     calls: () => readFileSync(log, 'utf8').split('\n').filter(Boolean),
     hook(mode, extra = {}, envExtra = {}) {
@@ -173,16 +203,26 @@ test('missing CLI, no checks, and timeouts allow with a warning', t => {
   assert.match(r.systemMessage, /timed out after 1 s/)
   assert.ok(Date.now() - t0 < 30000)
   const pid = Number(f.calls().pop().split(' ')[0])
-  let alive = true
-  for (let i = 0; i < 50 && alive; i++) {
+  assert.ok(gone(pid), 'the timed-out throng process was killed')
+})
+
+test('a timed-out check is killed with the jobs it started in their own sessions', t => {
+  const f = fixture(t)
+  f.hook('turn-start')
+  f.edit()
+  const r = f.hook('stop', {}, {FAKE_THRONG_MODE: 'hang-tree', THRONG_HOOK_TIMEOUT: '1'})
+  assert.match(r.systemMessage, /timed out after 1 s/)
+  const line = f.calls().find(l => l.startsWith('child '))
+  assert.ok(line, 'the fake check started its job')
+  const pid = Number(line.split(' ')[1])
+  t.after(() => {
     try {
-      process.kill(pid, 0)
-      spawnSync(process.execPath, ['-e', 'setTimeout(()=>{},100)'])
+      process.kill(pid, 'SIGKILL')
     } catch {
-      alive = false
+      // already gone
     }
-  }
-  assert.equal(alive, false, 'the timed-out throng process was killed')
+  })
+  assert.ok(gone(pid), 'the job the timed-out check started was killed')
 })
 
 test('throng 0.5.x without check --json: falls back to exit code and text', t => {
@@ -204,6 +244,80 @@ test('THRONG_HOOK_DISABLE=1 turns the guard off', t => {
   f.edit()
   assert.equal(f.hook('stop', {}, {FAKE_THRONG_MODE: 'fail', THRONG_HOOK_DISABLE: '1'}), null)
   assert.deepEqual(f.calls(), [])
+})
+
+test('a prompt that arrives before the turn ended keeps the turn-start tree', t => {
+  const f = fixture(t)
+  f.hook('turn-start')
+  // The turn edits, then ends without a stop the hook allowed (an interrupt,
+  // an API error, automatic continue) or a prompt arrives mid-turn.
+  f.edit()
+  f.hook('turn-start')
+  const r = f.hook('stop', {}, {FAKE_THRONG_MODE: 'fail'})
+  assert.equal(r?.decision, 'block', 'the earlier edit is still checked')
+  f.edit()
+  assert.match(f.hook('stop', {stop_hook_active: true}, {FAKE_THRONG_MODE: 'pass'}).systemMessage, /passed/)
+  // After an allowed stop, the next prompt takes a new baseline.
+  f.hook('turn-start')
+  assert.equal(f.hook('stop', {}, {FAKE_THRONG_MODE: 'fail'}), null)
+  assert.equal(f.calls().length, 2)
+})
+
+test('a check that ran no tests allows the stop, unless the change deleted test files', t => {
+  const f = fixture(t)
+  f.hook('turn-start')
+  f.edit()
+  const r = f.hook('stop', {}, {FAKE_THRONG_MODE: 'notests'})
+  assert.equal(r.decision, undefined)
+  assert.match(r.systemMessage, /^throng: the check ran no tests \(no tests ran in 0\.01s\), so the change was not verified\./)
+  f.edit()
+  assert.match(f.hook('stop', {}, {FAKE_THRONG_MODE: 'nounits'}).systemMessage, /the check ran no tests/)
+  // Deleting the tests is not a way out.
+  mkdirSync(join(f.repo, 'tests'))
+  writeFileSync(join(f.repo, 'tests', 'test_calc.py'), 'def test_add():\n    pass\n')
+  f.git('add', '.')
+  f.git('commit', '-qm', 'tests')
+  f.hook('turn-start')
+  rmSync(join(f.repo, 'tests'), {recursive: true})
+  const del = f.hook('stop', {}, {FAKE_THRONG_MODE: 'notests'})
+  assert.equal(del.decision, 'block', JSON.stringify(del))
+  assert.match(del.reason, /deleted test files: tests\/test_calc\.py/)
+})
+
+test('multi-byte characters split across output chunks stay intact', t => {
+  const f = fixture(t)
+  f.hook('turn-start')
+  f.edit()
+  const r = f.hook('stop', {}, {FAKE_THRONG_MODE: 'utf8split'})
+  assert.equal(r.decision, 'block')
+  assert.match(r.reason, /Failing: tests\/test_caf\u00e9\.py::test_cr\u00e8me\./)
+})
+
+test('the guard never blocks when it cannot keep its loop count', t => {
+  const f = fixture(t)
+  const file = join(f.repo, '..', 'state-is-a-file')
+  writeFileSync(file, '')
+  f.edit()
+  for (let i = 1; i <= 4; i++) {
+    const r = f.hook('stop', {stop_hook_active: i > 1}, {FAKE_THRONG_MODE: 'fail', THRONG_HOOK_STATE: file})
+    assert.equal(r.decision, undefined, `stop ${i}`)
+    assert.match(r.systemMessage, /checks fail \(tests\/test_calc\.py::test_add, tests\/test_calc\.py::test_neg\), but the hook could not save its state/)
+  }
+})
+
+test('state in the temp folder is kept per user and private', t => {
+  const f = fixture(t)
+  const tmp = join(f.repo, '..', 'tmp')
+  mkdirSync(tmp)
+  f.hook('turn-start', {}, {THRONG_HOOK_STATE: '', TMPDIR: tmp, TEMP: tmp, TMP: tmp})
+  const uid = userInfo().uid
+  const dir = join(tmp, uid >= 0 ? `throng-stop-hook-${uid}` : 'throng-stop-hook')
+  const files = readdirSync(dir)
+  assert.equal(files.length, 1, String(files))
+  if (process.platform !== 'win32') {
+    assert.equal(statSync(dir).mode & 0o077, 0, 'state folder is private')
+    assert.equal(statSync(join(dir, files[0])).mode & 0o077, 0, 'state file is private')
+  }
 })
 
 test('install-codex adds both hooks once and keeps other hooks', t => {

@@ -50,7 +50,7 @@ The installer copies the script to `~/.codex/hooks/throng-stop.mjs` and adds two
 
 A stop is blocked only when all of these hold:
 
-1. The turn changed files: the Git working tree (HEAD, staged, modified and untracked files that are not ignored) differs from the tree at the start of the turn. Uncommitted work that was already there before the turn does not count.
+1. The turn changed files: the Git working tree (HEAD, staged, modified and untracked files that are not ignored) differs from the tree at the start of the turn. Uncommitted work that was already there before the turn does not count. A turn that ended without a stop the hook allowed (an interrupt, an API error) keeps its starting tree, so its edits are checked at the next stop.
 2. `throng check` ran and failed.
 3. The loop guard has not run out.
 
@@ -60,9 +60,11 @@ A stop is blocked only when all of these hold:
 
 - the throng CLI is missing;
 - the repository has no checks;
+- the check ran no tests, for example a Python project with no tests yet (pytest exits 5). If the change deleted test files, the stop is blocked as a failure;
 - the check runs longer than `THRONG_HOOK_TIMEOUT` (540 s by default; the hook stops the check);
 - throng's output cannot be read;
 - the hook's input is malformed;
+- the hook cannot save its state, so it could not count blocked stops;
 - the hook itself fails.
 
 When nothing changed, the hook prints nothing and does not run throng.
@@ -71,7 +73,7 @@ When nothing changed, the hook prints nothing and does not run throng.
 
 - **For one session or project:** set `THRONG_HOOK_DISABLE=1`. In Claude Code, use the `env` block of `.claude/settings.json` or `~/.claude/settings.json`: `{"env": {"THRONG_HOOK_DISABLE": "1"}}`.
 - **Claude Code:** run `/plugin disable throng@throng`. This also turns off the plugin's commands and MCP tools. Setting `"disableAllHooks": true` in settings turns off every hook.
-- **Codex:** run `node ~/.codex/hooks/throng-stop.mjs uninstall-codex`, or disable the two hooks in `/hooks`.
+- **Codex:** run `node "$HOME/.codex/hooks/throng-stop.mjs" uninstall-codex` (the same line works in a POSIX shell and in PowerShell; if you set `CODEX_HOME`, use that folder in place of `$HOME/.codex`), or disable the two hooks in `/hooks`.
 
 ## Settings
 
@@ -82,7 +84,7 @@ When nothing changed, the hook prints nothing and does not run throng.
 | `THRONG_HOOK_MAX_BLOCKS` | `3` | Blocked stops per session before stops are allowed again. |
 | `THRONG_HOOK_TIMEOUT` | `540` | Seconds before the check is stopped and the stop is allowed. The plugin and the Codex installer give the hook 600 s. |
 | `THRONG_HOOK_PROFILE` | the default profile | Check profile to run, for example a faster `check` profile in a large Rust workspace. |
-| `THRONG_HOOK_STATE` | plugin data folder, else the temp folder | Where the per-session state (the turn-start tree and the block count) is kept. |
+| `THRONG_HOOK_STATE` | plugin data folder, else a per-user folder in the temp folder | Where the per-session state (the turn-start tree and the block count) is kept. |
 
 ## Check it yourself
 

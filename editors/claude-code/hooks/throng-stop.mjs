@@ -22,7 +22,7 @@
 import {spawn, spawnSync} from 'node:child_process'
 import {createHash} from 'node:crypto'
 import {copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync} from 'node:fs'
-import {homedir, tmpdir} from 'node:os'
+import {homedir, tmpdir, userInfo} from 'node:os'
 import {join, resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
 
@@ -66,9 +66,9 @@ function repoRoot(cwd) {
 function fingerprint(root) {
   const st = git(root, ['status', '--porcelain=v1', '-z', '--untracked-files=all'])
   if (st === null) return null
-  const head = git(root, ['rev-parse', '-q', '--verify', 'HEAD'])
+  const head = git(root, ['rev-parse', '-q', '--verify', 'HEAD'])?.toString('utf8').trim() || null
   const h = createHash('sha256')
-  h.update(head ? head.toString('utf8').trim() : 'no-head')
+  h.update(head ?? 'no-head')
   h.update('\0')
   h.update(st)
   const entries = st.toString('utf8').split('\0')
@@ -89,14 +89,22 @@ function fingerprint(root) {
       h.update('missing')
     }
   }
-  return {fp: h.digest('hex'), dirty: st.length > 0}
+  return {fp: h.digest('hex'), dirty: st.length > 0, head}
 }
 
 // ---------- per-session state ----------
 
 function stateDir() {
   const base = env.THRONG_HOOK_STATE || env.CLAUDE_PLUGIN_DATA || env.PLUGIN_DATA
-  return base ? join(base, 'stop-hook') : join(tmpdir(), 'throng-stop-hook')
+  if (base) return join(base, 'stop-hook')
+  // The temp folder can be shared by every user of the machine.
+  let uid = -1
+  try {
+    uid = userInfo().uid
+  } catch {
+    // no user record
+  }
+  return join(tmpdir(), uid >= 0 ? `throng-stop-hook-${uid}` : 'throng-stop-hook')
 }
 
 function statePath(session) {
@@ -116,15 +124,18 @@ function loadState(session) {
   }
 }
 
+// False when the state could not be written. The loop guard's count lives
+// here, so a stop must not be blocked unless this succeeds.
 function saveState(session, s) {
   try {
-    mkdirSync(stateDir(), {recursive: true})
+    mkdirSync(stateDir(), {recursive: true, mode: 0o700})
     const p = statePath(session)
     const tmp = `${p}.${process.pid}.tmp`
-    writeFileSync(tmp, JSON.stringify(s))
+    writeFileSync(tmp, JSON.stringify(s), {mode: 0o600})
     renameSync(tmp, p)
+    return true
   } catch {
-    // State is best effort; without it the hook falls back to "tree is dirty".
+    return false
   }
 }
 
@@ -170,6 +181,9 @@ function runThrong(root, json) {
       timedOut = true
       killTree(child)
     }, TIMEOUT_S * 1000)
+    // Decode as a stream so a character split across two chunks stays whole.
+    child.stdout.setEncoding('utf8')
+    child.stderr.setEncoding('utf8')
     child.stdout.on('data', d => {
       if (out.length < 8 << 20) out += d
     })
@@ -181,16 +195,49 @@ function runThrong(root, json) {
   })
 }
 
-function killTree(child) {
-  try {
-    if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], {windowsHide: true, stdio: 'ignore'})
-    else process.kill(-child.pid, 'SIGKILL')
-  } catch {
-    try {
-      child.kill('SIGKILL')
-    } catch {
-      // already gone
+// Every process below `pid`, found through parent links. throng's engine
+// starts each job in a session of its own, which a process-group kill misses.
+function descendants(pid) {
+  const r = spawnSync('ps', ['-A', '-o', 'pid=,ppid='], {encoding: 'utf8', timeout: 10000})
+  if (r.error || r.status !== 0) return []
+  const kids = new Map()
+  for (const line of r.stdout.split('\n')) {
+    const [p, pp] = line.trim().split(/\s+/).map(Number)
+    if (p > 0 && pp > 0) kids.set(pp, [...(kids.get(pp) ?? []), p])
+  }
+  const found = []
+  const todo = [pid]
+  while (todo.length) {
+    for (const c of kids.get(todo.pop()) ?? []) {
+      if (!found.includes(c)) {
+        found.push(c)
+        todo.push(c)
+      }
     }
+  }
+  return found
+}
+
+function killTree(child) {
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], {windowsHide: true, stdio: 'ignore'})
+  } else {
+    // List the tree before killing: orphans lose their parent link.
+    const below = descendants(child.pid)
+    for (const p of [child.pid, ...below]) {
+      for (const target of [-p, p]) {
+        try {
+          process.kill(target, 'SIGKILL')
+        } catch {
+          // gone already, or not a group leader
+        }
+      }
+    }
+  }
+  try {
+    child.kill('SIGKILL')
+  } catch {
+    // already gone
   }
 }
 
@@ -226,7 +273,19 @@ function namesFromOutput(text) {
   return names
 }
 
-async function verify(root) {
+// pytest exits 5 when it collects nothing; jest, vitest and mocha print these.
+const NO_TESTS = /\bno tests ran\b|\bNo tests found\b|\bNo test files found\b/i
+const ranNoTests = u => !(Number(u.passed) > 0) && !(Number(u.failed) > 0) && NO_TESTS.test(String(u.output_tail ?? ''))
+
+const TEST_PATH = /(^|\/)(tests?|specs?|__tests__)\/|(^|\/)(test_[^/]*|[^/]*_test|conftest)\.py$|_test\.go$|\.(test|spec)\.[cm]?[jt]sx?$/i
+
+// Test files deleted since `since` (the turn's starting commit), staged or not.
+function deletedTests(root, since) {
+  const out = git(root, ['diff', '--name-only', '-z', '--diff-filter=D', since || 'HEAD', '--'])
+  return out ? out.toString('utf8').split('\0').filter(p => p && TEST_PATH.test(p)) : []
+}
+
+async function verify(root, since) {
   let r = await runThrong(root, true)
   if (!r.error && !r.timedOut && /unexpected argument '--json'/.test(r.stderr)) {
     // throng 0.5.x has no `check --json`: read its exit code and text.
@@ -250,6 +309,13 @@ async function verify(root) {
   }
   if (!v.ok && r.code !== 0 && r.code !== null) {
     const bad = v.units.filter(u => !u.ok)
+    if (!v.units.length || (bad.length && bad.every(ranNoTests))) {
+      // Nothing the agent can fix, unless it removed the tests itself.
+      const gone = deletedTests(root, since)
+      if (gone.length) return {kind: 'fail', names: bad.map(u => `${u.unit} (no tests ran)`), summary: String(v.summary ?? ''), tail: '', extra: `The check ran no tests after this change deleted test files: ${listNames(gone)}.`}
+      const said = bad.map(u => String(u.output_tail).split(/\r?\n/).find(l => NO_TESTS.test(l))).find(Boolean)
+      return {kind: 'notests', detail: clip((said || String(v.summary ?? '')).trim(), 160)}
+    }
     let names = bad.flatMap(u => (Array.isArray(u.failing) ? u.failing : []))
     if (!names.length) names = bad.flatMap(u => namesFromOutput(u.output_tail))
     if (!names.length) names = bad.map(u => `${u.unit} (exit ${u.exit_code})`)
@@ -268,6 +334,7 @@ function blockReason(res, attempt) {
   const tail = res.tail.split(/\r?\n/).slice(-15).join('\n').slice(-1200)
   return [
     `throng check failed after the files changed in this turn (block ${attempt} of ${MAX_BLOCKS}). Failing: ${listNames(res.names)}.`,
+    res.extra ?? '',
     res.summary ? clip(res.summary, 300) : '',
     tail ? `Output tail:\n${tail}` : '',
     'Keep working: fix the cause, then stop again and the check reruns. Do not delete, skip or weaken tests to make them pass. If the failure is not caused by your change, say so plainly.'
@@ -284,7 +351,11 @@ function onTurnStart(input) {
   const f = fingerprint(root)
   if (!f) return null
   const s = loadState(input.session_id)
-  s.baseline = {root, fp: f.fp, at: Date.now()}
+  // A turn that ended without a stop this hook allowed (an interrupt, an API
+  // error, a prompt that arrived mid-turn) keeps its baseline: its edits have
+  // not been checked yet.
+  if (!(s.open && s.baseline && s.baseline.root === root)) s.baseline = {root, fp: f.fp, head: f.head, at: Date.now()}
+  s.open = true
   saveState(input.session_id, s)
   pruneState()
   return null
@@ -297,23 +368,35 @@ async function onStop(input) {
   const now = fingerprint(root)
   if (!now) return null
   const s = loadState(session)
-  const base = s.baseline && s.baseline.root === root ? s.baseline.fp : null
-  const changed = base ? now.fp !== base : now.dirty
+  const out = await decide(s, root, now, input)
+  if (out?.decision === 'block') {
+    if (saveState(session, s)) return out
+    return note(`throng: checks fail (${s.lastBlock.names}), but the hook could not save its state in ${stateDir()}, so it cannot count blocked stops. The stop is allowed; run throng check to see the failures.`)
+  }
+  s.open = false // the turn ends here: the next prompt takes a new baseline
+  saveState(session, s)
+  return out
+}
+
+async function decide(s, root, now, input) {
+  const base = s.baseline && s.baseline.root === root ? s.baseline : null
+  const changed = base ? now.fp !== base.fp : now.dirty
   if (!changed) return null
 
   if (input.stop_hook_active && s.lastBlock && s.lastBlock.fp === now.fp) {
     return note(`throng: checks still fail (${s.lastBlock.names}); no edits since the last block, so the stop is allowed. Run throng check to see the failures.`)
   }
 
-  const res = await verify(root)
+  const res = await verify(root, base?.head)
   switch (res.kind) {
     case 'pass':
       s.blocks = 0
       delete s.lastBlock
-      saveState(session, s)
       return note(`throng: checks passed for this change (${res.passed ? `${res.passed} tests passed, profile ${res.profile}` : res.profile ? `profile ${res.profile}` : clip(res.summary || 'throng check', 160)}).`)
     case 'nochecks':
       return note('throng: no checks found for this repository, so the change was not verified. Add [check.test] run = "..." to throng.toml to turn the guard on.')
+    case 'notests':
+      return note(`throng: the check ran no tests (${res.detail}), so the change was not verified.`)
     case 'missing':
       return note('throng: the throng CLI was not found on PATH (or THRONG_BIN), so the change was not verified.')
     case 'timeout':
@@ -323,12 +406,10 @@ async function onStop(input) {
     case 'fail': {
       const blocks = Number(s.blocks) || 0
       if (blocks >= MAX_BLOCKS) {
-        saveState(session, s)
         return note(`throng: checks still fail (${listNames(res.names, 5)}) after ${MAX_BLOCKS} blocked stops in this session. The stop is allowed; run throng check to see the failures.`)
       }
       s.blocks = blocks + 1
       s.lastBlock = {fp: now.fp, names: listNames(res.names, 5)}
-      saveState(session, s)
       return {decision: 'block', reason: blockReason(res, s.blocks)}
     }
   }
