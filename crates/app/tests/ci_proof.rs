@@ -126,8 +126,9 @@ struct Run {
     remote_branches: String,
 }
 
-/// One `throng ci` dispatch for issue 15 on a fresh Python repository.
-fn run_ci(gh: &Server, proof: bool) -> Run {
+/// One `throng ci` dispatch for issue 15 on a fresh Python repository; the
+/// worker replaces `return a - b` with `return <fix>`.
+fn run_ci(gh: &Server, proof: bool, fix: &str) -> Run {
     let t = tempfile::tempdir().unwrap();
     let ws = t.path().join("ws");
     let remote = t.path().join("remote.git");
@@ -150,7 +151,7 @@ fn run_ci(gh: &Server, proof: bool) -> Run {
     let s = serde_json::json!({"kind": "mock-ci-proof", "scripts": [
         {"match": "You are the examiner", "replies": [{"text": "<file path=\"tests/test_throng_proof_0.py\">\nfrom calc import add\n\n\ndef test_sum():\n    assert add(2, 3) == 5\n</file>\n"}]},
         {"match": "agent w-0", "replies": [
-            {"text": "", "calls": [{"name": "edit_file", "args": {"path": "calc.py", "old": "return a - b", "new": "return abs(a - b)"}}]},
+            {"text": "", "calls": [{"name": "edit_file", "args": {"path": "calc.py", "old": "return a - b", "new": format!("return {fix}")}}]},
             {"text": "", "calls": [{"name": "finish", "args": {"summary": "fixed add"}}]}
         ]},
         {"match": "", "replies": [{"text": "Nothing to add."}, {"text": "Nothing to add."}, {"text": "Nothing to add."}]}
@@ -228,7 +229,7 @@ fn ci_proof_is_off_by_default_and_catches_the_wrong_fix_when_on() {
     }
     // Default: the existing test accepts the wrong fix; no examiner, no proof gate.
     let gh = Server::start(github);
-    let r = run_ci(&gh, false);
+    let r = run_ci(&gh, false, "abs(a - b)");
     let v = &r.summary["verdict"];
     assert_eq!((r.code, v["outcome"].as_str()), (0, Some("verified_change")), "{}\n{}", r.summary, r.stderr);
     assert_eq!(proof_gate(v), None, "{v}");
@@ -237,7 +238,7 @@ fn ci_proof_is_off_by_default_and_catches_the_wrong_fix_when_on() {
 
     // --proof: the examiner's test fails on the change. Not verified, exit 3, nothing pushed.
     let gh = Server::start(github);
-    let r = run_ci(&gh, true);
+    let r = run_ci(&gh, true, "abs(a - b)");
     let v = &r.summary["verdict"];
     assert_eq!((r.code, v["outcome"].as_str()), (3, Some("not_verified")), "{}\n{}", r.summary, r.stderr);
     assert_eq!(proof_gate(v).as_deref(), Some("fail"), "{v}");
@@ -247,4 +248,14 @@ fn ci_proof_is_off_by_default_and_catches_the_wrong_fix_when_on() {
     assert!(!r.remote_branches.contains("throng/"), "nothing is pushed: {}", r.remote_branches);
     let comment = gh.requests().into_iter().find(|q| q.method == "POST" && q.path == "/repos/o/r/issues/15/comments").expect("a result comment");
     assert!(comment.body.contains("independent acceptance test"), "{}", comment.body);
+
+    // --proof and the right fix: the kept test (it fails on the checked-out
+    // code) passes on the result branch. Verified with evidence proof, pushed.
+    let gh = Server::start(github);
+    let r = run_ci(&gh, true, "a + b");
+    let v = &r.summary["verdict"];
+    assert_eq!((r.code, v["outcome"].as_str(), v["evidence"].as_str()), (0, Some("verified_change"), Some("proof")), "{}\n{}", r.summary, r.stderr);
+    assert_eq!(proof_gate(v).as_deref(), Some("pass"), "{v}");
+    assert_eq!(v["proof"]["kept"], serde_json::json!([{"name": "test_sum", "file": "tests/test_throng_proof_0.py"}]), "{v}");
+    assert!(r.remote_branches.contains("throng/"), "the proven change was pushed: {}", r.remote_branches);
 }

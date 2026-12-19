@@ -238,6 +238,9 @@ struct TurnMark {
 struct ProofTurn {
     runner: crate::proof::Runner,
     examiner: ModelSpec,
+    /// What the examiner tests, taken when the turn starts: a compaction
+    /// later in the turn may fold the request into a summary.
+    goal: String,
     exam: Option<crate::proof::Exam>,
     /// The latest gate run and the workspace state (hex id) it ran on.
     last: Option<(String, crate::proof::GateRun)>,
@@ -1334,7 +1337,7 @@ impl Session {
                             if let Some(pt) = proof_turn.as_mut() {
                                 pt.status = crate::proof::Status::NotRun;
                                 if good && self.mode() == Mode::Verified {
-                                    let goal = self.proof_goal();
+                                    let goal = pt.goal.clone();
                                     self.proof_examine(pt, &goal, &project, cancel).await;
                                     if let Some(run) = self.proof_gate(pt, &project, &ws).await {
                                         let n = pt.exam.as_ref().map(|e| e.kept.len()).unwrap_or(0);
@@ -1518,13 +1521,14 @@ impl Session {
     /// The proof gate for a turn starting now, when it applies: on in the
     /// config, verified mode, and a Python (pytest) or Rust (cargo test)
     /// repository. The examiner is `[proof] examiner`, else the lead's model.
+    /// Call it after the turn's request is in the messages: the goal is read now.
     fn proof_turn(&self) -> Option<ProofTurn> {
         if !self.inner.cfg.proof_enabled() || self.mode() != Mode::Verified {
             return None;
         }
         let runner = crate::proof::runner(&self.project())?;
         let examiner = self.inner.cfg.proof.examiner.as_deref().and_then(ModelSpec::parse).unwrap_or_else(|| self.model("lead"));
-        Some(ProofTurn { runner, examiner, exam: None, last: None, status: crate::proof::Status::NotRun })
+        Some(ProofTurn { runner, examiner, goal: self.proof_goal(), exam: None, last: None, status: crate::proof::Status::NotRun })
     }
 
     /// What the examiner tests: this turn's request, with the person's

@@ -736,6 +736,25 @@ pub async fn keep(engine: &Engine, project: &Arc<Project>, base: &WorkspaceState
     (kept, discarded)
 }
 
+/// `state` with every `conftest.py` as in the untouched repository: a
+/// conftest the change adds or edits could hook pytest (`pytest_pyfunc_call`,
+/// `pytest_runtest_makereport`, ...) and report a kept test as passed without
+/// running it. The kept tests failed on the base with the base's conftest
+/// files, so they are graded with those too.
+pub fn base_conftests(state: &WorkspaceState) -> WorkspaceState {
+    let mut st = state.clone();
+    for p in state.changed() {
+        if p.rsplit('/').next() != Some("conftest.py") {
+            continue;
+        }
+        st = match state.base.read(&p) {
+            Ok(b) if state.base.files.contains_key(&p) => st.with_file(&p, b),
+            _ => st.with_deleted(&p),
+        };
+    }
+    st
+}
+
 /// Run every kept test against `candidate` in a build slot.
 pub async fn gate(engine: &Engine, project: &Arc<Project>, candidate: &WorkspaceState, runner: &Runner, exam: &Exam) -> GateRun {
     let mut run = GateRun::default();
@@ -744,7 +763,7 @@ pub async fn gate(engine: &Engine, project: &Arc<Project>, candidate: &Workspace
     }
     match runner.lang {
         Lang::Python => {
-            let mut st = candidate.clone();
+            let mut st = base_conftests(candidate);
             for f in exam.kept_files() {
                 st = st.with_file(&f.path, f.content.clone());
             }

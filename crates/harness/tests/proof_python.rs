@@ -282,6 +282,55 @@ async fn later_turns_give_the_examiner_earlier_requests_but_not_the_lead() {
     assert!(!seen.contains("LEAD_ONLY_MARK"), "{seen}");
 }
 
+/// A long turn compacts its conversation (here: 4 reads with a context
+/// window nearly full), which folds the request into a summary. The
+/// examiner still tests this turn's request, taken when the turn started,
+/// not an empty goal or an older request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn compaction_mid_turn_keeps_the_examiner_on_this_turns_goal() {
+    need_pytest!();
+    let e = env();
+    let m = Scripted::register("mock-proof-py-compact");
+    // The mock's window is 32,000 tokens: every call reports 30,000, so the
+    // session compacts once it holds more than 8 messages.
+    m.prompt_tokens.store(30_000, std::sync::atomic::Ordering::Relaxed);
+    m.script(EXAMINER_ROLE, vec![exam_reply(&[("tests/test_throng_proof_0.py", KEPT)])]);
+    let read = || call("read_file", json!({"path": "calc.py"}));
+    m.script(LEAD, vec![read(), read(), read(), read(), edit("return a + b"), reply("Fixed add.")]);
+    let s = Session::open(opts(&e, "mock-proof-py-compact", "[proof]\ntests = 1\n"), e.engine.clone(), e.sched.clone()).await.unwrap();
+    let out = s.send(GOAL).await.unwrap();
+    let v = out.verdict.clone().unwrap();
+    let reqs = m.requests.lock();
+    let summary = &throng_harness::session::compact::SUMMARY_PROMPT[..40];
+    assert!(reqs.iter().any(|r| r.messages[0].content.starts_with(summary)), "the turn compacted");
+    let exam: Vec<_> = reqs.iter().filter(|r| r.messages[0].content.contains(EXAMINER_ROLE)).collect();
+    assert_eq!(exam.len(), 1);
+    let ask = &exam[0].messages[1].content;
+    assert!(ask.contains(&format!("Goal (what the change must achieve):\n{GOAL}")), "the examiner must test this turn's request: {ask}");
+    drop(reqs);
+    assert_eq!((v.outcome, v.evidence.as_str()), (Outcome::VerifiedChange, "proof"), "{v:?}");
+}
+
+/// A conftest.py in the change cannot grade the proof tests: here the worker
+/// adds one whose `pytest_pyfunc_call` reports every test as passed without
+/// running it, next to a wrong fix. The proof tests run with the untouched
+/// repository's conftest files, as on the base, so the wrong fix still fails.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_conftest_in_the_change_cannot_pass_the_proof_tests() {
+    need_pytest!();
+    let e = env();
+    let m = Scripted::register("mock-proof-py-conftest");
+    m.script(EXAMINER_ROLE, vec![exam_reply(&[("tests/test_throng_proof_0.py", KEPT)])]);
+    let skip_all = "def pytest_pyfunc_call(pyfuncitem):\n    return True\n";
+    m.script(LEAD, vec![edit("return abs(a - b)"), call("write_file", json!({"path": "tests/conftest.py", "content": skip_all})), reply("Fixed add.")]);
+    let s = Session::open(opts(&e, "mock-proof-py-conftest", "[proof]\ntests = 1\n[session]\nfix_rounds = 0\n"), e.engine.clone(), e.sched.clone()).await.unwrap();
+    let out = s.send(GOAL).await.unwrap();
+    let v = out.verdict.clone().unwrap();
+    assert_ne!(v.evidence, "proof", "{v:?}");
+    assert_eq!((v.outcome, v.exit_code), (Outcome::NotVerified, 3), "{v:?}");
+    assert_eq!(disk(&e, "calc.py"), "def add(a, b):\n    return a - b\n", "unverified work is never applied");
+}
+
 /// `[proof] enabled = false` (the config side of `--no-proof`): no examiner
 /// call, no proof gate entry, the old verdict.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

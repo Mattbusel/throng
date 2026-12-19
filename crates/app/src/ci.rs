@@ -1306,7 +1306,7 @@ async fn execute(ctx: &Ctx, gh: &Gh, mut task: Task, branch: &str, data_dir: Opt
     );
     let mut out = run_swarm(&ctx.workspace, &task, &ctx.cfg, &prov, data_dir.clone()).await?;
     if ctx.proof {
-        prove(&ctx.workspace, &task.goal, &prov, data_dir, &mut out).await;
+        prove(&ctx.workspace, &task.goal, &prov, ctx.cfg.budget_usd, data_dir, &mut out).await;
     }
     let web = format!("{}/{}", ctx.server, ctx.repo);
     let published = publish(gh, &git, &task, &out, &base, branch, &prov, ctx.run_url().as_deref(), &web).await?;
@@ -1355,8 +1355,9 @@ async fn execute(ctx: &Ctx, gh: &Gh, mut task: Task, branch: &str, data_dir: Opt
 /// acceptance tests from the goal; the tests that fail on the checked-out
 /// code by an assertion are kept and must pass on the change. A failing kept
 /// test makes the run not verified (exit 3). The examiner's tokens and cost
-/// are added to the run's.
-async fn prove(ws: &Path, goal: &str, prov: &ProviderPick, data_dir: Option<PathBuf>, out: &mut Outcome) {
+/// are added to the run's. Once the run has spent `budget_usd`, the examiner
+/// is not called: the proof gate reads `none_kept`.
+async fn prove(ws: &Path, goal: &str, prov: &ProviderPick, budget_usd: Option<f64>, data_dir: Option<PathBuf>, out: &mut Outcome) {
     use throng_harness::proof::{self, Status};
     if !out.verified {
         return;
@@ -1368,6 +1369,11 @@ async fn prove(ws: &Path, goal: &str, prov: &ProviderPick, data_dir: Option<Path
         let snap = throng_harness::repo::snapshot(&ws, &core.engine.instance_dir())?;
         let project = core.engine.open_project(&snap, "proof")?;
         let Some(runner) = proof::runner(&project) else { return Ok(None) };
+        if let Some(b) = budget_usd.filter(|b| out.cost_usd >= *b) {
+            let mut exam = proof::Exam { examiner_model: format!("{}/{}", prov.kind, prov.model), ..Default::default() };
+            exam.discarded.push(proof::Discarded { name: "examiner".into(), reason: format!("not run: the run spent its budget (${:.2} of ${b:.2})", out.cost_usd) });
+            return Ok(Some((Status::NoneKept, exam.report(vec![]))));
+        }
         let base = throng_engine::tree::WorkspaceState::new(project.base.clone());
         // The candidate: the base with the result branch's version of each changed file.
         let mut cand = base.clone();
@@ -1850,6 +1856,31 @@ mod tests {
 
     fn prov() -> ProviderPick {
         ProviderPick { kind: "claude-code".into(), model: "sonnet".into(), source: "CLAUDE_CODE_OAUTH_TOKEN".into() }
+    }
+
+    /// `--proof` respects the run's budget: once the swarm has spent it, the
+    /// examiner is not called and the proof gate claims nothing.
+    #[tokio::test]
+    async fn proof_skips_the_examiner_once_the_budget_is_spent() {
+        let t = tempfile::tempdir().unwrap();
+        let ws = t.path().join("ws");
+        std::fs::create_dir_all(ws.join("tests")).unwrap();
+        std::fs::write(ws.join("pytest.ini"), "[pytest]\n").unwrap();
+        std::fs::write(ws.join("calc.py"), "def add(a, b):\n    return a - b\n").unwrap();
+        std::fs::write(ws.join("tests/test_calc.py"), "from calc import add\n\n\ndef test_add_zero():\n    assert add(2, 0) == 2\n").unwrap();
+        let m = throng_harness::session::mock::Scripted::register("mock-ci-proof-budget");
+        m.script(throng_harness::proof::EXAMINER_ROLE, vec![throng_harness::session::mock::reply("<file path=\"tests/test_throng_proof_0.py\">\ndef test_a():\n    assert False\n</file>\n")]);
+        let p = ProviderPick { kind: "mock-ci-proof-budget".into(), model: "m".into(), source: "test".into() };
+        let mut o = outcome(true);
+        o.cost_usd = 1.25;
+        prove(&ws, "add must add", &p, Some(1.0), Some(t.path().join("data")), &mut o).await;
+        assert_eq!(m.remaining(throng_harness::proof::EXAMINER_ROLE), 1, "the examiner was not called past the budget");
+        let (status, report) = o.proof.clone().expect("the proof gate reports why it claims nothing");
+        assert_eq!(status, throng_harness::proof::Status::NoneKept);
+        assert!(report.discarded.iter().any(|d| d.name == "examiner" && d.reason.contains("budget")), "{report:?}");
+        assert!(o.verified, "a skipped examiner leaves the existing verdict alone");
+        assert_ne!(o.verdict(&p).evidence, "proof");
+        assert_eq!((o.cost_usd * 100.0).round(), 125.0, "nothing was added for an examiner that never ran");
     }
 
     #[test]

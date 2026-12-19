@@ -98,7 +98,7 @@ Your existing tests passed before the agent touched anything, so they rarely not
 
 1. **Examiner.** A separate model call writes acceptance tests from the goal: 2 by default (`[proof] tests`, 1 to 5). It sees the goal, the repository map of the code before the change (signatures) and the existing tests. It never sees the worker's diff or conversation.
 2. **Keep rule.** Each test runs on the untouched repository. It is kept only if it fails there by an assertion: in pytest, `assert`, `pytest.fail`, or a `pytest.raises` that saw no exception or the wrong one; in Rust, a test that compiles and panics (`assert!`, `assert_eq!`, `panic!`). Collection, import and syntax errors, fixture errors, `NameError`, `AttributeError`, `TypeError` and other exceptions raised outside `pytest.raises`, compile errors, and tests that pass before the change are discarded, each with its reason in the verdict. (A missing `import pytest` in an examiner file is added before the run.) The rule never looks at the change, so a change cannot argue a test away.
-3. **Gate.** After your checks pass, every kept test runs against the change in throng's build slot. If one fails, the worker gets that test's output as one more attempt within the turn's fix rounds (`[session] fix_rounds`, default 2). If it still fails, the verdict is `not_verified` (exit 3) and nothing is applied.
+3. **Gate.** After your checks pass, every kept test runs against the change in throng's build slot, with the untouched repository's `conftest.py` files (a `conftest.py` the change adds or edits could otherwise report a test as passed without running it). If one fails, the worker gets that test's output as one more attempt within the turn's fix rounds (`[session] fix_rounds`, default 2). If it still fails, the verdict is `not_verified` (exit 3) and nothing is applied.
 
 ```json
 "evidence": "proof",
@@ -119,7 +119,7 @@ The proof tests live in throng's build slots, not in your working tree or the ch
 | `throng ci` | Off: the Action installs the latest release, and examiner calls are billed to your provider | `--proof`, or `proof = true` in `.github/throng.toml` |
 | Examiner model | The session's model (`throng ci`: the run's model) | `--examiner provider/model`, or `[proof] examiner = "provider/model"` |
 
-The examiner's tokens and cost are part of the turn's `cost` and count against `--budget`. A repository's `.throng/config.toml` can turn the proof gate on but cannot turn it off, choose the examiner or keep the tests: those settings come from your user config or the command line.
+The examiner's tokens and cost are part of the turn's `cost` and count against `--budget` (`throng ci`: `budget_usd`). Once the budget is spent the examiner is not called, and the proof gate reads `none_kept`. A repository's `.throng/config.toml` can turn the proof gate on but cannot turn it off, choose the examiner or keep the tests: those settings come from your user config or the command line.
 
 Status:
 
