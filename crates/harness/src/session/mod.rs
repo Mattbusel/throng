@@ -428,7 +428,11 @@ impl Session {
         });
         let mut ws = WorkspaceState::new(project.base.clone());
 
-        let default_lead = config::detect_default(&|k| std::env::var(k).ok());
+        // Detection probes the machine (signed-in CLIs, Ollama; finding and
+        // asking Codex starts processes), so it runs only when no lead is
+        // configured or passed in: otherwise its answer is never used.
+        let default_lead =
+            if cfg.role("lead").is_some() || opts.model.is_some() { ModelSpec::new("ollama", config::default_model("ollama")) } else { config::detect_default(&|k| std::env::var(k).ok()) };
         let mut router = Router::new(&cfg, default_lead);
         let mut mode = opts.mode.or_else(|| cfg.session.mode.as_deref().and_then(Mode::parse)).unwrap_or(Mode::Ask);
         let mut budget = opts.budget_usd.or(cfg.session.budget_usd);

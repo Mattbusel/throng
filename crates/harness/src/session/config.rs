@@ -466,16 +466,31 @@ pub struct LocalProviders {
     /// The `claude` CLI is installed and signed in (a Claude Pro/Max plan or a Console login).
     pub claude_code: bool,
     /// The Codex CLI (or the Codex app's bundled CLI) is installed and signed
-    /// in with a ChatGPT account: a ChatGPT plan, no API key.
+    /// in with a ChatGPT account: a ChatGPT plan, no API key. [`probe`] only
+    /// asks Codex when detection could pick it (no key set, no signed-in
+    /// Claude Code) and leaves it false otherwise.
+    ///
+    /// [`probe`]: LocalProviders::probe
     pub codex: bool,
     /// An Ollama server answers on OLLAMA_HOST (default 127.0.0.1:11434).
     pub ollama: bool,
 }
 
 impl LocalProviders {
+    /// What is installed and signed in. Finding Codex and asking `codex login
+    /// status` start processes, so Codex is only asked when [`detect`] could
+    /// reach it: no provider key in the environment and no signed-in Claude
+    /// Code. Otherwise every run would pay for it and never use the answer.
     pub fn probe() -> LocalProviders {
-        LocalProviders { claude_code: claude_code_signed_in(), codex: crate::llm::codex_lane::chatgpt_signed_in(), ollama: ollama_running() }
+        let claude_code = claude_code_signed_in();
+        let codex = !claude_code && !key_set(&|k| std::env::var(k).ok()) && crate::llm::codex_lane::chatgpt_signed_in();
+        LocalProviders { claude_code, codex, ollama: ollama_running() }
     }
+}
+
+/// A provider key [`detect`] would pick is set in `env`.
+pub fn key_set(env: &dyn Fn(&str) -> Option<String>) -> bool {
+    detect(env, LocalProviders::default()).is_some()
 }
 
 /// The model throng picked and why, in words for `throng doctor` and the setup screen.

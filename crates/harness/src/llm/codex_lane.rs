@@ -287,12 +287,16 @@ fn login_cache() -> &'static parking_lot::Mutex<HashMap<PathBuf, Login>> {
     C.get_or_init(Default::default)
 }
 
-/// `codex login status` for this executable, asked once per process.
+/// `codex login status` for this executable. A signed-in answer is kept for
+/// the process; a signed-out one is asked again next time, so a long-running
+/// throng (the desktop app, an editor's ACP agent) sees a later `codex login`
+/// without a restart.
 pub fn login(exe: &Path) -> Login {
-    if let Some(l) = login_cache().lock().get(exe) {
-        return *l;
+    let cached = login_cache().lock().get(exe).copied();
+    match cached {
+        Some(l) if l.signed_in() => l,
+        _ => refresh_login(exe),
     }
-    refresh_login(exe)
 }
 
 /// Ask `codex login status` again (after a sign-in) and remember the answer.
@@ -447,11 +451,16 @@ pub fn render(req: &ChatRequest, emulated: &[ToolSpec]) -> (String, String) {
 /// turn. Codex counts cached prompt tokens inside `input_tokens`; throng's
 /// `input_tokens` are the uncached ones, so cached reads and cache writes are
 /// taken out. Reasoning tokens are part of `output_tokens`.
+///
+/// A turn that failed (`turn.failed`, or an `error` no completed turn came
+/// after) is an error unless a final answer arrived: a commentary message
+/// from before the failure is never passed off as the answer.
 pub fn parse_events(stdout: &str) -> Result<(String, Usage), ProviderError> {
     let mut finals: Vec<String> = Vec::new();
     let mut others: Vec<String> = Vec::new();
     let mut usage = Usage::default();
     let mut error: Option<String> = None;
+    let mut failed = false;
     let mut seen = false;
     for line in stdout.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line.trim()) else { continue };
@@ -474,11 +483,21 @@ pub fn parse_events(stdout: &str) -> Result<(String, Usage), ProviderError> {
                 let n = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
                 let (input, cached, written) = (n("input_tokens"), n("cached_input_tokens"), n("cache_write_input_tokens"));
                 usage += &Usage { input_tokens: input.saturating_sub(cached + written), output_tokens: n("output_tokens"), cache_read_tokens: cached, cache_write_tokens: written };
+                // An error before a completed turn was one Codex recovered from (a reconnect).
+                if !failed {
+                    error = None;
+                }
             }
-            "turn.failed" => error = v.pointer("/error/message").and_then(Value::as_str).map(str::to_string).or(Some("turn failed".into())),
-            "error" => error = v.get("message").and_then(Value::as_str).map(str::to_string).or(error),
+            "turn.failed" => {
+                failed = true;
+                error = v.pointer("/error/message").and_then(Value::as_str).map(str::to_string).or(Some("turn failed".into()));
+            }
+            "error" => error = v.get("message").and_then(Value::as_str).map(str::to_string).or(error).or(Some("error".into())),
             _ => {}
         }
+    }
+    if let (true, Some(e)) = (finals.is_empty(), &error) {
+        return Err(classify(e));
     }
     let text = finals.pop().or_else(|| others.pop());
     match (text, error) {
@@ -596,21 +615,20 @@ pub fn rejected_arg(stderr: &str) -> Option<String> {
 
 /// An empty folder for one call, removed when the call ends. Codex runs in
 /// `work` (empty); the instructions file sits next to it, outside Codex's root.
-struct CallDir(PathBuf);
+/// The folder is new, with a random name, and private to the user (0700 on
+/// Unix): a folder someone else made in a shared temp directory is never
+/// reused, so nobody else can read the prompt or plant files Codex would read.
+struct CallDir(tempfile::TempDir);
 
 impl CallDir {
     fn new() -> std::io::Result<CallDir> {
-        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let p = std::env::temp_dir().join(format!("throng-codex-call-{}-{n}", std::process::id()));
-        std::fs::create_dir_all(p.join("work"))?;
-        Ok(CallDir(p))
+        let d = tempfile::Builder::new().prefix("throng-codex-call-").tempdir()?;
+        std::fs::create_dir(d.path().join("work"))?;
+        Ok(CallDir(d))
     }
-}
 
-impl Drop for CallDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+    fn path(&self) -> &Path {
+        self.0.path()
     }
 }
 
@@ -647,9 +665,9 @@ impl Provider for CodexLane {
         let emulated: &[ToolSpec] = if req.native_tools { &req.tools } else { &[] };
         let (instructions, body) = render(req, emulated);
         let dir = CallDir::new().map_err(|e| fatal(format!("temp folder: {e}")))?;
-        let ins = dir.0.join("instructions.md");
+        let ins = dir.path().join("instructions.md");
         std::fs::write(&ins, &instructions).map_err(|e| fatal(format!("temp folder: {e}")))?;
-        let work = dir.0.join("work");
+        let work = dir.path().join("work");
         let t0 = Instant::now();
         let mut out = None;
         for _ in 0..=DISABLED_FEATURES.len() + 6 {
@@ -668,12 +686,18 @@ impl Provider for CodexLane {
                 cmd.creation_flags(0x0800_0000);
             }
             let mut child = cmd.spawn().map_err(|e| fatal(format!("could not start Codex ({}): {e}", exe.display())))?;
-            if let Some(mut stdin) = child.stdin.take() {
-                // Codex may exit before reading (a refused flag): its stderr says why.
-                let _ = stdin.write_all(body.as_bytes()).await;
-                drop(stdin);
-            }
-            let o = match tokio::time::timeout(call_timeout(), child.wait_with_output()).await {
+            // Sending the prompt is inside the time limit too: a Codex that
+            // stops before reading a prompt bigger than the pipe holds must
+            // not hang the call.
+            let run = async {
+                if let Some(mut stdin) = child.stdin.take() {
+                    // Codex may exit before reading (a refused flag): its stderr says why.
+                    let _ = stdin.write_all(body.as_bytes()).await;
+                    drop(stdin);
+                }
+                child.wait_with_output().await
+            };
+            let o = match tokio::time::timeout(call_timeout(), run).await {
                 Ok(Ok(o)) => o,
                 Ok(Err(e)) => return Err(fatal(format!("Codex failed: {e}"))),
                 Err(_) => return Err(classify("call timed out")),

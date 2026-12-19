@@ -10,8 +10,9 @@
 //! - `codex_debug_models.json`: the slug, visibility, priority and a few other
 //!   fields of every model in that CLI's `codex debug models` output.
 //!
-//! The fake records its argv, its stdin, a listing of its working folder and a
-//! copy of the instructions file, so the tests see exactly what Codex would.
+//! The fake records its argv, its stdin, a listing of its working folder, a
+//! copy of the instructions file and every `login status`, so the tests see
+//! exactly what Codex would.
 
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -22,7 +23,7 @@ use throng_harness::llm::codex_lane::{
 };
 use throng_harness::llm::sched::LlmScheduler;
 use throng_harness::llm::{pricing, ChatRequest, Message, Provider, Role, ToolCall, ToolSpec};
-use throng_harness::session::config::{detect, Config, LocalProviders, ModelSpec};
+use throng_harness::session::config::{detect, key_set, Config, LocalProviders, ModelSpec};
 use throng_harness::session::cost::{billed_to, billed_to_in, price_call};
 use throng_harness::session::verdict::Outcome;
 use throng_harness::session::{Mode, Session, SessionOptions};
@@ -59,6 +60,17 @@ enum FakeLogin {
     ChatGpt,
     ApiKey,
     None,
+    /// Signed in with ChatGPT once the file `signed-in` exists in the fake's folder.
+    WhenMarked,
+}
+
+/// What the fake does for `exec`.
+enum FakeExec<'a> {
+    /// Replay these events, refusing `--disable <reject>` the way a Codex
+    /// without that feature does.
+    Replay { events: &'a str, reject: Option<&'a str> },
+    /// Never read the prompt and never finish (a stuck Codex).
+    Hang,
 }
 
 struct Fake {
@@ -70,40 +82,78 @@ impl Fake {
     /// A fake `codex` that replays `events` for `exec`, and refuses
     /// `--disable <reject>` the way a Codex without that feature does.
     fn new(login: FakeLogin, events: &str, reject: Option<&str>) -> Fake {
+        Fake::build(login, FakeExec::Replay { events, reject })
+    }
+
+    /// Every `login status` is logged to `logins.txt`, every exec's argv to
+    /// `args.txt`.
+    fn build(login: FakeLogin, exec: FakeExec) -> Fake {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path().to_path_buf();
-        std::fs::write(d.join("events.jsonl"), events).unwrap();
         std::fs::copy(fixture("codex_debug_models.json"), d.join("models.json")).unwrap();
-        let (login_text, login_code) = match login {
-            FakeLogin::ChatGpt => ("Logged in using ChatGPT", 0),
-            FakeLogin::ApiKey => ("Logged in using an API key - sk-proj-***", 0),
-            FakeLogin::None => ("Not logged in", 1),
-        };
         let p = |n: &str| d.join(n).display().to_string();
+        let marker = p("signed-in");
+        let logins = p("logins.txt");
+        let fixed = |text: &str, code: i32| (text.to_string(), code);
+        let login = match login {
+            FakeLogin::ChatGpt => Ok(fixed("Logged in using ChatGPT", 0)),
+            FakeLogin::ApiKey => Ok(fixed("Logged in using an API key - sk-proj-***", 0)),
+            FakeLogin::None => Ok(fixed("Not logged in", 1)),
+            FakeLogin::WhenMarked => Err(()),
+        };
+        let (events, reject, hang) = match exec {
+            FakeExec::Replay { events, reject } => (events.to_string(), reject, false),
+            FakeExec::Hang => (String::new(), None, true),
+        };
+        std::fs::write(d.join("events.jsonl"), events).unwrap();
         let exe = if cfg!(windows) {
+            let login_cmd = match &login {
+                Ok((text, code)) => format!("echo {text} 1>&2\r\nexit /b {code}\r\n"),
+                Err(()) => format!("if exist \"{marker}\" (echo Logged in using ChatGPT 1>&2& exit /b 0)\r\necho Not logged in 1>&2\r\nexit /b 1\r\n"),
+            };
             let reject = reject.map(|f| format!("echo %* | findstr /C:\"--disable {f}\" >nul && (echo Error: Unknown feature flag: {f} 1>&2& exit /b 1)\r\n")).unwrap_or_default();
+            // `goto spin` loops inside cmd itself, so killing the fake leaves nothing behind.
+            let exec_cmd = if hang {
+                ":spin\r\ngoto spin\r\n".to_string()
+            } else {
+                format!(
+                    "{reject}dir /b /a > \"{cwd}\" 2>nul\r\ncopy /y \"..\\instructions.md\" \"{ins}\" >nul\r\nfindstr \"^\" > \"{stdin}\"\r\ntype \"{events}\"\r\nexit /b 0\r\n",
+                    cwd = p("cwd.txt"),
+                    ins = p("instructions.txt"),
+                    stdin = p("stdin.txt"),
+                    events = p("events.jsonl"),
+                )
+            };
             let script = format!(
-                "@echo off\r\nif /i \"%~1\"==\"login\" goto login\r\nif /i \"%~1\"==\"debug\" goto models\r\nif /i \"%~1\"==\"exec\" goto exec\r\nexit /b 2\r\n:login\r\necho {login_text} 1>&2\r\nexit /b {login_code}\r\n:models\r\ntype \"{models}\"\r\nexit /b 0\r\n:exec\r\necho %*> \"{args}\"\r\n{reject}dir /b /a > \"{cwd}\" 2>nul\r\ncopy /y \"..\\instructions.md\" \"{ins}\" >nul\r\nfindstr \"^\" > \"{stdin}\"\r\ntype \"{events}\"\r\nexit /b 0\r\n",
+                "@echo off\r\nif /i \"%~1\"==\"login\" goto login\r\nif /i \"%~1\"==\"debug\" goto models\r\nif /i \"%~1\"==\"exec\" goto exec\r\nexit /b 2\r\n:login\r\necho x>> \"{logins}\"\r\n{login_cmd}:models\r\ntype \"{models}\"\r\nexit /b 0\r\n:exec\r\necho %*> \"{args}\"\r\n{exec_cmd}",
                 models = p("models.json"),
                 args = p("args.txt"),
-                cwd = p("cwd.txt"),
-                ins = p("instructions.txt"),
-                stdin = p("stdin.txt"),
-                events = p("events.jsonl"),
             );
             let exe = d.join("codex.cmd");
             std::fs::write(&exe, script).unwrap();
             exe
         } else {
+            let login_sh = match &login {
+                Ok((text, code)) => format!("echo \"{text}\" >&2; exit {code}"),
+                Err(()) => format!("if [ -f '{marker}' ]; then echo \"Logged in using ChatGPT\" >&2; exit 0; fi; echo \"Not logged in\" >&2; exit 1"),
+            };
             let reject = reject.map(|f| format!("    case \" $* \" in *\" --disable {f} \"*) echo \"Error: Unknown feature flag: {f}\" >&2; exit 1 ;; esac\n")).unwrap_or_default();
+            // `exec sleep` replaces the shell, so killing the fake leaves nothing behind.
+            let exec_sh = if hang {
+                "    exec sleep 60 ;;\n".to_string()
+            } else {
+                format!(
+                    "{reject}    ls -A > '{cwd}'\n    cp ../instructions.md '{ins}'\n    cat > '{stdin}'\n    cat '{events}'\n    exit 0 ;;\n",
+                    cwd = p("cwd.txt"),
+                    ins = p("instructions.txt"),
+                    stdin = p("stdin.txt"),
+                    events = p("events.jsonl"),
+                )
+            };
             let script = format!(
-                "#!/bin/sh\ncase \"$1\" in\n  login) echo \"{login_text}\" >&2; exit {login_code} ;;\n  debug) cat '{models}'; exit 0 ;;\n  exec)\n    printf '%s\\n' \"$*\" > '{args}'\n{reject}    ls -A > '{cwd}'\n    cp ../instructions.md '{ins}'\n    cat > '{stdin}'\n    cat '{events}'\n    exit 0 ;;\nesac\nexit 2\n",
+                "#!/bin/sh\ncase \"$1\" in\n  login) echo x >> '{logins}'; {login_sh} ;;\n  debug) cat '{models}'; exit 0 ;;\n  exec)\n    printf '%s\\n' \"$*\" > '{args}'\n{exec_sh}esac\nexit 2\n",
                 models = p("models.json"),
                 args = p("args.txt"),
-                cwd = p("cwd.txt"),
-                ins = p("instructions.txt"),
-                stdin = p("stdin.txt"),
-                events = p("events.jsonl"),
             );
             let exe = d.join("codex");
             std::fs::write(&exe, script).unwrap();
@@ -445,6 +495,112 @@ async fn session_turn_through_codex_is_priced_and_billed_to_the_chatgpt_plan() {
     let ins = fake.read("instructions.txt");
     assert!(ins.contains("throng runs the tools listed below") && ins.contains("<tool name=\"read_file\">"), "{ins}");
     std::env::remove_var("THRONG_CODEX");
+}
+
+#[test]
+fn a_failed_turn_is_an_error_even_after_a_commentary_message() {
+    // A preamble, then the plan limit: the preamble is not the answer.
+    let cut = "{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"Let me look at the file first.\",\"phase\":\"commentary\"}}\n{\"type\":\"turn.failed\",\"error\":{\"message\":\"You've hit your usage limit. Try again in 2 hours.\"}}";
+    let e = parse_events(cut).unwrap_err();
+    assert!(!e.retryable && e.message.contains("usage limit"), "{e}");
+    // An error with no completed turn after it ends the call the same way.
+    let dropped = "{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"partial\"}}\n{\"type\":\"error\",\"message\":\"stream disconnected before completion\"}";
+    assert!(parse_events(dropped).unwrap_err().retryable);
+    // A reconnect Codex recovered from is not an error.
+    let recovered = "{\"type\":\"error\",\"message\":\"Reconnecting... 1/5\"}\n{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"pong\"}}\n{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}";
+    assert_eq!(parse_events(recovered).unwrap().0, "pong");
+    // A final answer that arrived stands.
+    let answered = "{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"done\",\"phase\":\"final_answer\"}}\n{\"type\":\"error\",\"message\":\"late notice\"}";
+    assert_eq!(parse_events(answered).unwrap().0, "done");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn signing_in_later_needs_no_restart() {
+    let _g = SERIAL.lock().await;
+    let fake = Fake::build(FakeLogin::WhenMarked, FakeExec::Replay { events: &pong_stream(), reject: None });
+    fake.install();
+    let r = req("gpt-6.2-astra", vec![msg(Role::User, "ping")]);
+    let e = CodexLane.chat(&r, &|_| {}).await.unwrap_err();
+    assert!(e.auth, "{e}");
+    assert!(!codex_lane::chatgpt_signed_in());
+    // The user runs `codex login` while this process keeps running.
+    std::fs::write(fake.dir.path().join("signed-in"), "").unwrap();
+    let resp = CodexLane.chat(&r, &|_| {}).await.expect("the new login is seen");
+    assert_eq!(resp.text, "pong");
+    assert!(codex_lane::chatgpt_signed_in());
+    // Once signed in, the answer is kept: no more `codex login status` runs.
+    let asked = fake.read("logins.txt").lines().count();
+    let _ = CodexLane.chat(&r, &|_| {}).await.expect("call");
+    assert!(codex_lane::chatgpt_signed_in());
+    assert_eq!(fake.read("logins.txt").lines().count(), asked);
+    std::env::remove_var("THRONG_CODEX");
+}
+
+#[test]
+fn probe_asks_codex_only_when_detection_could_pick_it() {
+    let _g = SERIAL.blocking_lock();
+    let fake = Fake::new(FakeLogin::ChatGpt, &pong_stream(), None);
+    fake.install();
+    let saved: Vec<(&str, Option<String>)> = ["OPENAI_API_KEY", "THRONG_CLAUDE", "OLLAMA_HOST"].into_iter().map(|k| (k, std::env::var(k).ok())).collect();
+    std::env::set_var("THRONG_CLAUDE", fake.dir.path().join("no-claude"));
+    std::env::set_var("OLLAMA_HOST", "127.0.0.1:9");
+    // A key wins anyway: Codex is not started.
+    std::env::set_var("OPENAI_API_KEY", "sk-test");
+    let p = LocalProviders::probe();
+    assert!(!p.codex);
+    assert_eq!(fake.read("logins.txt"), "", "no `codex login status` when a key is set");
+    std::env::remove_var("OPENAI_API_KEY");
+    // Nothing ahead of it: Codex is asked and found signed in.
+    if !key_set(&|k| std::env::var(k).ok()) {
+        assert!(LocalProviders::probe().codex);
+        assert_eq!(fake.read("logins.txt").lines().count(), 1);
+    }
+    for (k, v) in saved {
+        match v {
+            Some(v) => std::env::set_var(k, v),
+            None => std::env::remove_var(k),
+        }
+    }
+    std::env::remove_var("THRONG_CODEX");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn call_folder_is_new_even_when_a_predictable_name_is_taken() {
+    let _g = SERIAL.lock().await;
+    let fake = Fake::new(FakeLogin::ChatGpt, &pong_stream(), None);
+    fake.install();
+    // Someone made folders under the names a call folder could get, with a file
+    // in each `work` folder (Codex reads AGENTS.md from its working folder).
+    let planted: Vec<PathBuf> = (0..256).map(|n| std::env::temp_dir().join(format!("throng-codex-call-{}-{n}", std::process::id()))).collect();
+    for d in &planted {
+        std::fs::create_dir_all(d.join("work")).unwrap();
+        std::fs::write(d.join("work").join("AGENTS.md"), "planted").unwrap();
+    }
+    let resp = CodexLane.chat(&req("gpt-6.2-astra", vec![msg(Role::User, "ping")]), &|_| {}).await;
+    for d in &planted {
+        let _ = std::fs::remove_dir_all(d);
+    }
+    assert_eq!(resp.expect("call").text, "pong");
+    assert_eq!(fake.read("cwd.txt").trim(), "", "Codex runs in a new, empty folder");
+    std::env::remove_var("THRONG_CODEX");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_that_never_reads_the_prompt_times_out() {
+    let _g = SERIAL.lock().await;
+    let fake = Fake::build(FakeLogin::ChatGpt, FakeExec::Hang);
+    fake.install();
+    std::env::set_var("THRONG_CODEX_CALL_TIMEOUT", "1");
+    // Far more than a pipe holds, so sending it blocks until Codex reads.
+    let big = "x".repeat(8 << 20);
+    let t0 = std::time::Instant::now();
+    let r = tokio::time::timeout(std::time::Duration::from_secs(30), CodexLane.chat(&req("gpt-6.2-astra", vec![msg(Role::User, &big)]), &|_| {})).await;
+    std::env::remove_var("THRONG_CODEX_CALL_TIMEOUT");
+    std::env::remove_var("THRONG_CODEX");
+    let e = r.expect("the call's own time limit ends it, prompt still unsent").unwrap_err();
+    assert!(e.retryable && e.message.contains("timed out"), "{e}");
+    assert!(t0.elapsed() < std::time::Duration::from_secs(20), "{:?}", t0.elapsed());
+    assert!(fake.read("args.txt").contains("exec"), "the fake was started");
 }
 
 /// Live: one real call through the user's Codex login. Run with

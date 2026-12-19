@@ -188,6 +188,10 @@ pub fn ensure_model(repo: Option<&Path>, model: Option<&ModelSpec>) -> anyhow::R
         return Ok(None);
     }
     let repo = repo_dir(repo);
+    // A configured lead needs no probing (probing may start processes).
+    if Config::load(&repo).role("lead").is_some() {
+        return Ok(None);
+    }
     let local = LocalProviders::probe();
     if !matches!(pick(&repo, local), Pick::Nothing) {
         return Ok(None);
