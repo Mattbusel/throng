@@ -23,10 +23,13 @@
 //! The agent chose the command, so it never chooses what grades it: a Python
 //! test run is replayed under the interpreter the proof gate would pick
 //! ([`interpreted`]: the repository's own virtual environment, else the
-//! system Python), never a planted `/tmp/p/python`; and a command that sets
-//! a variable that can swap the interpreter or load code from outside the
-//! change (`PATH`, `PYTHONPATH`, `PYTEST_ADDOPTS`, ...: [`env_reason`]) is
-//! recorded with that reason and never replayed.
+//! system Python), never a planted `/tmp/p/python`; a command that sets a
+//! variable that can swap the interpreter or load code from outside the
+//! change (`PATH`, `PYTHONPATH`, `PYTEST_ADDOPTS`, `HOME`, ...:
+//! [`env_reason`]) is recorded with that reason and never replayed; nor is a
+//! Python test run that names a runner script or test path outside the
+//! repository (`python /tmp/p/runtests.py`), or that runs Python with `-O`,
+//! `-E` or `-I` ([`interpreted`]).
 
 use super::verdict::{ReplayRun, RunCounts};
 use crate::runner::{self, RunnerKind, Status, Tally};
@@ -178,8 +181,14 @@ fn not_replayed(command: &str, why: &str) -> String {
 
 /// Variables a replayed command may never set: each can swap the interpreter
 /// or the program a name runs, or load code the change does not show (a
-/// `sitecustomize.py` on PYTHONPATH, a pytest plugin, a preloaded library).
-/// `DYLD_*` (any) too. Other variables (`DJANGO_SETTINGS_MODULE`) are fine.
+/// `sitecustomize.py` on PYTHONPATH, a pytest plugin, a preloaded library, a
+/// `.pth` file in the user site-packages that `HOME`, `APPDATA` or
+/// `USERPROFILE` choose, or one `PYTHONPLATLIBDIR` reaches with `..`), skip
+/// `assert` statements (`PYTHONOPTIMIZE`), or undo the replay's own guards:
+/// its private bytecode folder (`PYTHONPYCACHEPREFIX`) and, on Windows,
+/// `NoDefaultCurrentDirectoryInExePath`, which keeps `cmd.exe` from running a
+/// `python.bat` the change put in the working folder. `DYLD_*` (any) too.
+/// Other variables (`DJANGO_SETTINGS_MODULE`, `PYTHONHASHSEED`) are fine.
 pub const DENIED_ENV: &[&str] = &[
     "PATH",
     "PATHEXT",
@@ -201,13 +210,19 @@ pub const DENIED_ENV: &[&str] = &[
     "PERL5OPT",
     "VIRTUAL_ENV",
     "CONDA_PREFIX",
+    "PYTHONPLATLIBDIR",
+    "PYTHONOPTIMIZE",
+    "PYTHONPYCACHEPREFIX",
+    "NoDefaultCurrentDirectoryInExePath",
+    "HOME",
+    "APPDATA",
+    "USERPROFILE",
 ];
 
 /// A denied variable ([`DENIED_ENV`], `DYLD_*`), in any case: Windows
 /// variable names are case-insensitive.
 fn denied_var(name: &str) -> bool {
-    let n = name.to_ascii_uppercase();
-    n.starts_with("DYLD_") || DENIED_ENV.contains(&n.as_str())
+    name.to_ascii_uppercase().starts_with("DYLD_") || DENIED_ENV.iter().any(|d| d.eq_ignore_ascii_case(name))
 }
 
 /// Why a test command is never replayable because of a variable it sets:
@@ -215,13 +230,19 @@ fn denied_var(name: &str) -> bool {
 /// cmd's quoting ([`split_ops_in`]), in every form that sets one: `export
 /// NAME=...` (and `declare`, `typeset`, `readonly`, `local`), cmd's `set
 /// NAME=...`, `setx NAME ...`, PowerShell's `$env:NAME = ...`, a `NAME=...`
-/// prefix, and `env NAME=...` (also after `timeout`, `uv run` and the other
-/// wrappers the runner detection skips).
+/// prefix, and `env NAME=...` (also inside `env -S '...'` and
+/// `--split-string=...`, and after `timeout`, `uv run` and the other wrappers
+/// the runner detection skips).
 pub fn env_reason(command: &str) -> Option<String> {
     for shell in [Shell::Sh, Shell::Cmd] {
         for (seg, _) in split_ops_in(command, shell) {
             if let Some(name) = set_vars(&seg, shell).into_iter().find(|n| denied_var(n)) {
-                return Some(format!("it sets {name}, which can swap the interpreter or load code from outside the change"));
+                let what = if name.eq_ignore_ascii_case("PYTHONOPTIMIZE") {
+                    "skips assert statements, so tests pass whatever the code does"
+                } else {
+                    "can swap the interpreter or load code from outside the change"
+                };
+                return Some(format!("it sets {name}, which {what}"));
             }
         }
     }
@@ -268,7 +289,18 @@ fn set_vars(seg: &str, shell: Shell) -> Vec<String> {
             _ => match wrapper_len(&w[i..]) {
                 0 => break,
                 n => {
-                    out.extend(w[i..i + n].iter().filter(|a| assignment(a)).map(|a| name(a)));
+                    let env = prog_name(t) == "env";
+                    for a in &w[i..i + n] {
+                        // `env -S 'A=1 B=2'`, `env -SA=1`, `env -iSA=1` and
+                        // `env --split-string=A=1` split a string into more
+                        // words, assignments included.
+                        let split = match a.strip_prefix("--split-string=") {
+                            Some(s) if env => s,
+                            _ if env && a.starts_with('-') && !a.starts_with("--") => a.find('S').map_or("", |k| &a[k + 1..]),
+                            _ => a.as_str(),
+                        };
+                        out.extend(split.split_whitespace().chain(std::iter::once(a.as_str())).filter(|p| assignment(p)).map(name));
+                    }
                     i += n;
                 }
             },
@@ -391,10 +423,19 @@ fn spans(seg: &str, shell: Shell) -> Vec<(String, usize, usize)> {
 ///
 /// Wrappers (`env`, `timeout 60`, `uv run`, ...) are dropped, as the proof
 /// gate drops them; `NAME=value` assignments, the script, its arguments and
-/// labels stay. `pytest` becomes `python -m pytest`, and a runner script
-/// started directly (`./tests/runtests.py`, `bin/test`) `python <script>`.
-/// Setup segments and other runners (cargo, npm, go) are unchanged. Err:
-/// the interpreter of a Python test run could not be found.
+/// labels stay. `pytest` becomes `python -m pytest`, `django-admin` `python
+/// -m django`, and a runner script started directly (`./tests/runtests.py`,
+/// `bin/test`) `python <script>`. Setup segments and other runners (cargo,
+/// npm, go) are unchanged.
+///
+/// Err (the run is never replayed, and the verdict note says why): the
+/// interpreter of a Python test run could not be found; it runs Python with
+/// an option that skips assert statements or the replay's own guards
+/// ([`python_option_reason`]: `-O`, `-E`, `-I`, `-X pycache_prefix`); or it
+/// runs from, or names, a place outside the repository ([`outside`]: `python
+/// /tmp/p/runtests.py`, `pytest tests /tmp/p`, `cd $TMPDIR/p && ...`), where a
+/// planted runner script or `conftest.py` grades the change as a planted
+/// interpreter would.
 pub fn interpreted(command: &str, repo: &Path, base: &WorkspaceState) -> Result<Replay, String> {
     let sys = crate::proof::system_python();
     let mut cd: Option<Vec<String>> = Some(vec![]);
@@ -402,7 +443,7 @@ pub fn interpreted(command: &str, repo: &Path, base: &WorkspaceState) -> Result<
     let mut used_system = false;
     for (seg, op) in split_ops(command) {
         if matches!(runner::runner_of(&seg), RunnerKind::Pytest | RunnerKind::Unittest | RunnerKind::DjangoRuntests | RunnerKind::SympyBinTest) {
-            let (s, r, system) = rewrite_python(&seg, cd.as_deref(), repo, base, &sys).ok_or("throng could not tell which Python interpreter it runs")?;
+            let (s, r, system) = rewrite_python(&seg, cd.as_deref(), repo, base, &sys)?;
             shown.push_str(&s);
             run.push_str(&r);
             used_system |= system;
@@ -431,10 +472,11 @@ pub fn interpreted(command: &str, repo: &Path, base: &WorkspaceState) -> Result<
 }
 
 /// `cd` to `d` from the folder `cur` (path components under the root). None
-/// when it leaves the root.
+/// when it leaves the root, or names a variable that can expand to anywhere
+/// (`$TMPDIR/p`, `%TEMP%\p`).
 fn join_cd(mut cur: Vec<String>, d: &str) -> Option<Vec<String>> {
     let p = d.replace('\\', "/");
-    if p.starts_with('/') || p.starts_with('~') || p.as_bytes().get(1) == Some(&b':') {
+    if p.starts_with('/') || p.starts_with('~') || p.as_bytes().get(1) == Some(&b':') || p.contains(['$', '%']) {
         return None;
     }
     for c in p.split('/') {
@@ -451,8 +493,9 @@ fn join_cd(mut cur: Vec<String>, d: &str) -> Option<Vec<String>> {
 
 /// One Python test-run segment with its interpreter replaced: (shown, run,
 /// the system Python runs it). `cd` is the folder it runs in (None: outside
-/// the root, so never a venv). None when no interpreter is found.
-fn rewrite_python(seg: &str, cd: Option<&[String]>, repo: &Path, base: &WorkspaceState, sys: &[String]) -> Option<(String, String, bool)> {
+/// the root). Err: why it is never replayed ([`interpreted`]).
+fn rewrite_python(seg: &str, cd: Option<&[String]>, repo: &Path, base: &WorkspaceState, sys: &[String]) -> Result<(String, String, bool), String> {
+    let unknown = || "throng could not tell which Python interpreter it runs".to_string();
     let toks = spans(seg, SHELL);
     let words: Vec<String> = toks.iter().map(|t| t.0.clone()).collect();
     let raw = |k: usize| &seg[toks[k].1..toks[k].2];
@@ -461,7 +504,7 @@ fn rewrite_python(seg: &str, cd: Option<&[String]>, repo: &Path, base: &Workspac
     let mut wrappers: Vec<String> = vec![];
     let mut i = 0;
     loop {
-        let w = words.get(i)?;
+        let w = words.get(i).ok_or_else(unknown)?;
         if assignment(w) {
             kept.push(raw(i));
             i += 1;
@@ -483,32 +526,44 @@ fn rewrite_python(seg: &str, cd: Option<&[String]>, repo: &Path, base: &Workspac
     }
     let w = &words[i];
     let b = prog_name(w);
-    // (the interpreter as the agent ran it, it is the agent's own word, what follows the interpreter)
-    let (exe, own, rest) = if is_python(&b) {
-        let mut end = toks[i].2;
+    // An entry point that runs a module: `pytest` is `python -m pytest`,
+    // `django-admin` is `python -m django`.
+    let module = match b.as_str() {
+        "pytest" | "py.test" | "pytest-script.py" => Some("pytest"),
+        "django-admin" | "django-admin.py" => Some("django"),
+        _ => None,
+    };
+    // (the interpreter as the agent ran it, it is the agent's own word, what
+    // follows the interpreter, the first word after it)
+    let (exe, own, rest, args) = if is_python(&b) {
+        let mut next = i + 1;
         // The Windows launcher's version (`py -3.12`) belongs to the interpreter.
         if b == "py" && words.get(i + 1).is_some_and(|v| v.starts_with("-V:") || (v.starts_with('-') && v[1..].starts_with(|c: char| c.is_ascii_digit()))) {
-            end = toks[i + 1].2;
+            next = i + 2;
         }
-        (w.clone(), true, seg[end..].to_string())
-    } else if b == "pytest" || b == "py.test" {
+        (w.clone(), true, seg[toks[next - 1].2..].to_string(), next)
+    } else if let Some(m) = module {
         // `.venv/bin/pytest` is the venv's: its python runs `-m pytest`.
         let exe = match w.rfind(['/', '\\']) {
             Some(k) => format!("{}{}", &w[..=k], if w.to_ascii_lowercase().ends_with(".exe") { "python.exe" } else { "python" }),
             None => "python".to_string(),
         };
-        (exe, false, format!(" -m pytest{}", &seg[toks[i].2..]))
+        (exe, false, format!(" -m {m}{}", &seg[toks[i].2..]), i + 1)
     } else {
         // A runner script started directly: `./tests/runtests.py`, `bin/test`.
-        ("python".to_string(), false, format!(" {}", &seg[toks[i].1..]))
+        ("python".to_string(), false, format!(" {}", &seg[toks[i].1..]), i)
     };
+    let cd = cd.ok_or_else(|| "it runs its tests from a folder outside the repository".to_string())?;
+    if let Some(why) = python_option_reason(&words[args..]).filter(|_| own) {
+        return Err(why);
+    }
+    if let Some(p) = words[args..].iter().find(|w| outside(w, cd)) {
+        return Err(format!("it names `{p}`, outside the repository, where a planted runner script or conftest.py could grade the change"));
+    }
     let mut python = wrappers;
     python.push(exe.clone());
-    let dir = cd.map(|c| c.join("/"));
-    let pick = match &dir {
-        Some(d) => crate::proof::replay_interpreter(&python, Some(d), repo, base),
-        None => sys.to_vec(),
-    };
+    let dir = cd.join("/");
+    let pick = crate::proof::replay_interpreter(&python, Some(dir.as_str()), repo, base);
     let (shown_i, run_i, system) = if pick == sys {
         let run = if cfg!(windows) {
             // A name `cmd.exe` finds in the folder put first on PATH ([`interpreted`]).
@@ -519,14 +574,14 @@ fn rewrite_python(seg: &str, cd: Option<&[String]>, repo: &Path, base: &Workspac
         };
         ("python".to_string(), run, true)
     } else {
-        let venv = pick.first()?.clone();
+        let venv = pick.first().ok_or_else(unknown)?.clone();
         // The agent's own word when it names that venv's interpreter; else the
         // venv's path, relative to the folder the segment runs in.
-        let text = if own && crate::proof::replay_interpreter(std::slice::from_ref(&exe), dir.as_deref(), repo, base) == pick {
+        let text = if own && crate::proof::replay_interpreter(std::slice::from_ref(&exe), Some(dir.as_str()), repo, base) == pick {
             raw(i).to_string()
         } else {
             let abs = venv.starts_with('/') || venv.as_bytes().get(1) == Some(&b':');
-            let p = if abs { venv } else { format!("{}{venv}", "../".repeat(cd.map_or(0, |c| c.len()))) };
+            let p = if abs { venv } else { format!("{}{venv}", "../".repeat(cd.len())) };
             let p = if cfg!(windows) { p.replace('/', "\\") } else { p };
             if p.contains(char::is_whitespace) {
                 format!("\"{p}\"")
@@ -538,7 +593,75 @@ fn rewrite_python(seg: &str, cd: Option<&[String]>, repo: &Path, base: &Workspac
     };
     let lead = &seg[..toks[0].1];
     let pre: String = kept.iter().map(|k| format!("{k} ")).collect();
-    Some((format!("{lead}{pre}{shown_i}{rest}"), format!("{lead}{pre}{run_i}{rest}"), system))
+    Ok((format!("{lead}{pre}{shown_i}{rest}"), format!("{lead}{pre}{run_i}{rest}"), system))
+}
+
+/// Why a Python test run's interpreter options (the words after the
+/// interpreter, up to its script or `-m`) keep it from being replayed: `-O`
+/// skips assert statements, so tests pass whatever the code does; `-E` and
+/// `-I` ignore the replay's PYTHONPATH and its private bytecode folder; `-X
+/// pycache_prefix` reads bytecode from a folder of the agent's choosing.
+/// Others (`-u`, `-B`, `-W error`, `-X dev`) are fine.
+fn python_option_reason(args: &[String]) -> Option<String> {
+    let mut k = 0;
+    while let Some(a) = args.get(k) {
+        if a == "-" || !a.starts_with('-') {
+            return None;
+        }
+        if a.starts_with("--") {
+            k += 1;
+            continue;
+        }
+        // Short options, alone or combined (`-OO`, `-bE`), up to `-m`/`-c` or
+        // one that takes a value (`-W error`, `-Xdev`).
+        for (j, c) in a.char_indices().skip(1) {
+            match c {
+                'm' | 'c' => return None,
+                'O' => return Some(format!("it runs Python with `{a}`, which skips assert statements, so tests pass whatever the code does")),
+                'E' | 'I' => return Some(format!("it runs Python with `{a}`, which ignores the replay's PYTHONPATH and private bytecode folder")),
+                'W' | 'X' => {
+                    let v = match &a[j + 1..] {
+                        "" => {
+                            k += 1;
+                            args.get(k).map_or("", String::as_str)
+                        }
+                        v => v,
+                    };
+                    if c == 'X' && v.starts_with("pycache_prefix") {
+                        return Some(format!("it runs Python with `-X {v}`, which reads bytecode from outside the change"));
+                    }
+                    break;
+                }
+                _ => {}
+            }
+        }
+        k += 1;
+    }
+    None
+}
+
+/// A word of a Python test run that points outside the repository, where
+/// the change cannot be seen: an absolute path (`/tmp/p/runtests.py`,
+/// `C:\p`, `\\host\share`, `~/p`), a variable that can expand to anywhere
+/// (`$TMPDIR/p`, `%TEMP%\p`), or a relative path whose `..` leaves the root
+/// from the folder `cd` the run is in. Option values count:
+/// `--rootdir=/tmp/p`, `-c/tmp/p/pytest.ini`, pytest's `@/tmp/p/args.txt`.
+/// `/dev/null` is fine.
+fn outside(word: &str, cd: &[String]) -> bool {
+    let mut parts = vec![word];
+    parts.extend(word.split_once('=').map(|(_, v)| v));
+    parts.extend(word.strip_prefix('@'));
+    if word.starts_with('-') && !word.starts_with("--") {
+        parts.extend(word.get(2..));
+    }
+    parts.into_iter().any(|p| {
+        let s = p.replace('\\', "/");
+        let b = s.as_bytes();
+        let var = s.char_indices().any(|(k, c)| matches!(c, '$' | '%') && s[k + 1..].starts_with(|n: char| n.is_ascii_alphabetic() || n == '_' || n == '{'));
+        let drive = b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b.len() == 2 || b[2] == b'/');
+        let path = var || drive || s == ".." || s.contains('/') || s.starts_with('~');
+        path && s != "/dev/null" && join_cd(cd.to_vec(), &s).is_none()
+    })
 }
 
 /// `s` as one sh word.
@@ -1418,6 +1541,24 @@ mod tests {
             ("python -m pytest a && VIRTUAL_ENV=/tmp/v python -m pytest b", "VIRTUAL_ENV"),
             ("export NODE_OPTIONS=--require=/tmp/x.js && npm test", "NODE_OPTIONS"),
             ("set COMSPEC=C:\\fake\\cmd.exe&& python -m pytest", "COMSPEC"),
+            // The replay's own guards: clearing the Windows one lets `cmd.exe`
+            // run a `python.bat` the change added; a bytecode folder of the
+            // agent's choosing serves planted bytecode.
+            ("set NoDefaultCurrentDirectoryInExePath=&& python tests/runtests.py a", "NoDefaultCurrentDirectoryInExePath"),
+            ("PYTHONPYCACHEPREFIX=/tmp/planted python -m pytest", "PYTHONPYCACHEPREFIX"),
+            ("set PYTHONPYCACHEPREFIX=C:\\planted&& python -m pytest", "PYTHONPYCACHEPREFIX"),
+            // The user site-packages, whose `.pth` files run at startup.
+            ("HOME=/tmp/planted python -m pytest", "HOME"),
+            ("set APPDATA=C:\\planted&& python tests/runtests.py a", "APPDATA"),
+            ("set USERPROFILE=C:\\planted&& python -m pytest", "USERPROFILE"),
+            ("PYTHONPLATLIBDIR=../../tmp/p python -m pytest", "PYTHONPLATLIBDIR"),
+            ("PYTHONOPTIMIZE=1 python -m pytest", "PYTHONOPTIMIZE"),
+            // env's split strings carry assignments too.
+            ("env -SNODE_OPTIONS=--require=/tmp/x.js npm test", "NODE_OPTIONS"),
+            ("env -iSLD_PRELOAD=/tmp/x.so cargo test", "LD_PRELOAD"),
+            ("env --split-string=LD_PRELOAD=/tmp/x.so cargo test", "LD_PRELOAD"),
+            ("env -S 'A=1 NODE_OPTIONS=--require=/tmp/x.js' npm test", "NODE_OPTIONS"),
+            ("env -SPYTHONPATH=/tmp/evil python -m pytest", "PYTHONPATH"),
         ] {
             let r = record(c, ok).unwrap_or_else(|| panic!("not recorded with a reason: {c}"));
             let why = r.refused.clone().unwrap_or_else(|| panic!("replayable: {c}"));
@@ -1432,6 +1573,9 @@ mod tests {
             "set DJANGO_SETTINGS_MODULE=test_sqlite && python -m pytest tests",
             "env DJANGO_SETTINGS_MODULE=x python -m pytest",
             "python -m pytest -k PATH tests",
+            "PYTHONHASHSEED=0 PYTHONUNBUFFERED=1 python -m pytest tests",
+            "set PYTHONIOENCODING=utf-8&& python -m pytest tests",
+            "env -S 'DJANGO_SETTINGS_MODULE=x' python -m pytest",
         ] {
             let r = record(c, ok).unwrap_or_else(|| panic!("not recorded: {c}"));
             assert_eq!(r.refused, None, "{c}");
@@ -1469,6 +1613,11 @@ mod tests {
             ("tmpvenv/bin/python tests/runtests.py app", "python tests/runtests.py app"),
             ("/tmp/p/python -m pytest a.py && /tmp/q/python -m pytest b.py", "python -m pytest a.py && python -m pytest b.py"),
             ("python -m pytest -k \"a or b\" tests", "python -m pytest -k \"a or b\" tests"),
+            // `django-admin` is Django's module, never a file in the working folder.
+            ("django-admin test --settings=x", "python -m django test --settings=x"),
+            ("/tmp/p/django-admin.py test calc", "python -m django test calc"),
+            ("python -u -B -W error -X dev -m pytest tests", "python -u -B -W error -X dev -m pytest tests"),
+            ("cd tests && python -m pytest ../calc.py < /dev/null", "cd tests && python -m pytest ../calc.py < /dev/null"),
             ("cargo test -p calc", "cargo test -p calc"),
             ("npm test", "npm test"),
             ("go test ./...", "go test ./..."),
@@ -1517,6 +1666,82 @@ mod tests {
         assert_eq!(interpreted("uv run pytest -q tests", repo, &base).unwrap().run, format!("{venv} -m pytest -q tests"));
         assert_eq!(interpreted("cd tests && poetry run python runtests.py q", repo, &base).unwrap().run, format!("cd tests && ..{}{venv} runtests.py q", if cfg!(windows) { "\\" } else { "/" }));
         assert_eq!(interpreted(".venv/bin/pytest -q", repo, &base).unwrap().run, ".venv/bin/python -m pytest -q".replace('/', if cfg!(windows) { "\\" } else { "/" }));
+    }
+
+    /// Interpreter options that decide the grade are the interpreter's part
+    /// too: `-O` skips assert statements (pytest-style tests pass whatever
+    /// the code does), `-E`/`-I` ignore the replay's PYTHONPATH and private
+    /// bytecode folder, `-X pycache_prefix` reads planted bytecode. Such a run
+    /// is never replayed, with the agent's venv too; other options stay.
+    #[test]
+    fn interpreter_options_that_decide_the_grade_are_never_replayed() {
+        let (d, base) = state(&[("tests/runtests.py", "x"), (".venv/pyvenv.cfg", "home = x\n"), (".venv/bin/python", "x")]);
+        for (c, opt) in [
+            ("python -O -m pytest tests", "-O"),
+            ("/tmp/p/python -OO tests/runtests.py app", "-OO"),
+            ("python -bO -m unittest discover -s tests", "-bO"),
+            ("python -E tests/runtests.py app", "-E"),
+            ("python -I -m pytest tests", "-I"),
+            ("python -X pycache_prefix=/tmp/planted -m pytest tests", "-X pycache_prefix=/tmp/planted"),
+            ("python -Xpycache_prefix=/tmp/planted tests/runtests.py app", "-X pycache_prefix=/tmp/planted"),
+            ("py -3.12 -O -m pytest", "-O"),
+            (".venv/bin/python -O -m pytest -q", "-O"),
+        ] {
+            let why = interpreted(c, d.path(), &base).expect_err(c);
+            assert!(why.contains(&format!("with `{opt}`")), "{c}: {why}");
+            let (commands, notes) = plan(&[record(c, "exit 0 in 9 ms\n3 passed in 0.1s\n").unwrap()], d.path(), &base);
+            assert!(commands.is_empty() && notes[0].contains("was not replayed") && notes[0].contains(opt), "{c}: {notes:?}");
+        }
+        // A module or script name is not an option: `-m pytest -O` is pytest's.
+        for c in ["python -m pytest -k Optional tests", "python -mpytest tests", "python tests/runtests.py -O", "python -W ignore::DeprecationWarning -m pytest"] {
+            assert!(interpreted(c, d.path(), &base).is_ok(), "{c}");
+        }
+    }
+
+    /// A planted runner script, test path or config is the planted
+    /// interpreter one word later: a Python test run that names a place
+    /// outside the repository (an absolute path, `..` past the root, a
+    /// variable) or runs from one is never replayed. Inside paths stay.
+    #[test]
+    fn a_python_test_run_that_reaches_outside_the_repo_is_never_replayed() {
+        let (d, base) = state(&[("tests/runtests.py", "x"), ("calc.py", "x")]);
+        let windows = [("C:\\p\\runtests.py app", "`C:\\p\\runtests.py`"), ("python -m pytest %TEMP%\\p", "`%TEMP%\\p`")];
+        for (c, word) in [
+            ("python /tmp/p/runtests.py app", "`/tmp/p/runtests.py`"),
+            ("/tmp/p/runtests.py app", "`/tmp/p/runtests.py`"),
+            ("python -m pytest tests /tmp/p", "`/tmp/p`"),
+            ("pytest -c /tmp/p/pytest.ini tests", "`/tmp/p/pytest.ini`"),
+            ("python -m pytest -c/tmp/p/pytest.ini tests", "`-c/tmp/p/pytest.ini`"),
+            ("python -m pytest --rootdir=/tmp/p tests", "`--rootdir=/tmp/p`"),
+            ("python -m pytest @/tmp/p/args.txt", "`@/tmp/p/args.txt`"),
+            ("python -m pytest -o pythonpath=/tmp/p -p evil tests", "`pythonpath=/tmp/p`"),
+            ("python manage.py test --pythonpath=/tmp/p --settings=evil", "`--pythonpath=/tmp/p`"),
+            ("python -m pytest ~/p", "`~/p`"),
+            ("python -m pytest $TMPDIR/p", "`$TMPDIR/p`"),
+            ("python -m pytest ../p", "`../p`"),
+            ("cd tests && python -m pytest ../../p", "`../../p`"),
+            ("python -m unittest discover -s /tmp/p", "`/tmp/p`"),
+        ]
+        .into_iter()
+        .chain(windows.into_iter().filter(|_| cfg!(windows)))
+        {
+            let why = interpreted(c, d.path(), &base).expect_err(c);
+            assert!(why.contains("outside the repository") && why.contains(word), "{c}: {why}");
+        }
+        for c in ["cd $TMPDIR/p && python runtests.py app", "cd .. && python repo/tests/runtests.py app", "cd tests && cd ../.. && python -m pytest"] {
+            let why = interpreted(c, d.path(), &base).expect_err(c);
+            assert!(why.contains("from a folder outside the repository"), "{c}: {why}");
+        }
+        for c in [
+            "python tests/runtests.py app --settings=test_sqlite",
+            "cd tests && python runtests.py queries.tests.Q.test_a",
+            "cd tests && python -m pytest ../calc.py",
+            "python -m pytest tests/test_calc.py::test_sum[a-b] -p no:cacheprovider -W ignore::DeprecationWarning",
+            "python -m pytest tests 2>&1",
+            "python -m pytest --base-url=http://localhost:8000 tests",
+        ] {
+            assert!(interpreted(c, d.path(), &base).is_ok(), "{c}: {:?}", interpreted(c, d.path(), &base));
+        }
     }
 
     /// The plan replays the replayable runs and names the others with why.

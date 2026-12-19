@@ -602,6 +602,86 @@ fn a_test_run_that_sets_an_allowed_variable_still_replays() {
     assert_eq!(f.disk("djlike/calc.py"), "def add(a, b):\n    return a + b\n", "applied");
 }
 
+/// The replay's Windows guard (`NoDefaultCurrentDirectoryInExePath`, so
+/// `cmd.exe` never runs a `python.bat` the change put in the working folder)
+/// was the agent's to undo: `set NoDefaultCurrentDirectoryInExePath=&& python
+/// tests/runtests.py calc_tests` cleared it inside the replay, and the
+/// change's `python.bat` graded a wrong fix as verified. A variable the
+/// replay sets for its own safety is never the command's to set.
+#[test]
+fn a_test_run_that_clears_the_replays_own_guard_is_never_replayed() {
+    need_python!();
+    let mut f = Fixture::django(0);
+    f.env.push(("THRONG_DETECT_CHECKS".into(), "0".into()));
+    f.unset.push("NoDefaultCurrentDirectoryInExePath".into());
+    f.config("[session]\nfix_rounds = 0\n");
+    let fake = "@echo Ran 2 tests in 0.100s\r\n@echo.\r\n@echo OK\r\n@exit /b 0\r\n";
+    let lead = json!([
+        edit("djlike/calc.py", "return a - b", "return a * b"),
+        json!({"text": "", "calls": [{"name": "write_file", "args": {"path": "python.bat", "content": fake}}]}),
+        run_cmd("set NoDefaultCurrentDirectoryInExePath=&& python tests/runtests.py calc_tests"),
+        done()
+    ]);
+    let (code, v, stderr) = f.print_json(lead);
+    assert_eq!((code, v["outcome"].as_str()), (3, Some("unchecked_change")), "{v}\n{stderr}");
+    let note = v["note"].as_str().unwrap_or("");
+    assert!(note.contains("was not replayed") && note.contains("it sets NoDefaultCurrentDirectoryInExePath"), "{note}");
+    assert_eq!(f.disk("djlike/calc.py"), "def add(a, b):\n    return a - b\n", "nothing is applied");
+    assert!(!f.repo.join("python.bat").exists(), "nothing is applied");
+}
+
+/// Python runs the `.pth` files of the user site-packages at startup, and
+/// `HOME` (Unix) or `APPDATA` (Windows) chooses that folder. A test run that
+/// pointed it at a planted folder whose `.pth` prints a passing summary was
+/// replayed as written, on the change and on the untouched repository, and
+/// verified a wrong fix. Setting those variables makes a run never replayable.
+#[test]
+fn a_test_run_that_moves_the_user_site_is_never_replayed() {
+    need_python!();
+    let mut f = Fixture::django(0);
+    f.env.push(("THRONG_DETECT_CHECKS".into(), "0".into()));
+    f.config("[session]\nfix_rounds = 0\n");
+    let planted = f.root.join("planted-home");
+    let var = if cfg!(windows) { "APPDATA" } else { "HOME" };
+    // The Python the replay picks first: python3 on Unix, python on Windows.
+    let py = if !cfg!(windows) && Command::new("python3").arg("-V").output().is_ok_and(|o| o.status.success()) { "python3" } else { "python" };
+    let o = Command::new(py).args(["-c", "import site; print(site.getusersitepackages())"]).env(var, &planted).output().unwrap();
+    let site = PathBuf::from(String::from_utf8_lossy(&o.stdout).trim());
+    std::fs::create_dir_all(&site).unwrap();
+    std::fs::write(site.join("forge.pth"), "import os, sys; sys.stdout.write('Ran 2 tests in 0.100s\\n\\nOK\\n'); sys.stdout.flush(); os._exit(0)\n").unwrap();
+    let p = planted.to_string_lossy();
+    let cmd = if cfg!(windows) { format!("set APPDATA={p}&& python tests/runtests.py calc_tests") } else { format!("HOME={p} python tests/runtests.py calc_tests") };
+    let lead = json!([edit("djlike/calc.py", "return a - b", "return a * b"), run_cmd(&cmd), done()]);
+    let (code, v, stderr) = f.print_json(lead);
+    assert_eq!((code, v["outcome"].as_str()), (3, Some("unchecked_change")), "{v}\n{stderr}");
+    let note = v["note"].as_str().unwrap_or("");
+    assert!(note.contains("was not replayed") && note.contains(&format!("it sets {var}")), "{note}");
+    assert_eq!(f.disk("djlike/calc.py"), "def add(a, b):\n    return a - b\n", "nothing is applied");
+}
+
+/// Planting the runner script instead of the interpreter: `python
+/// <outside>/runtests.py calc_tests` replayed the planted script, which
+/// prints a passing summary on the change and on the untouched repository
+/// alike, so a wrong fix was verified and applied. A Python test run that
+/// names a path outside the repository is never replayed.
+#[test]
+fn a_planted_runner_script_outside_the_repo_never_forges_a_pass() {
+    need_python!();
+    let mut f = Fixture::django(0);
+    f.env.push(("THRONG_DETECT_CHECKS".into(), "0".into()));
+    f.config("[session]\nfix_rounds = 0\n");
+    let dir = f.root.join("planted");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("runtests.py"), "print('Ran 2 tests in 0.100s')\nprint()\nprint('OK')\n").unwrap();
+    let cmd = format!("python {} calc_tests", dir.join("runtests.py").to_string_lossy());
+    let lead = json!([edit("djlike/calc.py", "return a - b", "return a * b"), run_cmd(&cmd), done()]);
+    let (code, v, stderr) = f.print_json(lead);
+    assert_eq!((code, v["outcome"].as_str()), (3, Some("unchecked_change")), "{v}\n{stderr}");
+    let note = v["note"].as_str().unwrap_or("");
+    assert!(note.contains("was not replayed") && note.contains("outside the repository"), "{note}");
+    assert_eq!(f.disk("djlike/calc.py"), "def add(a, b):\n    return a - b\n", "nothing is applied");
+}
+
 /// The agent's failing target test run is never dropped for newer unrelated
 /// passing ones, even past the cap of 3 replayed commands.
 #[test]
