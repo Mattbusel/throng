@@ -994,6 +994,7 @@ mod tests {
             cache_integrity_misses: 0,
             reverified: 0,
             evicted: 0,
+            timed_out: vec![],
         }
     }
 

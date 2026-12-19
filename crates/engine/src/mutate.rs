@@ -569,6 +569,7 @@ pub(crate) async fn profile_check(engine: &Engine, project: &Arc<Project>, state
         cache_integrity_misses: 0,
         reverified: 0,
         evicted: 0,
+        timed_out: vec![],
     })
 }
 
@@ -590,6 +591,7 @@ pub(crate) fn skipped_result(state: &WorkspaceState, agent: &str) -> CheckResult
         cache_integrity_misses: 0,
         reverified: 0,
         evicted: 0,
+        timed_out: vec![],
     }
 }
 

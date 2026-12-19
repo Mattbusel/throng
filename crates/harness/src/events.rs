@@ -50,6 +50,10 @@ pub struct UnitBrief {
     pub failing: Vec<String>,
     pub flaky: Vec<String>,
     pub output_tail: String,
+    /// The unit hit the engine's time limit: its result is a timeout, not a
+    /// test outcome.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub timed_out: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -98,6 +102,7 @@ impl CheckBrief {
                         failing: u.failing.iter().take(50).cloned().collect(),
                         flaky: u.flaky.clone(),
                         output_tail: tail,
+                        timed_out: r.timed_out.contains(&u.unit),
                     }
                 })
                 .collect(),

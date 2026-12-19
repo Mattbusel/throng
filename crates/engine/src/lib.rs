@@ -229,6 +229,10 @@ pub struct CheckResult {
     /// Cached failures contradicted by a passing re-run (evicted).
     #[serde(default)]
     pub evicted: usize,
+    /// Units whose result is a timeout: they hit the engine's time limit
+    /// (and, when tests were still running, hit it again on one retry).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub timed_out: Vec<String>,
 }
 
 impl CheckResult {
@@ -414,6 +418,9 @@ struct JobShared {
     started: Option<Instant>,
     /// Why the job ended without producing results (environment failures).
     note: Option<String>,
+    /// Units that hit the time limit in this job (never cached); the check
+    /// that asked for them decides whether they run again.
+    timeouts: Vec<TimedOut>,
 }
 
 struct Job {
@@ -934,7 +941,9 @@ impl Engine {
         let mut forced: HashSet<Hash> = HashSet::new();
         let mut evicted = 0usize;
         for _ in 0..4 {
-            let decisive: Vec<(String, bool)> = r.units.iter().filter(|u| u.ran_for != agent).filter(|u| if r.ok { true } else { !u.ok }).map(|u| (u.key.clone(), u.ok)).collect();
+            // A timeout is not a cached result: re-running it would only spend another time limit.
+            let decisive: Vec<(String, bool)> =
+                r.units.iter().filter(|u| u.ran_for != agent && !r.timed_out.contains(&u.unit)).filter(|u| if r.ok { true } else { !u.ok }).map(|u| (u.key.clone(), u.ok)).collect();
             let keys: Vec<(Hash, bool)> = decisive.iter().filter_map(|(k, ok)| parse_hex(k).map(|h| (h, *ok))).filter(|(h, _)| !forced.contains(h)).collect();
             if keys.is_empty() || profile == "mutation" {
                 break;
@@ -975,6 +984,10 @@ impl Engine {
         let prof = project.profile(profile).cloned().ok_or_else(|| anyhow!("unknown check profile '{profile}'"))?;
         let mut attempts = 0;
         let mut last_note: Option<String> = None;
+        // Units that hit the time limit during this check. A timed-out unit
+        // is never cached; it runs again at most once, and only when it was
+        // still running tests (see `timeout_retry`).
+        let mut timeouts: HashMap<Hash, TimeoutSeen> = HashMap::new();
         loop {
             attempts += 1;
             let plan = self.plan(project, state, &prof);
@@ -983,6 +996,10 @@ impl Engine {
             let mut remote_n = 0usize;
             let remote = self.inner.remote.read().clone();
             for (u, k) in &plan {
+                if timeouts.get(k).is_some_and(|t| !t.retry()) {
+                    // Settled: its result is the timeout.
+                    continue;
+                }
                 if (fresh || force.contains(k)) && attempts == 1 {
                     missing.push((u.clone(), *k));
                 } else if self.cache_get(agent, k).is_some() {
@@ -1000,7 +1017,10 @@ impl Engine {
             }
             self.inner.counters.remote_hits.fetch_add(remote_n as u64, Ordering::Relaxed);
             if missing.is_empty() {
-                let units: Vec<UnitResult> = plan.iter().filter_map(|(_, k)| if force.contains(k) { self.inner.cache.get(k) } else { self.cache_get(agent, k) }).map(|r| (*r).clone()).collect();
+                let units: Vec<UnitResult> = plan
+                    .iter()
+                    .filter_map(|(_, k)| (if force.contains(k) { self.inner.cache.get(k) } else { self.cache_get(agent, k) }).map(|r| (*r).clone()).or_else(|| timeouts.get(k).map(|t| t.result())))
+                    .collect();
                 let saved: u64 = units.iter().map(|u| u.duration_ms).sum();
                 let outcome = if attempts == 1 && remote_n > 0 {
                     Outcome::RemoteHit
@@ -1018,7 +1038,9 @@ impl Engine {
                     self.inner.counters.units_cached.fetch_add(units.len() as u64, Ordering::Relaxed);
                     self.emit(EngineEvent::CacheHit { agent: agent.to_string(), profile: profile.to_string(), units: units.len(), saved_ms: saved });
                 }
-                return Ok(compose(profile, agent, state, units, plan.len(), 0, outcome, t0, &self.sandbox_summary(project)));
+                let mut r = compose(profile, agent, state, units, plan.len(), 0, outcome, t0, &self.sandbox_summary(project));
+                report_timeouts(&mut r, &plan, &timeouts, |k| self.inner.cache.get(k).is_some(), self.inner.cfg.job_timeout);
+                return Ok(r);
             }
             // Split missing units into ones already running for someone else and ones we must run.
             let mut waits: Vec<watch::Receiver<Option<JobEnd>>> = Vec::new();
@@ -1076,35 +1098,43 @@ impl Engine {
             }
             // Re-plan: everything should now be cached. If a job we waited on
             // was cancelled, the next loop iteration runs those units itself.
+            let mut seen_jobs = HashSet::new();
             for j in &watched {
-                if let Some(n) = j.shared.lock().note.clone() {
+                let sh = j.shared.lock();
+                if let Some(n) = sh.note.clone() {
                     last_note = Some(n);
                 }
+                // A job holding several of our units is watched once per unit.
+                if seen_jobs.insert(sh.id) {
+                    for t in &sh.timeouts {
+                        timeouts.entry(t.key).and_modify(|s| s.saw(t)).or_insert_with(|| TimeoutSeen::first(t));
+                    }
+                }
             }
-            let all_there = plan.iter().all(|(_, k)| self.inner.cache.get(k).is_some());
+            let settled = |k: &Hash| self.inner.cache.get(k).is_some() || timeouts.get(k).is_some_and(|t| !t.retry());
+            let all_there = plan.iter().all(|(_, k)| settled(k));
             if all_there || attempts >= 4 {
                 let units: Vec<UnitResult> = plan
                     .iter()
                     .map(|(u, k)| {
-                        (if force.contains(k) { self.inner.cache.get(k) } else { self.cache_get(agent, k) }).map(|r| (*r).clone()).unwrap_or_else(|| UnitResult {
-                            unit: u.id.clone(),
-                            key: hex(k),
-                            ok: false,
-                            exit_code: -1,
-                            counts: None,
-                            failing: vec![],
-                            flaky: vec![],
-                            output: match &last_note {
-                                Some(n) => format!(
-                                    "engine: unit did not produce a result after {attempts} attempt(s); last failure:
-{n}"
-                                ),
-                                None => "engine: unit did not produce a result (run was cancelled or crashed)".into(),
+                        (if force.contains(k) { self.inner.cache.get(k) } else { self.cache_get(agent, k) }).map(|r| (*r).clone()).or_else(|| timeouts.get(k).map(|t| t.result())).unwrap_or_else(
+                            || UnitResult {
+                                unit: u.id.clone(),
+                                key: hex(k),
+                                ok: false,
+                                exit_code: -1,
+                                counts: None,
+                                failing: vec![],
+                                flaky: vec![],
+                                output: match &last_note {
+                                    Some(n) => format!("engine: unit did not produce a result after {attempts} attempt(s); last failure:\n{n}"),
+                                    None => "engine: unit did not produce a result (run was cancelled or crashed)".into(),
+                                },
+                                duration_ms: 0,
+                                ran_at_ms: now_ms(),
+                                ran_for: agent.to_string(),
                             },
-                            duration_ms: 0,
-                            ran_at_ms: now_ms(),
-                            ran_for: agent.to_string(),
-                        })
+                        )
                     })
                     .collect();
                 let ran = to_run.len();
@@ -1119,7 +1149,9 @@ impl Engine {
                     Outcome::Ran
                 };
                 self.inner.counters.units_cached.fetch_add(cached as u64, Ordering::Relaxed);
-                return Ok(compose(profile, agent, state, units, plan.len(), ran, outcome, t0, &self.sandbox_summary(project)));
+                let mut r = compose(profile, agent, state, units, plan.len(), ran, outcome, t0, &self.sandbox_summary(project));
+                report_timeouts(&mut r, &plan, &timeouts, |k| self.inner.cache.get(k).is_some(), self.inner.cfg.job_timeout);
+                return Ok(r);
             }
         }
     }
@@ -1293,6 +1325,7 @@ impl Engine {
                 enq: Instant::now(),
                 started: None,
                 note: None,
+                timeouts: Vec::new(),
             };
             job = Arc::new(Job { shared: Arc::new(Mutex::new(shared)), done, project, state, payload });
             for k in unit_keys {
@@ -1694,9 +1727,14 @@ impl Engine {
                         (p, data)
                     })
                     .collect();
+                let low = obj.sandbox().is_some_and(|p| p.low_integrity());
                 let out = r.map(|c| CommandOutput {
                     exit_code: c.exit_code,
-                    output: c.output,
+                    output: match (c.timed_out, exit_status_note(c.exit_code)) {
+                        (true, _) => format!("{}\n{}", c.output, timeout_note(*timeout, low)),
+                        (false, Some(why)) => format!("{}\n{why}", c.output),
+                        (false, None) => c.output,
+                    },
                     duration_ms: t.elapsed().as_millis() as u64,
                     timed_out: c.timed_out,
                     changed_paths: changed.iter().map(|c| c.0.clone()).collect(),
@@ -1738,12 +1776,22 @@ impl Engine {
                     if cancel.is_cancelled() {
                         return (false, 0);
                     }
+                    let low = obj.sandbox().is_some_and(|p| p.low_integrity());
+                    // Some(tests were running) when the run hit the time limit.
+                    let mut timed_out: Option<bool> = None;
                     let (code, out) = match r {
                         Ok(c) if !c.timed_out && c.exit_code != 0 && c.output.trim().is_empty() => {
-                            (c.exit_code, format!("[throng] `{}` exited {} and printed nothing.{}", profile.program, c.exit_code, linked.hint()))
+                            let why = exit_status_note(c.exit_code).map(|n| format!("\n{n}")).unwrap_or_default();
+                            (c.exit_code, format!("[throng] `{}` exited {} and printed nothing.{}{why}", profile.program, c.exit_code, linked.hint()))
                         }
-                        Ok(c) if !c.timed_out => (c.exit_code, c.output),
-                        Ok(c) => (-2, format!("{}\n[throng: timed out]", c.output)),
+                        Ok(c) if !c.timed_out => {
+                            let why = exit_status_note(c.exit_code).map(|n| format!("\n{n}")).unwrap_or_default();
+                            (c.exit_code, format!("{}{why}", c.output))
+                        }
+                        Ok(c) => {
+                            timed_out = Some(ran_tests(&c.output));
+                            (-2, format!("{}\n{}", c.output, timeout_note(timeout, low)))
+                        }
                         Err(e) => (-1, format!("{e:#}")),
                     };
                     let (u, k) = &units[0];
@@ -1761,8 +1809,9 @@ impl Engine {
                         ran_for: agent.clone(),
                     };
                     let ok = res.ok;
-                    if code != -2 {
-                        self.store(*k, res).await;
+                    match timed_out {
+                        None => self.store(*k, res).await,
+                        Some(ran_tests) => job.shared.lock().timeouts.push(TimedOut { key: *k, ran_tests, result: res }),
                     }
                     self.inner.counters.units_run.fetch_add(1, Ordering::Relaxed);
                     (ok, 1)
@@ -1774,6 +1823,7 @@ impl Engine {
     #[allow(clippy::too_many_arguments)]
     async fn execute_rust_test(&self, _job: &Job, slot: &mut Slot, obj: &Arc<JobObject>, units: &[(UnitSpec, Hash)], env: &[(String, String)], cancel: &Token, agent: &str, id: u64) -> (bool, usize) {
         let timeout = self.inner.cfg.job_timeout;
+        let low = obj.sandbox().is_some_and(|p| p.low_integrity());
         let build_units: Vec<&(UnitSpec, Hash)> = units.iter().filter(|u| u.0.kind != UnitKind::Doc).collect();
         let doc_unit: Option<&(UnitSpec, Hash)> = units.iter().find(|u| u.0.kind == UnitKind::Doc);
         let mut exes: HashMap<String, String> = HashMap::new();
@@ -1807,7 +1857,8 @@ impl Engine {
             }
             // Linker crashes, locked files and out-of-memory kills are the
             // machine's fault, not the code's: wait for memory, retry once.
-            if cap.exit_code != 0 && !is_code_error(&cap.output) {
+            // A build that hit the time limit is not run again.
+            if cap.exit_code != 0 && !cap.timed_out && !is_code_error(&cap.output) {
                 self.emit(EngineEvent::JobPhase { job: id, phase: "retrying after a non-code build failure".into() });
                 for _ in 0..60 {
                     if !memory_tight() {
@@ -1846,13 +1897,33 @@ impl Engine {
                         ran_at_ms: now_ms(),
                         ran_for: agent.to_string(),
                     };
-                    if deterministic && !cap.timed_out {
+                    if cap.timed_out {
+                        let mut r = r;
+                        r.exit_code = -2;
+                        r.output = format!("{}\n{}", r.output, timeout_note(timeout, low));
+                        _job.shared.lock().timeouts.push(TimedOut { key: *k, ran_tests: false, result: r });
+                    } else if deterministic {
                         self.store(*k, r).await;
                     }
                 }
                 // Doc tests would fail the same way; record them too.
                 if let Some((u, k)) = doc_unit {
-                    if deterministic {
+                    if cap.timed_out {
+                        let r = UnitResult {
+                            unit: u.id.clone(),
+                            key: hex(k),
+                            ok: false,
+                            exit_code: -2,
+                            counts: None,
+                            failing: vec![],
+                            flaky: vec![],
+                            output: format!("[build failed]\n{}\n{}", cap.output, timeout_note(timeout, low)),
+                            duration_ms: 0,
+                            ran_at_ms: now_ms(),
+                            ran_for: agent.to_string(),
+                        };
+                        _job.shared.lock().timeouts.push(TimedOut { key: *k, ran_tests: false, result: r });
+                    } else if deterministic {
                         self.store(
                             *k,
                             UnitResult {
@@ -1941,12 +2012,19 @@ impl Engine {
                 Ok(c) => (c.exit_code, c.output, c.timed_out),
                 Err(e) => (-1, format!("{e:#}"), false),
             };
+            // Tests were running when the unit hit the time limit (decides one retry).
+            let mut ran_before_limit = false;
+            if timed_out {
+                ran_before_limit = ran_tests(&out);
+                code = -2;
+                out = format!("{out}\n{}", timeout_note(timeout, low));
+            }
             let mut counts = rust::parse_test_counts(&out);
             let mut failing = rust::failing_tests(&out);
             let mut flaky = Vec::new();
             // Flake guard: re-run just the failing tests once, single-threaded.
             // A failure is only recorded if it reproduces.
-            if code != 0 && u.kind != UnitKind::Doc && !failing.is_empty() && failing.len() <= 20 && !cancel.is_cancelled() {
+            if code != 0 && !timed_out && u.kind != UnitKind::Doc && !failing.is_empty() && failing.len() <= 20 && !cancel.is_cancelled() {
                 let mut args: Vec<String> = failing.clone();
                 args.extend(["--exact".to_string(), "--test-threads".to_string(), "1".to_string()]);
                 if let Ok(c2) = self.spawn_job(faults::Site::new(&agent, faults::Phase::Test, &u.id), obj, Spawn { program: &prog, args: &args, cwd: &cwd, env: &env, timeout }, cancel).await {
@@ -2020,12 +2098,205 @@ impl Engine {
                 ran_at_ms: now_ms(),
                 ran_for: agent,
             };
-            if !timed_out && !spawn_failed {
+            if timed_out {
+                _job.shared.lock().timeouts.push(TimedOut { key: k, ran_tests: ran_before_limit, result: res });
+            } else if !spawn_failed {
                 self.store(k, res).await;
             }
         }
         self.inner.counters.units_run.fetch_add(n as u64, Ordering::Relaxed);
         (all_ok, n)
+    }
+}
+
+/// A unit that hit the engine's time limit in one job. Never cached: the
+/// check that asked for it decides whether it runs again.
+#[derive(Clone)]
+struct TimedOut {
+    key: Hash,
+    /// Tests were running when the limit hit (see `ran_tests`).
+    ran_tests: bool,
+    result: UnitResult,
+}
+
+/// What one check saw of a unit that timed out.
+struct TimeoutSeen {
+    count: u32,
+    ran_tests: bool,
+    last: UnitResult,
+}
+
+impl TimeoutSeen {
+    fn first(t: &TimedOut) -> TimeoutSeen {
+        TimeoutSeen { count: 1, ran_tests: t.ran_tests, last: t.result.clone() }
+    }
+
+    fn saw(&mut self, t: &TimedOut) {
+        self.count += 1;
+        self.last = t.result.clone();
+    }
+
+    fn retry(&self) -> bool {
+        timeout_retry(self.count, self.ran_tests)
+    }
+
+    /// The unit's result: the timeout, and why it was or was not run again.
+    fn result(&self) -> UnitResult {
+        let mut r = self.last.clone();
+        r.output.push_str(if self.count >= 2 {
+            "\n[throng: retried once, because tests were still running when the limit hit; it timed out again]"
+        } else if self.ran_tests {
+            "\n[throng: not retried: the check ran out of attempts]"
+        } else {
+            "\n[throng: not retried: no test had run when the limit hit]"
+        });
+        r
+    }
+}
+
+/// May a unit that timed out `count` time(s) during one check run again?
+/// Once, and only when it was still running tests when the limit hit: a slow
+/// or overloaded run may finish the next time, while a run that never got to
+/// a test is stuck, and running it again costs another full time limit.
+fn timeout_retry(count: u32, ran_tests: bool) -> bool {
+    count < 2 && ran_tests
+}
+
+/// Did a run that hit the time limit get to run tests? True when its output
+/// shows test results: a test summary, per-test result lines (`test x ... ok`
+/// from Rust, unittest and Django's runner at `-v 2`, pytest `-v`'s `PASSED`
+/// and `FAILED`, Go's `--- PASS`), or progress marks (pytest's `..F.  [ 40%]`,
+/// the dots of unittest and Django's runner, sympy's `[OK]`). A run that
+/// never reached a test (stuck at start-up, or in a subprocess before the
+/// first result) shows none of them.
+pub fn ran_tests(out: &str) -> bool {
+    let out = detect::strip_ansi(out);
+    let some = |c: Option<rust::TestCounts>| c.is_some_and(|c| c.passed + c.failed + c.ignored > 0);
+    if some(rust::parse_test_counts(&out)) || some(detect::parse_counts(&out)) {
+        return true;
+    }
+    out.lines().any(|l| {
+        let t = l.trim();
+        let per_test = [" ... ok", " ... FAIL", " ... ERROR", " ... skipped", " ... expected failure", " ... unexpected success", " ... ignored"].iter().any(|m| t.contains(m));
+        let pytest_verbose = t.contains("::") && [" PASSED", " FAILED", " ERROR", " SKIPPED", " XFAIL", " XPASS"].iter().any(|m| t.contains(m));
+        let marks = t.ends_with("%]") || t.ends_with("[OK]") || t.ends_with("[FAIL]");
+        let reports = ["--- PASS", "--- FAIL", "PASS ", "FAIL ", "FAIL: ", "ERROR: "].iter().any(|m| t.starts_with(m));
+        let dots = t.contains('.') && t.chars().all(|c| matches!(c, '.' | 'F' | 'E' | 's' | 'x' | 'u'));
+        per_test || pytest_verbose || marks || reports || dots
+    })
+}
+
+/// The line a timed-out run's output ends with. `low_integrity`: the job ran
+/// in the Windows sandbox, where a tool that keeps retrying writes it is
+/// denied looks exactly like this (see `sandbox::Policy::new`).
+pub fn timeout_note(limit: Duration, low_integrity: bool) -> String {
+    let mut s = format!("[throng: timed out after {} s]", limit.as_secs());
+    if low_integrity {
+        s.push_str(
+            "\n[throng: this job ran in the Windows sandbox at low integrity. A tool that writes a folder outside the job's slot, such as a per-user cache, gets Access denied there, and Python's tempfile retries that without end. If the command finishes with THRONG_SANDBOX=off, point that tool's cache at a folder inside the repository.]",
+        );
+    }
+    s
+}
+
+/// What a Windows exit code means when it is one of the NTSTATUS codes a
+/// program gets when it cannot start or crashes. Such a program usually
+/// printed nothing to say why. `None` for every other code (and on Unix,
+/// where exit codes are 0 to 255).
+pub fn exit_status_note(code: i32) -> Option<String> {
+    let what = match code as u32 {
+        0xC000_0135 => "the program could not start: a DLL it needs was not found",
+        0xC000_0142 => "the program could not start: a DLL failed to initialize (for user32.dll this usually means no access to its desktop, or the desktop heap ran out)",
+        0xC000_0022 => "the program could not start: access was denied",
+        0xC000_007B => "the program could not start: it or a DLL it loads is for another architecture or damaged",
+        0xC000_0005 => "the program crashed (access violation)",
+        0xC000_00FD => "the program crashed (stack overflow)",
+        0xC000_0409 => "the program stopped itself (stack buffer overrun or fail-fast)",
+        _ => return None,
+    };
+    Some(format!("[throng: exit code {:#010X}: {what}]", code as u32))
+}
+
+/// Name the units of `r` that timed out (their result is the timeout) and
+/// the ones that timed out once and finished on the retry (`cached`).
+fn report_timeouts(r: &mut CheckResult, plan: &[(UnitSpec, Hash)], timeouts: &HashMap<Hash, TimeoutSeen>, cached: impl Fn(&Hash) -> bool, limit: Duration) {
+    let (mut timed, mut recovered) = (vec![], vec![]);
+    for (u, k) in plan.iter().filter(|(_, k)| timeouts.contains_key(k)) {
+        if cached(k) {
+            recovered.push(u.id.clone());
+        } else {
+            timed.push(u.id.clone());
+        }
+    }
+    if !timed.is_empty() {
+        r.summary.push_str(&format!("; timed out after {} s: {}", limit.as_secs(), timed.join(", ")));
+    }
+    if !recovered.is_empty() {
+        r.summary.push_str(&format!("; timed out once, then finished on the retry: {}", recovered.join(", ")));
+    }
+    r.timed_out = timed;
+}
+
+#[cfg(test)]
+mod timeout_tests {
+    use super::*;
+
+    #[test]
+    fn a_timed_out_unit_runs_again_once_and_only_if_tests_were_running() {
+        assert!(timeout_retry(1, true), "first timeout while tests ran: one retry");
+        assert!(!timeout_retry(1, false), "first timeout before any test: no retry");
+        assert!(!timeout_retry(2, true), "second timeout: no more retries");
+        assert!(!timeout_retry(2, false));
+        assert!(!timeout_retry(3, true));
+    }
+
+    #[test]
+    fn test_progress_counts_as_tests_running() {
+        for out in [
+            "test parse::one ... ok\n",
+            "test_makemigrations_check (migrations.test_commands.MakeMigrationsTests) ... ok\n",
+            "test_x (app.tests.T) ... FAIL\n",
+            "tests/test_a.py::test_one PASSED\n",
+            "tests/test_a.py ..F.                                    [ 40%]\n",
+            "Found 12 test(s).\nSystem check identified no issues (0 silenced).\n......s..",
+            "sympy/core/tests/test_basic.py[22] ......................  [OK]\n",
+            "--- PASS: TestOne (0.00s)\n",
+            "running 3 tests\ntest result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\n",
+        ] {
+            assert!(ran_tests(out), "{out:?}");
+        }
+    }
+
+    #[test]
+    fn start_up_output_is_not_tests_running() {
+        for out in [
+            "",
+            "Testing against Django installed in 'C:\\repo\\django' with up to 8 processes\nFound 1 test(s).\nCreating test database for alias 'default'...\nSystem check identified no issues (0 silenced).\n",
+            "============================= test session starts =============================\nplatform win32 -- Python 3.12.10, pytest-8.3.3\ncollecting ... ",
+            "running 4 tests\n",
+            "   Compiling throng-engine v0.5.20\n",
+            "[throng: timed out after 1200 s]\n",
+        ] {
+            assert!(!ran_tests(out), "{out:?}");
+        }
+    }
+
+    #[test]
+    fn exit_codes_of_programs_that_could_not_start_are_explained() {
+        assert_eq!(exit_status_note(-1073741515).as_deref(), Some("[throng: exit code 0xC0000135: the program could not start: a DLL it needs was not found]"));
+        assert!(exit_status_note(0xC000_0142u32 as i32).unwrap().contains("desktop"));
+        assert!(exit_status_note(-1073741819).unwrap().contains("access violation"));
+        for plain in [0, 1, 2, 3, 127, 255, -1, -2] {
+            assert_eq!(exit_status_note(plain), None, "{plain}");
+        }
+    }
+
+    #[test]
+    fn the_timeout_note_names_the_limit_and_the_windows_sandbox_cause() {
+        let plain = timeout_note(Duration::from_secs(1200), false);
+        assert_eq!(plain, "[throng: timed out after 1200 s]");
+        let low = timeout_note(Duration::from_secs(300), true);
+        assert!(low.starts_with("[throng: timed out after 300 s]") && low.contains("low integrity") && low.contains("THRONG_SANDBOX=off"), "{low}");
     }
 }
 
@@ -2122,6 +2393,7 @@ fn compose(profile: &str, agent: &str, state: &WorkspaceState, units: Vec<UnitRe
         cache_integrity_misses: 0,
         reverified: 0,
         evicted: 0,
+        timed_out: vec![],
     };
     let c = r.counts();
     let build_failed = r.units.iter().any(|u| u.output.starts_with("[build failed]"));

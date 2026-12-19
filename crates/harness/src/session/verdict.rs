@@ -432,7 +432,7 @@ pub fn decide(f: &TurnFacts) -> (Outcome, Option<String>) {
         return (Outcome::NotVerified, Some(stopped_or("the check did not finish on the final change", f.stopped)));
     }
     if !passes(c) {
-        return (Outcome::NotVerified, Some(format!("the check fails on the change: {}", failing_words(c))));
+        return (Outcome::NotVerified, Some(not_passing(c)));
     }
     if f.mode == Mode::Verified && !f.applied {
         return (Outcome::NotVerified, Some("the change passed its checks but was not applied".into()));
@@ -447,12 +447,39 @@ fn stopped_or(what: &str, stopped: Option<&str>) -> String {
     }
 }
 
-/// "1 test failing" / "gate secrets failed" / "the suite did not run".
+/// "the check fails on the change: 1 test failing", or "the check did not
+/// finish on the change: test timed out after 1200 s (...)".
+fn not_passing(c: &CheckBrief) -> String {
+    let what = if c.units.iter().any(|u| u.timed_out) { "the check did not finish on the change" } else { "the check fails on the change" };
+    format!("{what}: {}", failing_words(c))
+}
+
+/// "`test` timed out after 1200 s (not retried: no test had run when the
+/// limit hit)", from the lines the engine ends a timed-out unit with.
+fn timeout_words(u: &crate::events::UnitBrief) -> String {
+    let line = |prefix: &str| u.output_tail.lines().rev().find_map(|l| l.trim().strip_prefix(prefix).map(|r| r.trim_end_matches(']').to_string()));
+    let mut s = match line("[throng: timed out after ") {
+        Some(t) => format!("{} timed out after {t}", u.unit),
+        None => format!("{} timed out", u.unit),
+    };
+    if let Some(r) = line("[throng: not retried").map(|r| format!("not retried{r}")).or_else(|| line("[throng: retried once").map(|r| format!("retried once{r}"))) {
+        s.push_str(&format!(" ({r})"));
+    }
+    s
+}
+
+/// "1 test failing" / "gate secrets failed" / "the suite did not run" /
+/// "test timed out after 1200 s (...)".
 fn failing_words(c: &CheckBrief) -> String {
-    let ch = checks_of(c, "");
+    // A unit that timed out has no test outcome: it is named, not counted as a failing test.
+    let finished = CheckBrief { units: c.units.iter().filter(|u| !u.timed_out).cloned().collect(), ..c.clone() };
+    let ch = checks_of(&finished, "");
     let mut parts = vec![];
     if ch.failed > 0 {
         parts.push(format!("{} test{} failing", ch.failed, if ch.failed == 1 { "" } else { "s" }));
+    }
+    for u in c.units.iter().filter(|u| u.timed_out) {
+        parts.push(timeout_words(u));
     }
     for g in c.gates.iter().filter(|g| !g.ok) {
         parts.push(format!("gate {} failed", g.profile));
@@ -483,7 +510,7 @@ pub fn for_swarm(verified: bool, check: Option<&CheckBrief>, files: Vec<String>,
     v.model = model.to_string();
     v.duration_ms = duration_ms;
     if outcome == Outcome::NotVerified {
-        v.note = check.map(|c| format!("the check fails on the change: {}", failing_words(c))).or(Some("no change passed the check".into()));
+        v.note = check.map(not_passing).or(Some("no change passed the check".into()));
     }
     v
 }
@@ -526,7 +553,30 @@ mod tests {
             failing: vec![],
             flaky: vec![],
             output_tail: String::new(),
+            timed_out: false,
         }
+    }
+
+    #[test]
+    fn a_timed_out_check_says_so_in_the_note() {
+        let mut t = unit(false, 0, 0);
+        t.unit = "test".into();
+        t.exit_code = -2;
+        t.timed_out = true;
+        t.output_tail = "Found 1 test(s).\n[throng: timed out after 1200 s]\n[throng: not retried: no test had run when the limit hit]".into();
+        let c = check(false, vec![t.clone()]);
+        let (o, note) = decide(&facts(Mode::Verified, &["a.py"], Some(&c), None));
+        assert_eq!(o, Outcome::NotVerified);
+        assert_eq!(note.as_deref(), Some("the check did not finish on the change: test timed out after 1200 s (not retried: no test had run when the limit hit)"));
+        // Next to a real failure, both are named; the timeout is not counted as a failing test.
+        let c = check(false, vec![t, unit(false, 3, 1)]);
+        let (_, note) = decide(&facts(Mode::Verified, &["a.py"], Some(&c), None));
+        assert_eq!(note.as_deref(), Some("the check did not finish on the change: 1 test failing, test timed out after 1200 s (not retried: no test had run when the limit hit)"));
+        let v = for_swarm(false, Some(&c), vec!["a.py".into()], Cost::default(), "m", 0);
+        assert!(v.note.as_deref().unwrap_or("").contains("timed out after 1200 s"), "{:?}", v.note);
+        // The flag stays out of the JSON of units that finished.
+        let j = serde_json::to_value(unit(true, 1, 0)).unwrap();
+        assert!(j.get("timed_out").is_none(), "{j}");
     }
 
     fn check(ok: bool, units: Vec<UnitBrief>) -> CheckBrief {
