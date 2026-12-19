@@ -156,8 +156,37 @@ async fn right_fix_is_verified_by_proof_and_proof_tests_stay_out_of_the_tree() {
     assert!(seen.contains(GOAL) && seen.contains("def add(a, b)") && seen.contains("test_add_zero"), "{seen}");
     assert!(!seen.contains("WORKER_ONLY_MARK") && !seen.contains("a + b  #"), "the examiner must not see the diff: {seen}");
     assert!(!seen.contains(LEAD), "the examiner has its own context");
-    // Its cost is part of the turn's.
-    assert!(v.cost.tokens_in > 0);
+    drop(reqs);
+    // Its cost is part of the turn's: an examiner entry in the ledger, and
+    // the verdict's tokens include it.
+    let ledger = s.ledger();
+    let ex = ledger.by_agent.get("examiner").expect("the examiner call is in the ledger");
+    let lead = ledger.by_agent.get("lead").unwrap();
+    assert_eq!(ex.calls, 1);
+    assert_eq!(v.cost.tokens_in, ex.input_tokens + lead.input_tokens, "{v:?}");
+    assert_eq!(v.cost.tokens_out, ex.output_tokens + lead.output_tokens, "{v:?}");
+}
+
+/// The session budget holds for the examiner too: once it is spent, the
+/// examiner is not called and the verdict claims no proof.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_spent_budget_skips_the_examiner() {
+    need_pytest!();
+    let e = env();
+    let m = Scripted::register("mock-proof-py-budget");
+    // 1,000 prompt tokens at $1 per million: about $0.001 per call.
+    m.prompt_tokens.store(1000, std::sync::atomic::Ordering::Relaxed);
+    m.script(EXAMINER_ROLE, vec![exam_reply(&[("tests/test_throng_proof_0.py", KEPT)])]);
+    m.script(LEAD, vec![edit("return a + b"), reply("Fixed add.")]);
+    let extra = "[providers.mock-proof-py-budget]\nprice_in = 1.0\nprice_out = 1.0\n[session]\nbudget_usd = 0.0015\n";
+    let s = Session::open(opts(&e, "mock-proof-py-budget", extra), e.engine.clone(), e.sched.clone()).await.unwrap();
+    let out = s.send(GOAL).await.unwrap();
+    let v = out.verdict.clone().unwrap();
+    assert_eq!(m.remaining(EXAMINER_ROLE), 1, "the examiner was not called past the budget");
+    assert_eq!(v.evidence, "existing_tests", "{v:?}");
+    assert_eq!(gate(&v, "proof"), Some("none_kept"), "{:?}", v.gates);
+    let p = v.proof.unwrap();
+    assert!(p.discarded.iter().any(|d| d.name == "examiner" && d.reason.contains("budget")), "{:?}", p.discarded);
 }
 
 /// (d) a wrong fix that the existing tests accept fails a kept proof test:
