@@ -201,11 +201,16 @@ enum Cmd {
         profile: Option<String>,
     },
     /// Run a verified check of a repo through the engine (cached by content).
+    /// Exit 0 when the check passed, 2 when not, 1 on error.
     Check {
         #[arg(long, default_value = ".")]
         repo: PathBuf,
         #[arg(long)]
         profile: Option<String>,
+        /// Print one JSON object (profile, ok, outcome, summary, units with
+        /// failing test names) instead of text. Same exit codes.
+        #[arg(long)]
+        json: bool,
     },
     /// Score a repo's test suite: how many tests pass, failures grouped by
     /// error, and (with --baseline) whether this is progress: more tests pass
@@ -537,7 +542,7 @@ fn main() {
                     Cmd::Mcp => mcp::serve(cli.data_dir.clone()).await,
                     Cmd::Run(a) => cli::run(a, cli.data_dir.clone()).await,
                     Cmd::Ci(a) => ci::run(a, cli.data_dir.clone()).await,
-                    Cmd::Check { repo, profile } => cli::check(repo, profile, cli.data_dir.clone()).await,
+                    Cmd::Check { repo, profile, json } => cli::check(repo, profile, json, cli.data_dir.clone()).await,
                     Cmd::Badge { repo, out, format, profile } => badge::run(repo, out, format, profile, cli.data_dir.clone()).await,
                     Cmd::Grade { repo, baseline, save, groups, json, agent } => cli::grade(repo, baseline, save, groups, json, agent, cli.data_dir.clone()).await,
                     Cmd::Evolve(a) => evolve_cli::run(a, cli.data_dir.clone()).await,
