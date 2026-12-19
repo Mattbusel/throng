@@ -24,8 +24,10 @@ tauri-build = { version = "2", features = [], optional = true }
 [dependencies]
 throng-engine = { path = "../engine", version = "0.5.20" }
 throng-harness = { path = "../harness", version = "0.5.20" }
-throng-swarmnet = { path = "../swarmnet", version = "0.5.20" }
-throng-economy = { path = "../economy", version = "0.5.20" }
+# The node build (`--features node`): `throng worker`, `throng remote` and
+# `throng economy`. Off in the release CLI and desktop builds.
+throng-swarmnet = { path = "../swarmnet", version = "0.5.20", optional = true }
+throng-economy = { path = "../economy", version = "0.5.20", optional = true }
 # `throng arena` (adversarial co-evolution). Only with the `arena` feature.
 throng-arena = { path = "../arena", version = "0.5.20", optional = true }
 anyhow.workspace = true
@@ -63,3 +65,6 @@ custom-protocol = ["tauri?/custom-protocol"]
 # `throng arena` and the fault-injection hooks it drives. Off by default and
 # never enabled in release builds.
 arena = ["dep:throng-arena", "throng-engine/arena", "throng-harness/arena"]
+# Workers and submitters for a throng coordinator (throng-router) and the
+# Economic Node command. The release workflow builds it as throng-node-<target>.
+node = ["dep:throng-swarmnet", "dep:throng-economy"]

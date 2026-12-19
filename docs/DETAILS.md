@@ -108,6 +108,27 @@ Agents work on snapshots, never your files. By default a built-in guard blocks `
 
 Up to 0.5.20, `throng ci` sent this summary by default and, without a run key, authenticated it with the workflow's GitHub token. 0.6.0 stopped both.
 
+## Disk use: build slots and `throng gc`
+
+Every repository throng verifies gets a folder under `projects/` in the data folder (`%LOCALAPPDATA%\throng` on Windows, `~/Library/Application Support/throng` on macOS, `~/.local/share/throng` elsewhere; `THRONG_HOME` overrides). It holds warm build slots, a source copy and a build output folder each, often several GB.
+
+throng keeps `projects/` under a cap, 50 GB by default. When a session or run opens a project and `projects/` is over the cap, throng deletes the least recently used project folders that no running throng holds, until it is under the cap. It spends at most 20 seconds doing so, and measures at most once every 30 minutes. `throng gc` does the same on demand:
+
+```
+throng gc --dry-run          # what would go, nothing deleted
+throng gc --max-gb 20        # down to 20 GB
+throng gc --max-gb 0 --json  # every idle project folder
+```
+
+It never deletes anything outside `projects/`: sessions, knowledge, the vault, run results and the result cache stay. A running throng holds a lock on each project folder it uses, and those folders are skipped. A folder made by throng 0.5.x has no lock file; it is kept while the 0.5.x process that made it is running.
+
+- Cap: `THRONG_GC_MAX_GB`, or `[gc] max_gb = 50` in the user config.
+- Automatic run: off with `THRONG_GC=off`, or `[gc] auto = false`.
+
+## Builds without the node commands
+
+The release CLI and desktop builds leave out the commands for a throng-router coordinator and the Economic Node: `throng worker`, `throng remote` and `throng economy`. Running one prints which build has it. They are in the node build: `throng-node-<target>.tar.gz` on Linux releases from 0.6.0 (with the `throng-economy` binary), or `cargo install throng --locked --features node`.
+
 ## Build
 
 ```

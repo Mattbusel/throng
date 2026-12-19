@@ -13,6 +13,7 @@ pub mod detect;
 pub mod fastcopy;
 pub mod faults;
 pub mod gate;
+pub mod gc;
 #[cfg(windows)]
 pub mod hidden;
 pub mod keyscan;
@@ -79,6 +80,9 @@ pub struct EngineConfig {
     pub sandbox: Option<sandbox::Level>,
     /// Whose secrets the sandbox hides. `None`: the user's (tests use a fake home).
     pub sandbox_home: Option<PathBuf>,
+    /// Evict idle project folders when projects/ is over the cap, at most
+    /// once per `gc::AUTO_INTERVAL`, when a project is opened (see `gc`).
+    pub auto_gc: bool,
 }
 
 impl EngineConfig {
@@ -97,6 +101,7 @@ impl EngineConfig {
             max_build_jobs: None,
             sandbox: None,
             sandbox_home: None,
+            auto_gc: true,
         }
     }
 }
@@ -420,6 +425,9 @@ struct Inner {
     wake: Notify,
     events: broadcast::Sender<EngineEvent>,
     projects: Mutex<HashMap<String, Arc<Project>>>,
+    /// `projects/<folder>.lock` of every project folder this engine opened,
+    /// held for its life so a GC never evicts a folder in use.
+    project_locks: Mutex<HashMap<String, Option<std::fs::File>>>,
     /// Which build-slot namespace this process owns, and the lock that holds it.
     instance: usize,
     _instance_lock: Option<std::fs::File>,
@@ -484,7 +492,7 @@ fn claim_instance(data_dir: &Path) -> (usize, Option<std::fs::File>) {
 }
 
 #[cfg(not(windows))]
-unsafe fn libc_flock(fd: i32) -> i32 {
+pub(crate) unsafe fn libc_flock(fd: i32) -> i32 {
     extern "C" {
         fn flock(fd: i32, op: i32) -> i32;
     }
@@ -552,6 +560,7 @@ impl Engine {
             wake: Notify::new(),
             events: tx,
             projects: Mutex::new(HashMap::new()),
+            project_locks: Mutex::new(HashMap::new()),
             counters: Counters::default(),
             lanes_now: Mutex::new(HashMap::new()),
             #[cfg(feature = "arena")]
@@ -651,6 +660,19 @@ impl Engine {
         }
     }
 
+    /// Automatic disk GC of the data folder's projects/ (see `gc::auto`):
+    /// runs in the caller's thread, bounded in time, at most once per
+    /// `gc::AUTO_INTERVAL`. Off with THRONG_GC=off or `[gc] auto = false`.
+    pub fn auto_gc(&self) -> Option<gc::Report> {
+        let own = self.inner._instance_lock.as_ref().map(|_| self.inner.instance);
+        let data = self.inner.cfg.data_dir.clone();
+        let run = move || gc::auto(&data, own);
+        match tokio::runtime::Handle::try_current() {
+            Ok(h) if h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => tokio::task::block_in_place(run),
+            _ => run(),
+        }
+    }
+
     pub fn topology(&self) -> &Topology {
         &self.inner.topo
     }
@@ -747,7 +769,16 @@ impl Engine {
         // Several throng processes (desktop app, terminal, MCP) can share one
         // data dir: the result cache is shared, build slots are per process.
         let dir_name = if self.inner.instance == 0 { id.clone() } else { format!("{id}-i{}", self.inner.instance) };
-        let dir = self.inner.cfg.data_dir.join("projects").join(dir_name);
+        let projects_dir = self.inner.cfg.data_dir.join("projects");
+        let dir = projects_dir.join(&dir_name);
+        {
+            // Hold the folder's lock before using it, so no GC evicts it.
+            let mut locks = self.inner.project_locks.lock();
+            if !locks.contains_key(&dir_name) {
+                let l = gc::hold_project(&projects_dir, &dir_name);
+                locks.insert(dir_name.clone(), l);
+            }
+        }
         std::fs::create_dir_all(&dir)?;
         let mut projects = self.inner.projects.lock();
         let prior = projects.get(&id).cloned();
@@ -776,6 +807,10 @@ impl Engine {
             pool,
         });
         projects.insert(id, proj.clone());
+        drop(projects);
+        if self.inner.cfg.auto_gc {
+            self.auto_gc();
+        }
         Ok(proj)
     }
 
@@ -1470,6 +1505,16 @@ impl Engine {
         self.inner.wake.notify_one();
     }
 
+    /// Record a use of the project's folder: its lock file's time is what
+    /// the GC orders folders by.
+    fn touch_project(&self, project: &Project) {
+        if let Some(name) = project.dir.file_name().and_then(|n| n.to_str()) {
+            if let Some(Some(f)) = self.inner.project_locks.lock().get(name) {
+                let _ = f.set_modified(SystemTime::now());
+            }
+        }
+    }
+
     fn fail_units(&self, job: &Job, msg: &str) {
         job.shared.lock().note = Some(msg.to_string());
         if let Payload::Command { reply, .. } = &job.payload {
@@ -1484,6 +1529,7 @@ impl Engine {
     /// own state (never the project's base, which the job may not use and
     /// which may no longer be readable once the repo changed on disk).
     async fn materialize(&self, project: &Arc<Project>, ticket: SlotTicket, state: &WorkspaceState) -> Result<Slot> {
+        self.touch_project(project);
         match ticket {
             SlotTicket::Ready(s) => Ok(s),
             SlotTicket::New(n) => {

@@ -15,7 +15,8 @@
 #   - root-owned helpers in /usr/libexec/throng-toolbox (capcheck.py, browse-server.py, firewall.sh)
 #   - procd services: throng-broker (root, the credential broker), throng-browser (the router's
 #     browse tool, 127.0.0.1:7791), throng-toolbox-worker (`throng worker` in the toolbox, joined to
-#     the local coordinator with --invite on first start)
+#     the local coordinator with --invite on first start). /usr/bin/throng must be the node build
+#     (`throng` from throng-node-<target>.tar.gz; the release CLI has no `worker` from 0.6.0).
 # Secrets for the broker go in /etc/throng-broker/secrets.env (0600) by the owner; this script never
 # writes or prints a secret.
 set -eu
