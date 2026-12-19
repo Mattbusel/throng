@@ -11,6 +11,19 @@
 //! servers and background tasks switched off, and reads the text and the
 //! token counts from the JSON result.
 //!
+//! The folder is new for every call, with a random name, and private to the
+//! user (0700 on Unix): a folder someone else made under a predictable name in
+//! a shared temp directory (a sandboxed job may write /tmp) is never used. No
+//! settings file loads (`--setting-sources ""`), so a `.claude/settings.json`
+//! in or above the folder cannot change where the call goes or run a helper.
+//! The only settings are the ones throng passes on the command line: hooks
+//! and plugins off, plus the user's own login settings ([`lane_settings`]).
+//! They are never written to a file: a same-user process that can list the
+//! temp folder could swap the file between throng writing it and Claude Code
+//! reading it. The `env` part of the user's settings goes in the process
+//! environment instead of on the command line, which other local users can
+//! read ([`lane_call_settings`]).
+//!
 //! Tools: `--tools ""` is an allowlist with nothing on it, so Claude Code
 //! itself can run no tool, including tools added in later Claude Code
 //! releases. The lane is a text-protocol lane ([`Provider::text_tools`]):
@@ -107,34 +120,104 @@ fn tail(s: &str) -> String {
     t.chars().rev().collect()
 }
 
-/// An empty folder for one call, removed when the call ends.
-struct CallDir(std::path::PathBuf);
+/// A folder for one call, removed when the call ends. Claude Code runs in
+/// `work` (empty), the only thing in it. The folder is new, with a random
+/// name, and private to the user (0700 on Unix), so nobody else can plant
+/// files in it or read it.
+struct CallDir(tempfile::TempDir);
 
 impl CallDir {
     fn new() -> std::io::Result<CallDir> {
-        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let p = std::env::temp_dir().join(format!("throng-claude-call-{}-{n}", std::process::id()));
-        std::fs::create_dir_all(&p)?;
-        Ok(CallDir(p))
+        let d = super::private_tempdir("throng-claude-call-")?;
+        std::fs::create_dir(d.path().join("work"))?;
+        Ok(CallDir(d))
+    }
+
+    fn path(&self) -> &std::path::Path {
+        self.0.path()
     }
 }
 
-impl Drop for CallDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+/// Settings keys of the user's own Claude Code settings that a lane call
+/// keeps: how Claude Code signs in and where it sends requests. No settings
+/// file loads in a lane call, so without them a login that depends on them
+/// (an `apiKeyHelper`, a gateway in `env`) would stop working.
+const LOGIN_KEYS: &[&str] = &["env", "apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "forceLoginMethod", "forceLoginOrgUUID"];
+
+/// The settings of one lane call: hooks and plugins off (as for swarm
+/// workers), plus [`LOGIN_KEYS`] from the user's own settings, later files
+/// winning and `env` merged key by key. Nothing else from the user's
+/// settings applies: permissions, output styles, the status line, hooks.
+pub fn lane_settings(user_settings: &[Value]) -> Value {
+    let mut v = crate::claude_code::worker_settings(user_settings);
+    for s in user_settings {
+        for k in LOGIN_KEYS {
+            let Some(x) = s.get(*k) else { continue };
+            match (*k, x.as_object(), v.get_mut(*k).and_then(Value::as_object_mut)) {
+                ("env", Some(add), Some(have)) => have.extend(add.iter().map(|(a, b)| (a.clone(), b.clone()))),
+                _ => v[*k] = x.clone(),
+            }
+        }
     }
+    v
+}
+
+/// [`lane_settings`] split for one call: the settings to pass inline with
+/// `--settings`, and the user's `env` settings as (name, value) pairs for the
+/// process environment. Settings `env` is applied to Claude Code's
+/// environment anyway, so the call behaves the same, but the values (which
+/// can hold a token) stay off the command line, and throng's own variables,
+/// set after these, win.
+pub fn lane_call_settings(user_settings: &[Value]) -> (Value, Vec<(String, String)>) {
+    let mut v = lane_settings(user_settings);
+    let env = match v.as_object_mut().and_then(|o| o.remove("env")) {
+        Some(Value::Object(m)) => m
+            .into_iter()
+            .filter_map(|(k, x)| match x {
+                Value::Null => None,
+                Value::String(s) => Some((k, s)),
+                other => Some((k, other.to_string())),
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    (v, env)
+}
+
+/// The user's Claude Code settings files: `$CLAUDE_CONFIG_DIR` (where Claude
+/// Code itself reads them when it is set), else `~/.claude`.
+fn user_settings() -> Vec<Value> {
+    let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) else { return crate::claude_code::load_user_settings() };
+    ["settings.json", "settings.local.json"].iter().filter_map(|f| std::fs::read_to_string(std::path::Path::new(&dir).join(f)).ok()).filter_map(|t| serde_json::from_str::<Value>(&t).ok()).collect()
 }
 
 /// The `claude` arguments of one lane call (the prompt goes on stdin).
 /// Tools are an allowlist: `--tools ""` allows none, and no deny list is
 /// used, so a tool Claude Code adds later is never available to the call.
+/// `--setting-sources ""` loads no settings file (user, project or local):
+/// only `settings` (inline JSON, never a file: see the module docs) applies.
 pub fn lane_args(model: &str, effort: Option<&str>, system: &str, settings: &str) -> Vec<String> {
-    let mut a: Vec<String> =
-        ["-p", "--output-format", "json", "--model", model, "--tools", "", "--max-turns", "1", "--no-session-persistence", "--strict-mcp-config", "--disable-slash-commands", "--settings", settings]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
+    let mut a: Vec<String> = [
+        "-p",
+        "--output-format",
+        "json",
+        "--model",
+        model,
+        "--tools",
+        "",
+        "--max-turns",
+        "1",
+        "--no-session-persistence",
+        "--strict-mcp-config",
+        "--disable-slash-commands",
+        "--setting-sources",
+        "",
+        "--settings",
+        settings,
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
     if !system.is_empty() {
         a.extend(["--system-prompt".to_string(), system.to_string()]);
     }
@@ -175,13 +258,15 @@ impl Provider for ClaudeCodeLane {
         };
         let (model, effort) = crate::claude_code::resolve_effort(&req.model).map_err(fatal)?;
         let (system, body) = render(req);
-        // An empty folder, so nothing from the user's projects is read.
+        // An empty, private folder, so nothing from the user's projects (or
+        // anyone else) is read. The settings go on the command line, never in
+        // a file another process could swap before Claude Code reads it; the
+        // user's `env` settings go in the environment, before throng's own.
         let dir = CallDir::new().map_err(|e| fatal(format!("temp folder: {e}")))?;
+        let (settings, user_env) = lane_call_settings(&user_settings());
         let mut cmd = tokio::process::Command::new(exe);
-        let settings = crate::claude_code::worker_settings(&crate::claude_code::load_user_settings()).to_string();
-        cmd.current_dir(&dir.0)
-            .args(lane_args(&model, effort.as_deref(), &system, &settings))
-            .env("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1")
+        cmd.current_dir(dir.path().join("work")).args(lane_args(&model, effort.as_deref(), &system, &settings.to_string())).envs(user_env);
+        cmd.env("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1")
             .env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")
             .env("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1")
             .stdin(std::process::Stdio::piped())

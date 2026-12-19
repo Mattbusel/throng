@@ -19,8 +19,9 @@ pub struct RunArgs {
     #[arg(long, default_value_t = 4)]
     pub agents: usize,
     /// auto (default: the way a bare `throng` picks: an API key, then your
-    /// Claude plan through Claude Code, then Ollama) | claude-code | anthropic |
-    /// openai | gemini | ollama | a preset such as openrouter
+    /// Claude plan through Claude Code, then Ollama, then your ChatGPT plan
+    /// through Codex) | claude-code | codex | anthropic | openai | gemini |
+    /// ollama | a preset such as openrouter
     #[arg(long, default_value = "auto")]
     pub provider: String,
     #[arg(long)]
@@ -136,7 +137,11 @@ pub fn run_provider(requested: &str, env: &dyn Fn(&str) -> Option<String>, local
 }
 
 pub async fn run(mut a: RunArgs, data_dir: Option<PathBuf>) -> anyhow::Result<i32> {
+    let auto = a.provider.trim().is_empty() || a.provider.trim().eq_ignore_ascii_case("auto");
     a.provider = run_provider(&a.provider, &|k| std::env::var(k).ok(), throng_harness::session::config::LocalProviders::probe);
+    if auto {
+        throng_harness::session::config::note_auto_pick(&a.provider);
+    }
     let core = Core::new(data_dir);
     let t0 = Instant::now();
     let args = json!({

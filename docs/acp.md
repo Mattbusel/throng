@@ -71,11 +71,11 @@ If `throng` is not on the `PATH` the editor sees, use the full path. On Windows 
 
 ## Choosing the model
 
-throng uses the same model it uses in the terminal. That is `[models] lead` in your config if you set it. Otherwise it detects one: an API key in the environment, then a signed-in Claude Code (your Claude plan, no key), then a running Ollama. `throng doctor` shows which one it picked and why.
+throng uses the same model it uses in the terminal. That is `[models] lead` in your config if you set it. Otherwise it detects one: an API key in the environment, then a signed-in Claude Code (your Claude plan, no key), then a running Ollama, then Codex signed in with ChatGPT (your ChatGPT plan, no key; Experimental). Codex is picked only when none of the others is available, and the first time it is, throng prints a one-line notice on stderr (in Zed, `dev: open acp logs` shows it) saying that prompts and repository content now go to OpenAI. `throng doctor` shows which model it picked and why.
 
 To pin a model for the editor, add it to the arguments, for example `"args": ["acp", "--model", "claude-code/sonnet"]`. Use `--mode ask` or `--mode plan` to change the starting mode.
 
-If throng finds no model, the editor offers a sign-in step, **Set up a model in a terminal**. It runs `throng --setup`, which prints the doctor report and lets you choose your Claude plan, an API key or Ollama. Then start a new thread.
+If throng finds no model, the editor offers a sign-in step, **Set up a model in a terminal**. It runs `throng --setup`, which prints the doctor report and lets you choose your Claude plan, your ChatGPT plan through Codex (Experimental), an API key or Ollama. Then start a new thread.
 
 ## Not supported yet
 

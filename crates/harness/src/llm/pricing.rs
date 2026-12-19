@@ -1,4 +1,6 @@
-//! Model pricing backed by the `llm-prices` crate (USD per million tokens).
+//! Model pricing backed by the `llm-prices` crate (USD per million tokens),
+//! with a short, dated fallback list ([`FALLBACK`]) for models the bundled
+//! table does not list yet.
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ModelPrice {
@@ -34,6 +36,37 @@ fn convert_ttl(p: &llm_prices::Price, ttl: &str) -> Option<ModelPrice> {
     Some(ModelPrice { input: p.input?, output: p.output?, cache_read: p.cache_read, cache_write: p.cache_write(ttl).or_else(|| p.cache_write.first().map(|(_, v)| *v)) })
 }
 
+/// A price the bundled `llm-prices` table does not have yet: (provider id,
+/// model id, price, the day it was checked and where).
+pub struct Fallback {
+    pub provider: &'static str,
+    pub model: &'static str,
+    pub price: ModelPrice,
+    pub checked: &'static str,
+    pub source: &'static str,
+}
+
+/// Prices used only when the bundled table has no row for the model. A
+/// table row always wins, so a newer llm-prices replaces these on its own.
+/// The llm-prices crate's live data (its `pro` feature) needs a paid key and
+/// network access, so throng does not use it to price calls.
+///
+/// `gpt-6.3-astra`: Codex's default model (as of Codex CLI 0.179), missing
+/// from llm-prices 1.8.1 and 1.10.0. Cache writes at the 30-minute rate, the
+/// shortest lifetime the row lists (it also lists $20 for 12 hours).
+pub const FALLBACK: &[Fallback] = &[Fallback {
+    provider: "openai",
+    model: "gpt-6.3-astra",
+    price: ModelPrice { input: 8.0, output: 40.0, cache_read: Some(0.40), cache_write: Some(10.0) },
+    checked: "2026-12-15",
+    source: "llm-prices live feed, openai/gpt-6.3-astra",
+}];
+
+fn fallback(provider_kind: &str, model: &str) -> Option<ModelPrice> {
+    let id = provider_id(provider_kind);
+    FALLBACK.iter().find(|f| f.model == model && id.is_none_or(|id| id == f.provider)).map(|f| f.price)
+}
+
 /// Price for a model on a provider kind; tries the provider-specific row, then a plain lookup.
 pub fn price_for(provider_kind: &str, model: &str) -> Option<ModelPrice> {
     price_for_ttl(provider_kind, model, "5m")
@@ -55,7 +88,7 @@ pub fn price_for_ttl(provider_kind: &str, model: &str, ttl: &str) -> Option<Mode
             }
         }
     }
-    llm_prices::lookup(model).and_then(convert)
+    llm_prices::lookup(model).and_then(convert).or_else(|| fallback(provider_kind, model))
 }
 
 /// Batch API price (half price where the price table lists it). `None` when the
@@ -98,6 +131,21 @@ mod tests {
     fn prefixes_resolve() {
         assert!(price_for("openrouter", "anthropic/claude-sonnet-4-6").is_some() || price_for("anthropic", "anthropic/claude-sonnet-4-6").is_some());
         assert!(price_for("unknown-kind", "claude-sonnet-4-6").is_some());
+    }
+
+    /// The fallback list fills only gaps in the bundled table, each entry is
+    /// dated, and it never prices a model on another provider.
+    #[test]
+    fn fallback_prices_fill_gaps_only() {
+        for f in FALLBACK {
+            assert!(f.checked.len() == 10 && f.checked.starts_with("20"), "{}: undated", f.model);
+            assert!(!f.source.is_empty());
+            assert!(llm_prices::lookup_provider(f.provider, f.model).is_none(), "{} is in the bundled table now: remove its fallback", f.model);
+            assert_eq!(price_for(f.provider, f.model), Some(f.price));
+        }
+        let astra = price_for("openai", "gpt-6.3-astra").unwrap();
+        assert_eq!((astra.input, astra.output, astra.cache_read), (8.0, 40.0, Some(0.40)));
+        assert!(price_for("anthropic", "gpt-6.3-astra").is_none(), "an OpenAI price is not used for another provider");
     }
 
     #[test]
