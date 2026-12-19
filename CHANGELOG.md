@@ -2,11 +2,9 @@
 
 Release notes come from this file: the release job publishes the section whose heading matches the tag (`## 0.2.0` for `v0.2.0`).
 
-## 0.6.0 (unreleased)
+## 0.6.0 (2026-12-19)
 
 Done means verified. throng is the open-source coding agent that hands back only the changes your tests verified. Be a throng of one.
-
-Draft: other 0.6.0 work adds its lines here before the tag.
 
 ### Added
 

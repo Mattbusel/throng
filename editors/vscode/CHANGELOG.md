@@ -2,6 +2,12 @@
 
 See the [CLI release notes](https://github.com/Mattbusel/throng/blob/main/CHANGELOG.md) for the engine history.
 
+## 0.6.0 (2026-12-19)
+
+- Every turn now ends with one verdict from the CLI: verified, not verified, unchecked or no change. Chat notices show it, and the extension says "Verified by your tests" only when the change passed them.
+- With CLI 0.6.0, proof tests written by an independent examiner run on Python and Rust repositories, so a passing verdict is backed by tests the agent did not write. See the [CLI release notes](https://github.com/Mattbusel/throng/blob/main/CHANGELOG.md).
+- Platform VSIX packages bundle CLI 0.6.0. Update your standalone CLI for terminal commands and the universal extension.
+
 ## 0.5.20 (2026-12-18)
 
 - Model setup now preserves vault settings on read errors and saves configuration atomically. Write-back skips missing vault roots.

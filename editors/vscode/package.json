@@ -2,7 +2,7 @@
   "name": "throng",
   "displayName": "Throng: Multi-Agent Code Review for Claude Code & Codex",
   "description": "throng is the open-source coding agent that hands back only the changes your tests verified. Ask in the sidebar and apply only what passed. Review pull requests with Claude Code and Codex in parallel and recheck saved reports offline against Git.",
-  "version": "0.5.20",
+  "version": "0.6.0",
   "publisher": "tensorust",
   "license": "MIT",
   "icon": "media/icon.png",

@@ -41,7 +41,7 @@ Add `--json` for one event per line and a final result line. Run `throng` with n
 | Surface | How |
 | --- | --- |
 | Terminal | `throng` for a session, `throng -p "<goal>"` for scripts and CI |
-| VS Code, Cursor, Windsurf, VSCodium | [Open VSX](https://open-vsx.org/extension/tensorust/throng), or a VSIX from the [release](https://github.com/Mattbusel/throng/releases/tag/v0.5.20) with `code --install-extension <file>.vsix` |
+| VS Code, Cursor, Windsurf, VSCodium | [Open VSX](https://open-vsx.org/extension/tensorust/throng), or a VSIX from the [release](https://github.com/Mattbusel/throng/releases/tag/v0.6.0) with `code --install-extension <file>.vsix` |
 | Zed and JetBrains | ACP agent: `throng acp` (new in 0.6.0) |
 | Claude Code and Codex | Stop hooks that hold "done" until your tests pass (new in 0.6.0). The Claude Code plugin adds `/verify`, `/swarm` and the throng tools: `/plugin install throng --marketplace Mattbusel/throng` |
 | GitHub | The [throng Action](https://github.com/marketplace/actions/throng-agent-swarm) and the [throng-agent App](https://github.com/apps/throng-agent) |
@@ -55,7 +55,7 @@ An agent that says "done" while your tests disagree costs you a review and a rev
 
 Besides the one-line installers above: `brew install mattbusel/tap/throng`, `scoop bucket add mattbusel https://github.com/Mattbusel/scoop-bucket && scoop install throng`, or `cargo install throng --locked --no-default-features`.
 
-Cursor, Windsurf, VSCodium: install **throng** from [Open VSX](https://open-vsx.org/extension/tensorust/throng). VS Code: download the `.vsix` for your platform from the [editor release](https://github.com/Mattbusel/throng/releases/tag/v0.5.20) and run `code --install-extension <file>.vsix`.
+Cursor, Windsurf, VSCodium: install **throng** from [Open VSX](https://open-vsx.org/extension/tensorust/throng). VS Code: download the `.vsix` for your platform from the [editor release](https://github.com/Mattbusel/throng/releases/tag/v0.6.0) and run `code --install-extension <file>.vsix`.
 
 Claude Code: `/plugin install throng --marketplace Mattbusel/throng` adds `/verify`, `/swarm`, `/improve` and the throng tools (needs the throng binary above).
 

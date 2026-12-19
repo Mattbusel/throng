@@ -10,7 +10,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=throng-router
-PKG_VERSION:=0.5.20
+PKG_VERSION:=0.6.0
 PKG_RELEASE:=1
 
 PKG_LICENSE:=MIT
