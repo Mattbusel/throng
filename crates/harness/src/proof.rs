@@ -2098,15 +2098,7 @@ pub fn runner_config_files(runner: &Runner) -> Vec<String> {
 pub fn base_runner_files(state: &WorkspaceState, runner: &Runner) -> WorkspaceState {
     let files: Vec<String> = runner_config_files(runner).iter().map(|f| f.to_ascii_lowercase()).collect();
     let sympy = runner.kind == RunnerKind::SympyBinTest;
-    let venvs: Vec<String> = state
-        .base
-        .files
-        .keys()
-        .filter_map(|p| {
-            let l = p.to_ascii_lowercase();
-            l.strip_suffix("/pyvenv.cfg").map(|d| format!("{d}/"))
-        })
-        .collect();
+    let venvs = base_venv_dirs(state);
     restore_base(state, |p| {
         let l = p.to_ascii_lowercase();
         matches!(l.rsplit('/').next(), Some("conftest.py" | "sitecustomize.py" | "usercustomize.py"))
@@ -2114,6 +2106,36 @@ pub fn base_runner_files(state: &WorkspaceState, runner: &Runner) -> WorkspaceSt
             || (sympy && sympy_runner_module(&l))
             || shadows_test_framework(p)
             || venvs.iter().any(|v| l.starts_with(v.as_str()))
+    })
+}
+
+/// The folders of the virtual environments that are part of the untouched
+/// repository: every folder with a `pyvenv.cfg` in the base, lowercased,
+/// with a trailing `/`.
+fn base_venv_dirs(state: &WorkspaceState) -> Vec<String> {
+    state
+        .base
+        .files
+        .keys()
+        .filter_map(|p| {
+            let l = p.to_ascii_lowercase();
+            l.strip_suffix("/pyvenv.cfg").map(|d| format!("{d}/"))
+        })
+        .collect()
+}
+
+/// `state` with every file of a virtual environment that is part of the
+/// untouched repository (a folder with `pyvenv.cfg`) at its base version; a
+/// file the change adds there is removed. Python runs the `.pth` files of a
+/// venv's site-packages at startup, imports its packages, and reads
+/// `pyvenv.cfg` for the interpreter to start, so a change that adds or edits
+/// one grades whatever runs under that venv. Paths compare
+/// case-insensitively (`.VENV/` is `.venv/` on Windows and macOS).
+pub fn base_venvs(state: &WorkspaceState) -> WorkspaceState {
+    let venvs = base_venv_dirs(state);
+    restore_base(state, |p| {
+        let l = p.to_ascii_lowercase();
+        venvs.iter().any(|v| l.starts_with(v.as_str()))
     })
 }
 

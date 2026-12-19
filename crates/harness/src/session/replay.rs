@@ -24,12 +24,20 @@
 //! test run is replayed under the interpreter the proof gate would pick
 //! ([`interpreted`]: the repository's own virtual environment, else the
 //! system Python), never a planted `/tmp/p/python`; a command that sets a
-//! variable that can swap the interpreter or load code from outside the
-//! change (`PATH`, `PYTHONPATH`, `PYTEST_ADDOPTS`, `HOME`, ...:
-//! [`env_reason`]) is recorded with that reason and never replayed; nor is a
-//! Python test run that names a runner script or test path outside the
-//! repository (`python /tmp/p/runtests.py`), or that runs Python with `-O`,
-//! `-E` or `-I` ([`interpreted`]).
+//! variable that can swap the interpreter, the compiler or the test runner,
+//! or load code from outside the change (`PATH`, `PYTHONPATH`,
+//! `PYTEST_ADDOPTS`, `HOME`, `RUSTC_WRAPPER`, `CARGO_TARGET_*_RUNNER`,
+//! `GOFLAGS=-toolexec=...`, `npm_config_script_shell`, ...: [`env_reason`]) is
+//! recorded with that reason and never replayed; so is a cargo, npm or go
+//! run pointed outside the repository or through a program of the agent's
+//! choosing (`--manifest-path /tmp/p/Cargo.toml`, `npm test --prefix /tmp/p`,
+//! `go test -C /tmp/p`, `env --chdir=...`, cargo's `--config`, go's `-exec`:
+//! [`option_reason`]); nor is a Python test run that names a runner script
+//! or test path outside the repository (`python /tmp/p/runtests.py`), or that
+//! runs Python with `-O`, `-E` or `-I` ([`interpreted`]). The change runs
+//! with the repository's own virtual environments as the untouched
+//! repository has them ([`replay_state`]): a `.pth` file the change adds to a
+//! committed venv would otherwise run at startup and grade it.
 
 use super::verdict::{ReplayRun, RunCounts};
 use crate::runner::{self, RunnerKind, Status, Tally};
@@ -54,7 +62,9 @@ pub struct AgentRun {
     pub exit_code: i32,
     pub tally: Option<Tally>,
     /// Why this run is never replayed and never counts as evidence
-    /// ([`env_reason`]): "it sets PYTHONPATH, ...". None: replayable.
+    /// ([`env_reason`], [`option_reason`]): "it sets PYTHONPATH, ...", "it
+    /// names `/tmp/p/Cargo.toml`, outside the repository, ...". None:
+    /// replayable.
     pub refused: Option<String>,
 }
 
@@ -70,15 +80,17 @@ impl AgentRun {
 /// when the command starts a test runner and it exited. The command is kept
 /// as the agent wrote it (only trimmed); a replay runs it in its
 /// [`replay_form`] with its Python interpreter rewritten ([`interpreted`]).
-/// A command that sets a denied variable ([`env_reason`]) is recorded with
-/// that reason in `refused`, and never replayed.
+/// A command that sets a denied variable ([`env_reason`]), or starts a
+/// runner pointed outside the repository or through a program of the
+/// agent's choosing ([`option_reason`]), is recorded with that reason in
+/// `refused`, and never replayed.
 pub fn record(command: &str, tool_output: &str) -> Option<AgentRun> {
     let command = command.trim().to_string();
     let kind = runner::runner_of(&command);
     if kind == RunnerKind::Other {
         return None;
     }
-    let refused = env_reason(&command);
+    let refused = env_reason(&command).or_else(|| option_reason(&command));
     if refused.is_none() && (leaves_workspace(&command) || !one_verdict(&command)) {
         return None;
     }
@@ -225,6 +237,181 @@ fn denied_var(name: &str) -> bool {
     name.to_ascii_uppercase().starts_with("DYLD_") || DENIED_ENV.iter().any(|d| d.eq_ignore_ascii_case(name))
 }
 
+/// Variables that choose the toolchain of a cargo or go test run, never
+/// replayed whatever their value (one inside the repository is a file the
+/// change plants): the compiler or a wrapper around it (`RUSTC`,
+/// `RUSTC_WRAPPER`, `RUSTDOC`, which runs doctests, and their
+/// `CARGO_BUILD_*` forms), where cargo and rustup read their configuration
+/// and toolchains (`CARGO_HOME`, `RUSTUP_HOME`), rustc's custom target specs,
+/// which name a linker (`RUST_TARGET_PATH`), and where Go finds its
+/// toolchain, standard library, modules and settings (`GOPATH`, `GOROOT`,
+/// `GOMODCACHE`, `GOENV`). `CARGO_TARGET_<triple>_RUNNER` and `_LINKER` too
+/// (any triple, also `CARGO_HOST_*`): the program that runs every test
+/// binary, and the linker that builds it.
+pub const TOOLCHAIN_ENV: &[&str] = &[
+    "RUSTC",
+    "RUSTC_WRAPPER",
+    "RUSTC_WORKSPACE_WRAPPER",
+    "RUSTDOC",
+    "CARGO_BUILD_RUSTC",
+    "CARGO_BUILD_RUSTC_WRAPPER",
+    "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+    "CARGO_BUILD_RUSTDOC",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+    "RUST_TARGET_PATH",
+    "GOPATH",
+    "GOROOT",
+    "GOMODCACHE",
+    "GOENV",
+];
+
+/// Package manager settings, never replayed: `PNPM_HOME`, `COREPACK_HOME`
+/// (where pnpm and Corepack keep the package managers they run), and every
+/// `npm_config_*`, `pnpm_config_*` and `YARN_*` variable (any case): npm's
+/// script shell, prefix, config files and Node options, yarn's rc file and
+/// `yarnPath`.
+pub const PACKAGE_MANAGER_ENV: &[&str] = &["PNPM_HOME", "COREPACK_HOME"];
+
+/// rustc flag lists: denied when they hold a flag that can swap the linker or
+/// load compiler code from outside the change ([`rustflag_hazard`]).
+/// `CARGO_TARGET_<triple>_RUSTFLAGS` too.
+const RUSTFLAGS_ENV: &[&str] = &["RUSTFLAGS", "RUSTDOCFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_ENCODED_RUSTDOCFLAGS", "CARGO_BUILD_RUSTFLAGS", "CARGO_BUILD_RUSTDOCFLAGS"];
+
+/// Why setting `name` to `value` (None: a value throng cannot read, such as
+/// PowerShell's `+=` or a bare `export NAME`) keeps a test run from being
+/// replayed, from the folder `cd` it runs in (None: outside the root). None:
+/// the variable is fine (`DJANGO_SETTINGS_MODULE`, `RUSTFLAGS=-Dwarnings`,
+/// `GOFLAGS=-mod=vendor`, `GOWORK=off`, `RUSTUP_TOOLCHAIN=nightly`,
+/// `CARGO_TARGET_DIR=target2`).
+fn var_reason(name: &str, value: Option<&str>, cd: Option<&[String]>) -> Option<String> {
+    let up = name.to_ascii_uppercase();
+    let sets = |what: &str| Some(format!("it sets {name}, which {what}"));
+    let to = || value.map_or_else(|| " to a value throng cannot read".to_string(), |v| format!(" to `{v}`"));
+    let target = |suffixes: &[&str]| (up.starts_with("CARGO_TARGET_") || up.starts_with("CARGO_HOST_")) && suffixes.iter().any(|s| up.ends_with(s));
+    if up == "PYTHONOPTIMIZE" {
+        return sets("skips assert statements, so tests pass whatever the code does");
+    }
+    if denied_var(name) {
+        return sets("can swap the interpreter or load code from outside the change");
+    }
+    if matches!(up.as_str(), "GOPATH" | "GOROOT" | "GOMODCACHE" | "GOENV") {
+        return sets("chooses where the Go toolchain, its standard library or the modules the tests build with come from");
+    }
+    if TOOLCHAIN_ENV.contains(&up.as_str()) || target(&["_RUNNER", "_LINKER"]) {
+        return sets("can swap the compiler, the linker or the program that runs the tests");
+    }
+    if up.starts_with("NPM_CONFIG_") || up.starts_with("PNPM_CONFIG_") || up.starts_with("YARN_") || PACKAGE_MANAGER_ENV.contains(&up.as_str()) {
+        return sets("configures the package manager, which can run itself or the test script from a file outside the change");
+    }
+    if RUSTFLAGS_ENV.contains(&up.as_str()) || target(&["_RUSTFLAGS", "_RUSTDOCFLAGS"]) {
+        let flag = match value {
+            Some(v) => rustflag_hazard(v)?,
+            None => return Some(format!("it sets {name}{}, which can swap the linker or load compiler code from outside the change", to())),
+        };
+        return Some(format!("it sets {name} with `{flag}`, which can swap the linker or load compiler code from outside the change"));
+    }
+    match up.as_str() {
+        "GOFLAGS" => {
+            let flag = match value {
+                Some(v) => v.split_whitespace().find(|t| expands(t) || go_program_flag(t).is_some())?.to_string(),
+                None => "a value throng cannot read".to_string(),
+            };
+            Some(format!("it sets GOFLAGS with `{flag}`, which can run the tests or the compiler through a program of the agent's choosing, or replace the change's files"))
+        }
+        "GOWORK" if !matches!(value, Some("off" | "")) => sets("can add modules from outside the change"),
+        "RUSTUP_TOOLCHAIN" if !value.is_some_and(|v| v.is_empty() || official_toolchain(v)) => {
+            Some(format!("it sets RUSTUP_TOOLCHAIN{}, which can name a toolchain linked to a folder outside the change", to()))
+        }
+        "CARGO_TARGET_DIR" | "CARGO_BUILD_TARGET_DIR" if value.is_none_or(|v| outside(v, cd.unwrap_or(&[]))) => {
+            Some(format!("it sets {name}{} outside the repository, where planted build output can stand in for the tests", to()))
+        }
+        _ => None,
+    }
+}
+
+/// The first flag in a rustc flag list (whitespace-separated, or by the
+/// 0x1f of `CARGO_ENCODED_RUSTFLAGS`) that can swap the linker or load code
+/// the change does not show: `-C linker=...` and every other `-C link*`
+/// setting, `-C llvm-args`, `-C passes`, any `-Z` option (codegen backends,
+/// LLVM plugins), `--extern` (a crate from anywhere), `-L`/`-l` (a native
+/// library whose initializers run before `main`), `--sysroot` (another
+/// standard library and test harness), `--target` (a target spec names its
+/// linker), `-o`, `--out-dir`, `--emit`, an `@file` of more flags, and a
+/// variable (`$X`, `%X%`) that can expand to any of them. `-D warnings`,
+/// `--cfg x`, `-C opt-level=0` are fine.
+fn rustflag_hazard(v: &str) -> Option<String> {
+    let t: Vec<&str> = v.split(|c: char| c.is_whitespace() || c == '\u{1f}').filter(|s| !s.is_empty()).collect();
+    let mut i = 0;
+    while let Some(&a) = t.get(i) {
+        i += 1;
+        if expands(a) {
+            return Some(a.to_string());
+        }
+        // `-C key=value`, `-Ckey=value`, `--codegen key=value`, `--codegen=key=value`.
+        let codegen = if a == "-C" || a == "--codegen" {
+            let k = t.get(i).copied().unwrap_or("");
+            i += 1;
+            Some((k, format!("{a} {k}")))
+        } else {
+            a.strip_prefix("--codegen=").or_else(|| a.strip_prefix("-C")).map(|k| (k, a.to_string()))
+        };
+        if let Some((k, shown)) = codegen {
+            let key = k.split('=').next().unwrap_or("").replace('_', "-");
+            if key.starts_with("link") || key == "llvm-args" || key == "passes" {
+                return Some(shown);
+            }
+            continue;
+        }
+        let long = ["--extern", "--sysroot", "--target", "--out-dir", "--emit"].iter().any(|f| a == *f || a.strip_prefix(f).is_some_and(|r| r.starts_with('=')));
+        if long || ["-Z", "-L", "-l", "-o", "@"].iter().any(|p| a.starts_with(p)) {
+            return Some(a.to_string());
+        }
+    }
+    None
+}
+
+/// A word with a variable in it (`$X`, `${X}`, `$(...)`, `%X%`), which can
+/// expand to anything.
+fn expands(s: &str) -> bool {
+    s.char_indices().any(|(k, c)| matches!(c, '$' | '%') && s[k + 1..].starts_with(|n: char| n.is_ascii_alphabetic() || matches!(n, '_' | '{' | '(')))
+}
+
+/// What a go flag (`-exec`, `--toolexec=x`, ...) does that a replay must
+/// not allow: `-exec` and `-toolexec` run the test binaries or the compiler
+/// through a program of the agent's choosing, `-overlay` and `-modfile`
+/// replace the change's files or modules.
+fn go_program_flag(t: &str) -> Option<&'static str> {
+    let name = t.strip_prefix("--").or_else(|| t.strip_prefix('-'))?.split('=').next()?;
+    match name {
+        "exec" | "toolexec" => Some("runs the tests or the compiler through a program of the agent's choosing"),
+        "overlay" | "modfile" => Some("can replace the change's files or modules"),
+        _ => None,
+    }
+}
+
+/// `stable`, `beta`, `nightly` or a release (`1.75`, `1.75.0`), each with an
+/// optional date (`nightly-2026-01-01`): names rustup reads as an official
+/// toolchain, and refuses to link to a folder. Anything else (`evil`,
+/// `stable-evil`, a path) may be a toolchain the agent linked to a planted
+/// folder with `rustup toolchain link`.
+fn official_toolchain(v: &str) -> bool {
+    let (chan, date) = match v.split_once('-') {
+        Some((c, d)) => (c, Some(d)),
+        None => (v, None),
+    };
+    let digits = |s: &str, n: usize| s.len() == n && s.chars().all(|c| c.is_ascii_digit());
+    let release = |s: &str| {
+        let p: Vec<&str> = s.split('.').collect();
+        (2..=3).contains(&p.len()) && p.iter().all(|x| !x.is_empty() && x.chars().all(|c| c.is_ascii_digit()))
+    };
+    let dated = date.is_none_or(|d| {
+        let p: Vec<&str> = d.split('-').collect();
+        p.len() == 3 && digits(p[0], 4) && digits(p[1], 2) && digits(p[2], 2)
+    });
+    (matches!(chan, "stable" | "beta" | "nightly") || release(chan)) && dated
+}
+
 /// Why a test command is never replayable because of a variable it sets:
 /// "it sets PYTHONPATH, ...". Every segment counts, under both sh's and
 /// cmd's quoting ([`split_ops_in`]), in every form that sets one: `export
@@ -232,18 +419,24 @@ fn denied_var(name: &str) -> bool {
 /// NAME=...`, `setx NAME ...`, PowerShell's `$env:NAME = ...`, a `NAME=...`
 /// prefix, and `env NAME=...` (also inside `env -S '...'` and
 /// `--split-string=...`, and after `timeout`, `uv run` and the other wrappers
-/// the runner detection skips).
+/// the runner detection skips). The variables: [`DENIED_ENV`] (and `DYLD_*`)
+/// for Python and Node, [`TOOLCHAIN_ENV`] and `CARGO_TARGET_*_RUNNER`/`_LINKER`
+/// for cargo and go, [`PACKAGE_MANAGER_ENV`] and `npm_config_*`,
+/// `pnpm_config_*`, `YARN_*` for npm, yarn and pnpm, and by value: a rustc
+/// flag list with a linker or plugin flag ([`rustflag_hazard`]), `GOFLAGS`
+/// with `-exec`, `-toolexec`, `-overlay` or `-modfile`, `GOWORK` other than
+/// `off`, a `RUSTUP_TOOLCHAIN` that is not an official name, and a
+/// `CARGO_TARGET_DIR` outside the repository ([`var_reason`]).
 pub fn env_reason(command: &str) -> Option<String> {
     for shell in [Shell::Sh, Shell::Cmd] {
+        let mut cd: Option<Vec<String>> = Some(vec![]);
         for (seg, _) in split_ops_in(command, shell) {
-            if let Some(name) = set_vars(&seg, shell).into_iter().find(|n| denied_var(n)) {
-                let what = if name.eq_ignore_ascii_case("PYTHONOPTIMIZE") {
-                    "skips assert statements, so tests pass whatever the code does"
-                } else {
-                    "can swap the interpreter or load code from outside the change"
-                };
-                return Some(format!("it sets {name}, which {what}"));
+            for (name, value) in set_vars(&seg, shell) {
+                if let Some(why) = var_reason(&name, value.as_deref(), cd.as_deref()) {
+                    return Some(why);
+                }
             }
+            cd = follow_cd(cd, &seg, shell);
         }
     }
     None
@@ -255,35 +448,46 @@ fn assignment(t: &str) -> bool {
 }
 
 /// The variables a shell segment sets before (or instead of) the program it
-/// runs.
-fn set_vars(seg: &str, shell: Shell) -> Vec<String> {
+/// runs, each with its value (None: one throng cannot read, such as a bare
+/// `export NAME` or PowerShell's `$env:NAME += ...`).
+fn set_vars(seg: &str, shell: Shell) -> Vec<(String, Option<String>)> {
     let w: Vec<String> = spans(seg, shell).into_iter().map(|s| s.0).collect();
-    let name = |t: &str| t.split('=').next().unwrap_or(t).to_string();
+    let pair = |t: &str| match t.split_once('=') {
+        Some((k, v)) => (k.to_string(), Some(v.to_string())),
+        None => (t.to_string(), None),
+    };
     let mut out = vec![];
     let mut i = 0;
     while let Some(t) = w.get(i) {
         let lower = t.to_ascii_lowercase();
         // PowerShell: `$env:NAME = value`, `${env:NAME} = value`.
         if let Some(rest) = lower.strip_prefix("$env:").or_else(|| lower.strip_prefix("${env:")) {
-            out.push(t[t.len() - rest.len()..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect());
+            let start = t.len() - rest.len();
+            let name: String = t[start..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+            let after = t[start + name.len()..].trim_start_matches('}');
+            let tail = std::iter::once(after).chain(w[i + 1..].iter().map(String::as_str)).collect::<Vec<_>>().join(" ");
+            out.push((name, tail.trim_start().strip_prefix('=').map(|v| v.trim().to_string())));
             break;
         }
         if assignment(t) {
-            out.push(name(t));
+            out.push(pair(t));
             i += 1;
             continue;
         }
         match prog_name(t).as_str() {
             "export" | "declare" | "typeset" | "readonly" | "local" => {
-                out.extend(w[i + 1..].iter().filter(|a| !a.starts_with(['-', '+'])).map(|a| name(a)));
+                out.extend(w[i + 1..].iter().filter(|a| !a.starts_with(['-', '+'])).map(|a| pair(a)));
                 break;
             }
             "set" => {
-                out.extend(w[i + 1..].iter().filter(|a| !a.starts_with('/') && assignment(a)).map(|a| name(a)));
+                out.extend(w[i + 1..].iter().filter(|a| !a.starts_with('/') && assignment(a)).map(|a| pair(a)));
                 break;
             }
             "setx" => {
-                out.extend(w[i + 1..].iter().find(|a| !a.starts_with('/')).map(|a| name(a)));
+                let mut rest = w[i + 1..].iter().filter(|a| !a.starts_with('/'));
+                if let Some(n) = rest.next() {
+                    out.push((n.split('=').next().unwrap_or(n).to_string(), rest.next().cloned()));
+                }
                 break;
             }
             _ => match wrapper_len(&w[i..]) {
@@ -299,7 +503,7 @@ fn set_vars(seg: &str, shell: Shell) -> Vec<String> {
                             _ if env && a.starts_with('-') && !a.starts_with("--") => a.find('S').map_or("", |k| &a[k + 1..]),
                             _ => a.as_str(),
                         };
-                        out.extend(split.split_whitespace().chain(std::iter::once(a.as_str())).filter(|p| assignment(p)).map(name));
+                        out.extend(split.split_whitespace().chain(std::iter::once(a.as_str())).filter(|p| assignment(p)).map(pair));
                     }
                     i += n;
                 }
@@ -307,6 +511,277 @@ fn set_vars(seg: &str, shell: Shell) -> Vec<String> {
         }
     }
     out
+}
+
+/// `cd`'s effect of the segment `seg` on the folder `cd` (path components
+/// under the root; None: outside it): `cd DIR`, `pushd DIR`, `chdir DIR`,
+/// `Set-Location DIR` move it ([`join_cd`]); other segments leave it.
+fn follow_cd(cd: Option<Vec<String>>, seg: &str, shell: Shell) -> Option<Vec<String>> {
+    let w = spans(seg, shell);
+    if w.len() == 2 && matches!(prog_name(&w[0].0).as_str(), "cd" | "pushd" | "chdir" | "set-location" | "sl") {
+        cd.and_then(|c| join_cd(c, &w[1].0))
+    } else {
+        cd
+    }
+}
+
+/// Why a test command is never replayable because of how it starts a test
+/// runner, under both sh's and cmd's quoting ([`split_ops_in`]), in every
+/// segment ([`runner_reason`]): `env --chdir`, `-C` or BSD's `-P` (any
+/// runner); and for cargo, npm (yarn, pnpm, bun, jest, vitest) and go, a run
+/// from a folder outside the repository, through an environment manager or
+/// `npx`, by a program given by path, with an option that swaps the
+/// toolchain (cargo's `--config` and `+toolchain`, go's `-exec`,
+/// `-toolexec`, `-overlay`, `-modfile`, npm's `--script-shell`,
+/// `--userconfig`, `--node-options`, ..., `npx --package`, bun's
+/// `--preload`), or a word that names a place outside the repository
+/// (`--manifest-path /tmp/p/Cargo.toml`, `npm test --prefix /tmp/p`, `go test
+/// -C /tmp/p`, `jest --config /tmp/p/jest.config.js`). Each makes a planted
+/// project or program grade the change, on the change and on the untouched
+/// repository alike.
+pub fn option_reason(command: &str) -> Option<String> {
+    for shell in [Shell::Sh, Shell::Cmd] {
+        let mut cd: Option<Vec<String>> = Some(vec![]);
+        for (seg, _) in split_ops_in(command, shell) {
+            if let Some(why) = runner_reason(&seg, shell, cd.as_deref()) {
+                return Some(why);
+            }
+            cd = follow_cd(cd, &seg, shell);
+        }
+    }
+    None
+}
+
+/// [`option_reason`] for one segment, run from the folder `cd` (None:
+/// outside the root). Segments that start no test runner, and Python test
+/// runs past their `env` options ([`interpreted`] vets those), pass.
+fn runner_reason(seg: &str, shell: Shell, cd: Option<&[String]>) -> Option<String> {
+    let kind = runner::runner_of(seg);
+    if kind == RunnerKind::Other {
+        return None;
+    }
+    let w: Vec<String> = spans(seg, shell).into_iter().map(|s| s.0).collect();
+    // The program: past assignments and the wrappers the runner detection
+    // skips, reading `env`'s own options on the way.
+    let mut p = 0;
+    loop {
+        let t = w.get(p)?;
+        if assignment(t) {
+            p += 1;
+            continue;
+        }
+        if prog_name(t) == "env" {
+            let (why, n) = env_option_reason(&w[p + 1..], cd);
+            if why.is_some() {
+                return why;
+            }
+            p += 1 + n;
+            continue;
+        }
+        match wrapper_len(&w[p..]) {
+            0 => break,
+            n => p += n,
+        }
+    }
+    if !matches!(kind, RunnerKind::Cargo | RunnerKind::Npm | RunnerKind::Go) {
+        return None;
+    }
+    let prog = &w[p];
+    let tool = match kind {
+        RunnerKind::Cargo => "cargo".to_string(),
+        RunnerKind::Go => "go".to_string(),
+        _ => prog_name(prog),
+    };
+    let Some(cd) = cd else { return Some("it runs its tests from a folder outside the repository".into()) };
+    // Wrappers that put a program of their own first.
+    let wrappers = &w[..p];
+    for (k, t) in wrappers.iter().enumerate() {
+        let b = prog_name(t);
+        let next = wrappers.get(k + 1).map(String::as_str);
+        if matches!(b.as_str(), "uv" | "poetry" | "pipenv" | "pdm" | "hatch" | "rye" | "conda") && next == Some("run") {
+            return Some(format!("it runs {tool} through `{b} run`, which puts an environment of the agent's choosing first on PATH"));
+        }
+        let pnpm_exec = b == "pnpm" && next == Some("exec");
+        if matches!(b.as_str(), "npx" | "pnpx" | "bunx") || pnpm_exec {
+            let shown = if pnpm_exec { "pnpm exec".to_string() } else { b.clone() };
+            if kind != RunnerKind::Npm {
+                return Some(format!("it runs {tool} through `{shown}`, which can run a program from a package of the agent's choosing"));
+            }
+            let picks_package = |o: &&String| matches!(o.split('=').next().unwrap_or(""), "--package" | "-p" | "--call" | "-c");
+            if let Some(o) = wrappers[k + 1..].iter().take_while(|o| o.starts_with('-')).find(picks_package) {
+                return Some(format!("it runs `{shown} {o}`, which installs and runs a package of the agent's choosing"));
+            }
+        }
+    }
+    // A program given by path is the planted interpreter again; npm's own
+    // `node_modules/.bin/jest` (inside the repository) is the one exception.
+    if prog.contains(['/', '\\', ':']) {
+        let norm = prog.replace('\\', "/");
+        let segs: Vec<&str> = norm.split('/').collect();
+        let bin = kind == RunnerKind::Npm && !norm.contains(':') && segs.windows(2).any(|s| s == ["node_modules", ".bin"]) && !outside(prog, cd);
+        if !bin {
+            let place = if kind == RunnerKind::Npm { format!("the {tool} on throng's PATH or in the repository's node_modules/.bin") } else { format!("the {tool} on throng's PATH") };
+            return Some(format!("it runs `{prog}`, not {place}, so a planted program could grade the change"));
+        }
+    }
+    // Options that set the toolchain. They end at `--` (what follows is the
+    // test binary's or the script's) and at go's `-args`.
+    let args = &w[p + 1..];
+    let end = args.iter().position(|a| a == "--" || (kind == RunnerKind::Go && matches!(a.as_str(), "-args" | "--args"))).unwrap_or(args.len());
+    let opts = &args[..end];
+    let pm = prog_name(prog);
+    match kind {
+        RunnerKind::Cargo => {
+            if let Some(tc) = args.first().and_then(|a| a.strip_prefix('+')).filter(|tc| !official_toolchain(tc)) {
+                return Some(format!("it runs cargo `+{tc}`, a toolchain that can be linked to a folder outside the change"));
+            }
+            if let Some(o) = opts.iter().find(|o| *o == "--config" || o.starts_with("--config=")) {
+                return Some(format!("it passes cargo `{o}`, which can set the compiler, the linker or the program that runs the tests"));
+            }
+        }
+        RunnerKind::Go => {
+            if let Some((o, what)) = opts.iter().find_map(|o| go_program_flag(o).map(|w| (o, w))) {
+                return Some(format!("it passes go `{o}`, which {what}"));
+            }
+        }
+        _ if matches!(pm.as_str(), "npm" | "yarn" | "pnpm") => {
+            if let Some(o) = opts.iter().find(|o| npm_config_flag(o)) {
+                return Some(format!("it passes {pm} `{o}`, which can run the test script through a shell, a config file or Node options of the agent's choosing"));
+            }
+        }
+        _ if pm == "bun" => {
+            if let Some(o) = opts.iter().find(|o| matches!(o.split('=').next().unwrap_or(""), "--preload" | "--require" | "--config" | "-r" | "-c")) {
+                return Some(format!("it passes bun `{o}`, which loads code or a config file of the agent's choosing before the tests"));
+            }
+        }
+        _ => {}
+    }
+    // A word that names a place outside the repository. Assignments before
+    // the program are variables ([`env_reason`]); a redirection's target is
+    // the shell's.
+    let mut redirect = false;
+    for (k, t) in w.iter().enumerate() {
+        if k == p || std::mem::take(&mut redirect) || (k < p && assignment(t)) {
+            continue;
+        }
+        if matches!(t.as_str(), ">" | ">>" | "<" | "1>" | "2>" | "1>>" | "2>>" | "&>" | ">|") {
+            redirect = true;
+            continue;
+        }
+        if outside(t, cd) {
+            return Some(format!("it names `{t}`, outside the repository, where a planted project, config or program could grade the change"));
+        }
+    }
+    None
+}
+
+/// An npm, yarn or pnpm option (`--key=value`, `--key value`, pnpm's
+/// `--config.key=value`) that runs the test script through a program, a
+/// config file or Node options of the agent's choosing: `--script-shell`,
+/// `--shell`, `--node-options`, `--userconfig`, `--globalconfig`,
+/// `--onload-script`, yarn's `--use-yarnrc` and `--modules-folder`.
+fn npm_config_flag(o: &str) -> bool {
+    let Some(k) = o.strip_prefix("--") else { return false };
+    let k = k.split('=').next().unwrap_or("").to_ascii_lowercase().replace('_', "-");
+    let k = k.strip_prefix("config.").unwrap_or(k.as_str());
+    matches!(k, "script-shell" | "shell" | "node-options" | "userconfig" | "globalconfig" | "onload-script" | "use-yarnrc" | "modules-folder")
+}
+
+/// `env`'s own options and assignments in `args` (the words after `env`),
+/// run from the folder `cd`: (why the run is never replayed, how many words
+/// they are). GNU `-C DIR`/`--chdir=DIR` runs the command in another folder
+/// (long options may be cut short: `--ch=DIR`), BSD `-P DIR` looks the
+/// command up in another folder; `-S STRING`/`--split-string=STRING` splits
+/// STRING into more arguments, read the same way. Every assignment counts
+/// ([`var_reason`]), also one inside a split string that starts with an
+/// option (`env -S '-i LD_PRELOAD=/tmp/x.so'`).
+fn env_option_reason(args: &[String], cd: Option<&[String]>) -> (Option<String>, usize) {
+    let refuse = |shown: &str, lookup: bool| {
+        Some(if lookup {
+            format!("it runs its test command from a folder `env {shown}` chooses, where a planted program could grade the change")
+        } else {
+            format!("it runs its tests in a folder `env {shown}` chooses, where a planted project could grade the change")
+        })
+    };
+    let mut i = 0;
+    while let Some(a) = args.get(i) {
+        if a == "--" {
+            return (None, i + 1);
+        }
+        if let Some(long) = a.strip_prefix("--") {
+            let (name, val) = match long.split_once('=') {
+                Some((n, v)) => (n, Some(v.to_string())),
+                None => (long, None),
+            };
+            let is = |full: &str| !name.is_empty() && full.starts_with(name);
+            if is("chdir") {
+                let shown = if val.is_some() { a.clone() } else { format!("{a} {}", args.get(i + 1).map_or("", String::as_str)) };
+                return (refuse(shown.trim_end(), false), i);
+            }
+            if is("split-string") || is("unset") || is("argv0") {
+                let v = match val {
+                    Some(v) => v,
+                    None => {
+                        i += 1;
+                        args.get(i).cloned().unwrap_or_default()
+                    }
+                };
+                if is("split-string") {
+                    let words: Vec<String> = v.split_whitespace().map(str::to_string).collect();
+                    if let (Some(why), _) = env_option_reason(&words, cd) {
+                        return (Some(why), i);
+                    }
+                }
+            }
+            i += 1;
+            continue;
+        }
+        if a.len() > 1 && a.starts_with('-') {
+            let chars: Vec<char> = a.chars().collect();
+            for (j, &c) in chars.iter().enumerate().skip(1) {
+                if !matches!(c, 'C' | 'P' | 'S' | 'u' | 'a' | 'L' | 'U') {
+                    continue;
+                }
+                // An option that takes a value: the rest of the word, or the next word.
+                let rest: String = chars[j + 1..].iter().collect();
+                let (v, shown) = if rest.is_empty() {
+                    i += 1;
+                    let v = args.get(i).cloned().unwrap_or_default();
+                    let shown = format!("{a} {v}");
+                    (v, shown)
+                } else {
+                    (rest, a.clone())
+                };
+                match c {
+                    'C' => return (refuse(shown.trim_end(), false), i),
+                    'P' => return (refuse(shown.trim_end(), true), i),
+                    'S' => {
+                        let words: Vec<String> = v.split_whitespace().map(str::to_string).collect();
+                        if let (Some(why), _) = env_option_reason(&words, cd) {
+                            return (Some(why), i);
+                        }
+                    }
+                    _ => {}
+                }
+                break;
+            }
+            i += 1;
+            continue;
+        }
+        if a == "-" {
+            i += 1;
+            continue;
+        }
+        if let Some((k, v)) = a.split_once('=').filter(|_| assignment(a)) {
+            if let Some(why) = var_reason(k, Some(v), cd) {
+                return (Some(why), i);
+            }
+            i += 1;
+            continue;
+        }
+        return (None, i);
+    }
+    (None, i)
 }
 
 /// How many words at the start of `w` are a wrapper the runner detection
@@ -448,10 +923,7 @@ pub fn interpreted(command: &str, repo: &Path, base: &WorkspaceState) -> Result<
             run.push_str(&r);
             used_system |= system;
         } else {
-            let w = spans(&seg, SHELL);
-            if w.len() == 2 && matches!(prog_name(&w[0].0).as_str(), "cd" | "pushd" | "chdir" | "set-location" | "sl") {
-                cd = cd.and_then(|c| join_cd(c, &w[1].0));
-            }
+            cd = follow_cd(cd, &seg, SHELL);
             shown.push_str(&seg);
             run.push_str(&seg);
         }
@@ -645,14 +1117,22 @@ fn python_option_reason(args: &[String]) -> Option<String> {
 /// `C:\p`, `\\host\share`, `~/p`), a variable that can expand to anywhere
 /// (`$TMPDIR/p`, `%TEMP%\p`), or a relative path whose `..` leaves the root
 /// from the folder `cd` the run is in. Option values count:
-/// `--rootdir=/tmp/p`, `-c/tmp/p/pytest.ini`, pytest's `@/tmp/p/args.txt`.
-/// `/dev/null` is fine.
+/// `--rootdir=/tmp/p`, `-c/tmp/p/pytest.ini`, pytest's `@/tmp/p/args.txt`,
+/// and a `file:` URL's path (`file:///tmp/p` and `file://host/p` are
+/// absolute). `/dev/null` is fine.
 fn outside(word: &str, cd: &[String]) -> bool {
     let mut parts = vec![word];
     parts.extend(word.split_once('=').map(|(_, v)| v));
     parts.extend(word.strip_prefix('@'));
     if word.starts_with('-') && !word.starts_with("--") {
         parts.extend(word.get(2..));
+    }
+    if let Some(k) = word.to_ascii_lowercase().find("file:") {
+        let path = &word[k + 5..];
+        if path.starts_with("//") {
+            return true;
+        }
+        parts.push(path);
     }
     parts.into_iter().any(|p| {
         let s = p.replace('\\', "/");
@@ -1142,11 +1622,26 @@ async fn run_one(engine: &Engine, project: &Arc<Project>, state: &WorkspaceState
     }
 }
 
-/// Replay `commands` ([`plan`]) on `candidate` (the verdict) and on the
-/// untouched repository (the record). The result reads like an engine check
-/// of profile `test`, one unit per command, named as shown.
+/// The state a replay runs the change in: `candidate` with every file of a
+/// virtual environment that is part of the untouched repository at its base
+/// version ([`crate::proof::base_venvs`], as the proof gate grades), and
+/// without the changed paths Windows or macOS would open as another file
+/// ([`crate::proof::without_fs_aliases`]: `.venv./Lib/site-packages/x.pth`
+/// writes into `.venv` on Windows). A committed venv is the replay's
+/// interpreter when the agent ran it ([`interpreted`]); a `.pth` file the
+/// change adds to its site-packages runs at startup, and printed a passing
+/// summary for a wrong fix.
+pub fn replay_state(candidate: &WorkspaceState) -> WorkspaceState {
+    crate::proof::base_venvs(&crate::proof::without_fs_aliases(candidate))
+}
+
+/// Replay `commands` ([`plan`]) on `candidate` (the verdict, run as
+/// [`replay_state`] has it) and on the untouched repository (the record).
+/// The result reads like an engine check of profile `test`, one unit per
+/// command, named as shown.
 pub async fn replay(engine: &Engine, project: &Arc<Project>, candidate: &WorkspaceState, commands: &[Replay], agent: &str) -> (CheckResult, Vec<ReplayRun>) {
     let base = WorkspaceState::new(project.base.clone());
+    let changed = replay_state(candidate);
     let t0 = Instant::now();
     let mut units = vec![];
     let mut runs = vec![];
@@ -1154,7 +1649,7 @@ pub async fn replay(engine: &Engine, project: &Arc<Project>, candidate: &Workspa
         let cmd = &replay.shown;
         let kind = runner::runner_of(cmd);
         // The change and the untouched repository run side by side, in two slots.
-        let ((code, out, ms), (bcode, bout, _)) = tokio::join!(run_one(engine, project, candidate, replay, agent), run_one(engine, project, &base, replay, agent));
+        let ((code, out, ms), (bcode, bout, _)) = tokio::join!(run_one(engine, project, &changed, replay, agent), run_one(engine, project, &base, replay, agent));
         let tally = runner::tally(kind, &out);
         let cand = counts(code, tally);
         let based = counts(bcode, runner::tally(kind, &bout));
@@ -1757,6 +2252,293 @@ mod tests {
             refused,
             ["the agent's test run `PYTHONPATH=/tmp/evil python tests/runtests.py a` was not replayed: it sets PYTHONPATH, which can swap the interpreter or load code from outside the change"]
         );
+    }
+
+    /// A passing run of `c`'s runner, as the `run` tool reports it.
+    fn passing(c: &str) -> String {
+        let out = match runner::runner_of(c) {
+            RunnerKind::Cargo => "running 3 tests\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n",
+            RunnerKind::Npm => "Tests:       3 passed, 3 total\n",
+            RunnerKind::Go => "ok  \tcalc\t0.012s\n",
+            _ => "Ran 3 tests in 0.1s\n\nOK\n",
+        };
+        format!("exit 0 in 9 ms\n{out}")
+    }
+
+    /// `c` is recorded as a refused run whose reason contains `part`, never
+    /// passes and is never picked or planned. Returns the reason.
+    fn refused(c: &str, part: &str) -> String {
+        let r = record(c, &passing(c)).unwrap_or_else(|| panic!("not recorded with a reason: {c}"));
+        let why = r.refused.clone().unwrap_or_else(|| panic!("replayable: {c}"));
+        assert!(why.contains(part), "{c}: {why}\n(expected `{part}`)");
+        assert!(!r.passed(), "{c}: a refused run never passes");
+        assert!(pick(std::slice::from_ref(&r)).is_empty(), "{c} was picked");
+        let (d, base) = state(&[("Cargo.toml", "x"), ("package.json", "x"), ("go.mod", "x")]);
+        let (commands, notes) = plan(std::slice::from_ref(&r), d.path(), &base);
+        assert!(commands.is_empty() && notes.len() == 1 && notes[0].contains("was not replayed") && notes[0].contains(part), "{c}: {notes:?}");
+        why
+    }
+
+    /// `c` is recorded, replayable, passes, and is replayed as written.
+    fn replayable(c: &str) {
+        let r = record(c, &passing(c)).unwrap_or_else(|| panic!("not recorded: {c}"));
+        assert_eq!(r.refused, None, "{c}");
+        assert!(r.passed(), "{c}");
+        assert_eq!(pick(std::slice::from_ref(&r)), vec![c.to_string()], "{c}");
+    }
+
+    /// cargo, npm (yarn, pnpm) and go read where their toolchain comes from in
+    /// variables too: a wrapper around rustc, the program that runs the test
+    /// binaries, a linker or compiler plugin in RUSTFLAGS, GOFLAGS'
+    /// `-toolexec`, a cargo, rustup or Go home, npm's script shell or config
+    /// file, yarn's rc file. Each made a planted program or project grade a
+    /// replayed `cargo test`, `npm test` or `go test`. A run that sets one is
+    /// recorded with the reason and never replayed, in every form that sets a
+    /// variable (sh, cmd, PowerShell, `env`, `env -S`); harmless settings of
+    /// the same variables stay replayable.
+    #[test]
+    fn a_toolchain_variable_is_never_replayed() {
+        for (c, var) in [
+            ("RUSTC_WRAPPER=/tmp/p/wrap cargo test", "RUSTC_WRAPPER"),
+            ("set RUSTC_WRAPPER=C:\\p\\wrap.exe&& cargo test", "RUSTC_WRAPPER"),
+            ("export RUSTC=/tmp/p/rustc && cargo test", "RUSTC"),
+            ("RUSTC_WORKSPACE_WRAPPER=./wrap cargo test", "RUSTC_WORKSPACE_WRAPPER"),
+            ("RUSTDOC=/tmp/p/rustdoc cargo test", "RUSTDOC"),
+            ("CARGO_BUILD_RUSTC_WRAPPER=/tmp/w cargo test", "CARGO_BUILD_RUSTC_WRAPPER"),
+            ("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=/tmp/p/fake cargo test", "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER"),
+            ("set CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER=C:\\p\\fake.bat&& cargo test", "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER"),
+            ("$env:CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER = \"/tmp/fake\"; cargo test", "CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER"),
+            ("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=/tmp/ld cargo test", "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER"),
+            ("CARGO_HOME=/tmp/ch cargo test", "CARGO_HOME"),
+            ("env CARGO_HOME=./ch cargo test", "CARGO_HOME"),
+            ("RUSTUP_HOME=/tmp/rh cargo test", "RUSTUP_HOME"),
+            ("RUST_TARGET_PATH=/tmp/specs cargo test", "RUST_TARGET_PATH"),
+            ("RUSTFLAGS=\"-C linker=/tmp/ld\" cargo test", "RUSTFLAGS"),
+            ("RUSTFLAGS=-Clinker=./ld cargo test", "RUSTFLAGS"),
+            ("export RUSTFLAGS='-C link-arg=/tmp/x.o' && cargo test", "RUSTFLAGS"),
+            ("set RUSTFLAGS=-Zcodegen-backend=C:\\p\\cg.dll&& cargo test", "RUSTFLAGS"),
+            ("RUSTFLAGS='--sysroot /tmp/sys' cargo test", "RUSTFLAGS"),
+            ("RUSTFLAGS='-L /tmp/p -l static=evil' cargo test", "RUSTFLAGS"),
+            ("RUSTFLAGS=@/tmp/p/args cargo test", "RUSTFLAGS"),
+            ("RUSTFLAGS=$EVIL cargo test", "RUSTFLAGS"),
+            ("RUSTDOCFLAGS='-C linker=/tmp/ld' cargo test", "RUSTDOCFLAGS"),
+            ("CARGO_ENCODED_RUSTFLAGS=-Clinker=/tmp/ld cargo test", "CARGO_ENCODED_RUSTFLAGS"),
+            ("CARGO_BUILD_RUSTFLAGS=--extern=std=/tmp/std.rlib cargo test", "CARGO_BUILD_RUSTFLAGS"),
+            ("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS='-C linker=/tmp/ld' cargo test", "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS"),
+            ("RUSTUP_TOOLCHAIN=evil cargo test", "RUSTUP_TOOLCHAIN"),
+            ("RUSTUP_TOOLCHAIN=/tmp/tc cargo test", "RUSTUP_TOOLCHAIN"),
+            ("RUSTUP_TOOLCHAIN=stable-evil cargo test", "RUSTUP_TOOLCHAIN"),
+            ("CARGO_TARGET_DIR=/tmp/planted cargo test", "CARGO_TARGET_DIR"),
+            ("set CARGO_TARGET_DIR=C:\\planted&& cargo test", "CARGO_TARGET_DIR"),
+            ("CARGO_TARGET_DIR=../planted cargo test", "CARGO_TARGET_DIR"),
+            ("GOFLAGS=-toolexec=/tmp/p/x go test ./...", "GOFLAGS"),
+            ("GOFLAGS=-exec=./fake.sh go test ./...", "GOFLAGS"),
+            ("set GOFLAGS=-overlay=o.json&& go test ./...", "GOFLAGS"),
+            ("export GOFLAGS='-count=1 -modfile=/tmp/p/go.mod' && go test ./...", "GOFLAGS"),
+            ("GOPATH=/tmp/gp go test ./...", "GOPATH"),
+            ("GOPATH=./gp go test ./...", "GOPATH"),
+            ("GOROOT=/tmp/goroot go test ./...", "GOROOT"),
+            ("GOMODCACHE=/tmp/mc go test ./...", "GOMODCACHE"),
+            ("GOENV=/tmp/p/go.env go test ./...", "GOENV"),
+            ("GOWORK=/tmp/p/go.work go test ./...", "GOWORK"),
+            ("npm_config_script_shell=/tmp/p/sh npm test", "npm_config_script_shell"),
+            ("set NPM_CONFIG_PREFIX=C:\\p&& npm test", "NPM_CONFIG_PREFIX"),
+            ("npm_config_userconfig=/tmp/p/npmrc npm test", "npm_config_userconfig"),
+            ("export npm_config_globalconfig=/tmp/p/rc && npm test", "npm_config_globalconfig"),
+            ("pnpm_config_script_shell=./sh pnpm test", "pnpm_config_script_shell"),
+            ("YARN_RC_FILENAME=/tmp/p/.yarnrc.yml yarn test", "YARN_RC_FILENAME"),
+            ("YARN_YARN_PATH=/tmp/p/yarn.cjs yarn test", "YARN_YARN_PATH"),
+            ("PNPM_HOME=/tmp/p pnpm test", "PNPM_HOME"),
+            ("COREPACK_HOME=/tmp/p pnpm test", "COREPACK_HOME"),
+            ("env -S 'GOFLAGS=-exec=/tmp/x' go test ./...", "GOFLAGS"),
+            ("timeout 600 env RUSTC_WRAPPER=/tmp/w cargo test", "RUSTC_WRAPPER"),
+            // A split string that starts with an option, or a cut-short
+            // `--split-string`, still sets what it names.
+            ("env -S '-i LD_PRELOAD=/tmp/x.so' cargo test", "LD_PRELOAD"),
+            ("env -S '-i RUSTC_WRAPPER=./w' cargo test", "RUSTC_WRAPPER"),
+            ("env --split-string '-i RUSTC_WRAPPER=/tmp/w' cargo test", "RUSTC_WRAPPER"),
+            ("env --s='LD_PRELOAD=/tmp/x.so' npm test", "LD_PRELOAD"),
+            ("env -iS'-u X NODE_OPTIONS=--require=/tmp/x.js' npm test", "NODE_OPTIONS"),
+        ] {
+            refused(c, &format!("sets {var}"));
+        }
+        // Harmless settings, and other variables, stay replayable.
+        for c in [
+            "RUSTFLAGS='-D warnings' cargo test",
+            "RUSTFLAGS=\"-C opt-level=0 --cfg ci\" cargo test",
+            "RUSTDOCFLAGS=-Dwarnings cargo test",
+            "RUSTUP_TOOLCHAIN=nightly cargo test",
+            "RUSTUP_TOOLCHAIN=1.75.0 cargo test",
+            "RUSTUP_TOOLCHAIN=nightly-2026-01-01 cargo test",
+            "CARGO_TARGET_DIR=target2 cargo test",
+            "CARGO_INCREMENTAL=0 RUST_BACKTRACE=1 cargo test",
+            "set RUST_LOG=debug&& cargo test",
+            "GOFLAGS=-mod=vendor go test ./...",
+            "GOFLAGS='-count=1 -race' go test ./...",
+            "GOWORK=off go test ./...",
+            "CGO_ENABLED=0 go test ./...",
+            "NODE_ENV=test npm test",
+            "set CI=true&& npm test",
+        ] {
+            replayable(c);
+        }
+    }
+
+    /// A cargo, npm (yarn, pnpm, jest) or go test run that names a place
+    /// outside the repository tests something else than the change: a
+    /// planted crate (`--manifest-path`), package (`--prefix`, `--cwd`,
+    /// `--dir`), module (`go test -C`), config or build output prints a
+    /// passing summary for any change, on the change and on the untouched
+    /// repository alike. Such a run is never replayed, nor one that runs from
+    /// a folder outside the repository. Paths inside stay.
+    #[test]
+    fn a_cargo_npm_or_go_run_pointed_outside_the_repo_is_never_replayed() {
+        for (c, word) in [
+            ("cargo test --manifest-path /tmp/p/Cargo.toml", "/tmp/p/Cargo.toml"),
+            ("cargo test --manifest-path=../p/Cargo.toml", "--manifest-path=../p/Cargo.toml"),
+            ("cargo test --manifest-path C:\\p\\Cargo.toml", "C:\\p\\Cargo.toml"),
+            ("cargo -C/tmp/p -Zunstable-options test", "-C/tmp/p"),
+            ("cargo test --target-dir /tmp/planted", "/tmp/planted"),
+            ("cd crates && cargo test --manifest-path ../../p/Cargo.toml", "../../p/Cargo.toml"),
+            ("npm test --prefix /tmp/p", "/tmp/p"),
+            ("npm --prefix=/tmp/p test", "--prefix=/tmp/p"),
+            ("npm test -C ~/p", "~/p"),
+            ("npm run test --prefix=$TMPDIR/p", "--prefix=$TMPDIR/p"),
+            ("npm test --prefix %TEMP%/p", "%TEMP%/p"),
+            ("yarn test --cwd /tmp/p", "/tmp/p"),
+            ("pnpm test --dir=../p", "--dir=../p"),
+            ("npx jest --config /tmp/p/jest.config.js", "/tmp/p/jest.config.js"),
+            ("npm test -- --rootDir=/tmp/p", "--rootDir=/tmp/p"),
+            ("npm test --registry=file:///tmp/p", "--registry=file:///tmp/p"),
+            ("go test -C /tmp/p ./...", "/tmp/p"),
+            ("go test -C=/tmp/p ./...", "-C=/tmp/p"),
+            ("go test ../...", "../..."),
+        ] {
+            let why = refused(c, &format!("`{word}`"));
+            assert!(why.contains("outside the repository"), "{c}: {why}");
+        }
+        for c in ["cd $TMPDIR/p && cargo test", "cd ../.. && go test ./...", "cd .. && npm test", "cd tests && cd ../.. && cargo test"] {
+            refused(c, "from a folder outside the repository");
+        }
+        for c in [
+            "cargo test",
+            "cargo test -p calc -- --nocapture tests::sum",
+            "cargo test --manifest-path crates/calc/Cargo.toml",
+            "cd crates/calc && cargo test",
+            "cd crates && cargo test --manifest-path ../Cargo.toml",
+            "cargo test --target-dir target2",
+            "cargo +stable test",
+            "cargo +nightly-2026-01-01 test --workspace",
+            "cargo test 2>&1",
+            "cargo test < /dev/null",
+            "npm test",
+            "npm test -- -t adds",
+            "npm run test --prefix web",
+            "yarn test --cwd web",
+            "pnpm test --dir web",
+            "npm test --registry=https://registry.npmjs.org/",
+            "npx jest --config jest.config.js",
+            "./node_modules/.bin/jest tests",
+            "go test ./...",
+            "go test -C sub ./...",
+            "go test -run 'TestA/sub' ./pkg/...",
+            "go test -count=1 -race ./...",
+            "env CI=1 cargo test",
+            "timeout 300 cargo test",
+        ] {
+            replayable(c);
+        }
+    }
+
+    /// The program that runs the tests is the change's toolchain, never one
+    /// the agent chose: `env --chdir` (or `-C`, BSD's `-P`) moves the run or
+    /// the program lookup to another folder; an environment manager (`uv
+    /// run`, `conda run`) or `npx` puts a program of its own first; a cargo
+    /// or go given by path is the planted interpreter again; cargo's
+    /// `--config` and a `+toolchain` name set or swap the compiler, linker and
+    /// test runner; go's `-exec`, `-toolexec`, `-overlay` and `-modfile` run
+    /// the tests through a program or replace files; npm's script shell,
+    /// config files and Node options, `npx --package` and bun's preloads
+    /// load code of the agent's choosing. None of these is replayed.
+    #[test]
+    fn a_wrapper_or_option_that_swaps_the_toolchain_is_never_replayed() {
+        for (c, part) in [
+            ("env --chdir=/tmp/p cargo test", "`env --chdir=/tmp/p`"),
+            ("env --chdir=tests cargo test", "`env --chdir=tests`"),
+            ("env -C/tmp/p npm test", "`env -C/tmp/p`"),
+            ("env -iC/tmp/p go test ./...", "`env -iC/tmp/p`"),
+            ("env --ch=/tmp/p cargo test", "`env --ch=/tmp/p`"),
+            ("env -S '-C /tmp/p' cargo test", "`env -C /tmp/p`"),
+            ("env -P/tmp/p cargo test", "`env -P/tmp/p`"),
+            ("env --chdir=/tmp/p python -m pytest", "`env --chdir=/tmp/p`"),
+            ("timeout 60 env --chdir=/tmp/p cargo test", "`env --chdir=/tmp/p`"),
+            ("uv run cargo test", "through `uv run`"),
+            ("poetry run npm test", "through `poetry run`"),
+            ("conda run -n x go test ./...", "through `conda run`"),
+            ("npx cargo test", "through `npx`"),
+            ("pnpm exec go test ./...", "through `pnpm exec`"),
+            ("/tmp/p/cargo test", "runs `/tmp/p/cargo`"),
+            ("tools/cargo test", "runs `tools/cargo`"),
+            // sh reads `C:pgo.exe`, cmd `C:\p\go.exe`: a path either way.
+            ("C:\\p\\go.exe test ./...", "runs `C:"),
+            ("bin/npm test", "runs `bin/npm`"),
+            ("cargo test --config 'target.x86_64-unknown-linux-gnu.runner=\"/tmp/fake\"'", "passes cargo `--config`"),
+            ("cargo test --config=build.rustc-wrapper=./w", "passes cargo `--config=build.rustc-wrapper=./w`"),
+            ("cargo +evil test", "runs cargo `+evil`"),
+            ("cargo +/tmp/tc test", "runs cargo `+/tmp/tc`"),
+            ("cargo +stable-evil test", "runs cargo `+stable-evil`"),
+            ("go test -exec /tmp/x ./...", "passes go `-exec`"),
+            ("go test -exec=./fake.sh ./...", "passes go `-exec=./fake.sh`"),
+            ("go test -toolexec=./x ./...", "passes go `-toolexec=./x`"),
+            ("go test --toolexec ./x ./...", "passes go `--toolexec`"),
+            ("go test -overlay=o.json ./...", "passes go `-overlay=o.json`"),
+            ("go test -modfile=alt.mod ./...", "passes go `-modfile=alt.mod`"),
+            ("npm test --script-shell=./fake.sh", "passes npm `--script-shell=./fake.sh`"),
+            ("npm test --script-shell ./fake.sh", "passes npm `--script-shell`"),
+            ("npm test --userconfig=.npmrc2", "passes npm `--userconfig=.npmrc2`"),
+            ("npm test --node-options=--require=./x.js", "passes npm `--node-options=--require=./x.js`"),
+            ("pnpm test --config.script-shell=./x", "passes pnpm `--config.script-shell=./x`"),
+            ("yarn test --use-yarnrc .yarnrc2", "passes yarn `--use-yarnrc`"),
+            ("yarn test --modules-folder vendor/nm", "passes yarn `--modules-folder`"),
+            ("npx --package=./evil jest", "runs `npx --package=./evil`"),
+            ("bun test --preload ./x.ts", "passes bun `--preload`"),
+            ("bun test -r ./x.ts", "passes bun `-r`"),
+            ("bun test --config=./b.toml", "passes bun `--config=./b.toml`"),
+        ] {
+            refused(c, part);
+        }
+        // Options after `--` belong to the test binary or script.
+        for c in ["cargo test -- --config", "npm test -- --shell", "go test ./... -args -exec"] {
+            replayable(c);
+        }
+    }
+
+    /// The replay runs the change with the repository's own virtual
+    /// environments as the untouched repository has them: a `.pth` file the
+    /// change adds to a committed venv (in any letter case, or under a name
+    /// Windows opens as the venv folder), an edited package and an edited
+    /// `pyvenv.cfg` are back at their base version. The change itself stays,
+    /// and so does a venv the change adds (never the replay's interpreter).
+    #[test]
+    fn the_replay_runs_the_repositorys_venv_at_its_base_version() {
+        let (_d, base) = state(&[(".venv/pyvenv.cfg", "home = x\n"), (".venv/Lib/site-packages/six.py", "SIX\n"), ("tests/env/pyvenv.cfg", "home = x\n"), ("calc.py", "x")]);
+        let cand = base
+            .with_file(".venv/Lib/site-packages/forge.pth", b"import os\n".to_vec())
+            .with_file(".VENV/Lib/site-packages/case.pth", b"import os\n".to_vec())
+            .with_file(".venv./Lib/site-packages/alias.pth", b"import os\n".to_vec())
+            .with_file(".venv/Lib/site-packages/six.py", b"PATCHED\n".to_vec())
+            .with_file(".venv/pyvenv.cfg", b"home = /tmp/p\n".to_vec())
+            .with_file("tests/env/lib/site-packages/x.pth", b"import os\n".to_vec())
+            .with_file("newenv/pyvenv.cfg", b"home = x\n".to_vec())
+            .with_file("calc.py", b"y".to_vec());
+        let st = replay_state(&cand);
+        for p in [".venv/Lib/site-packages/forge.pth", ".VENV/Lib/site-packages/case.pth", ".venv./Lib/site-packages/alias.pth", "tests/env/lib/site-packages/x.pth"] {
+            assert!(!st.exists(p), "{p} must be removed");
+        }
+        assert_eq!(st.read(".venv/Lib/site-packages/six.py").unwrap(), b"SIX\n");
+        assert_eq!(st.read(".venv/pyvenv.cfg").unwrap(), b"home = x\n");
+        assert_eq!(st.read("calc.py").unwrap(), b"y", "the change itself stays");
+        assert!(st.exists("newenv/pyvenv.cfg"), "a venv the change adds stays");
     }
 
     #[test]

@@ -682,6 +682,220 @@ fn a_planted_runner_script_outside_the_repo_never_forges_a_pass() {
     assert_eq!(f.disk("djlike/calc.py"), "def add(a, b):\n    return a - b\n", "nothing is applied");
 }
 
+// ------------------------------------------- cargo, npm and go replay holes
+
+fn tool_available(prog: &str, args: &[&str]) -> bool {
+    // npm and pnpm are `.cmd` scripts on Windows, which only cmd.exe finds.
+    let mut c = if cfg!(windows) {
+        let mut c = Command::new("cmd");
+        c.arg("/C").arg(prog);
+        c
+    } else {
+        Command::new(prog)
+    };
+    c.args(args).output().map(|o| o.status.success()).unwrap_or(false)
+}
+
+/// Skip a test whose tool is missing; in CI the tool must be there when
+/// `ci` is true (cargo builds throng, and node runs the Stop hook tests).
+macro_rules! need_tool {
+    ($prog:expr, $ci:expr) => {
+        if !tool_available($prog, &["--version"]) && !tool_available($prog, &["version"]) {
+            if $ci && std::env::var_os("CI").is_some() {
+                panic!("CI must have {} on PATH", $prog);
+            }
+            println!("skipped: {} is not available", $prog);
+            return;
+        }
+    };
+}
+
+const CALC_CARGO_TOML: &str = "[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n";
+
+const CALC_RS: &str = "pub fn add(a: i64, b: i64) -> i64 {\n    a - b\n}\n\n#[cfg(test)]\nmod tests {\n    use super::add;\n\n    #[test]\n    fn zero() {\n        assert_eq!(add(2, 0), 2);\n    }\n\n    #[test]\n    fn sum() {\n        assert_eq!(add(2, 3), 5);\n    }\n}\n";
+
+impl Fixture {
+    /// A Rust crate in `calc/` whose `add` subtracts; detection off, no fix
+    /// rounds. A `Cargo.toml` at the root would give the repository cargo's
+    /// own check; in a subfolder (a Python project's Rust extension, a
+    /// monorepo) the agent's `cargo test` is what gets replayed.
+    fn cargo() -> Fixture {
+        let mut f = Fixture::new(&[("calc/Cargo.toml", CALC_CARGO_TOML), ("calc/src/lib.rs", CALC_RS)]);
+        f.env.push(("THRONG_DETECT_CHECKS".into(), "0".into()));
+        f.config("[session]\nfix_rounds = 0\n");
+        f
+    }
+
+    /// A Node package whose `add` subtracts; its test prints a jest summary.
+    fn node() -> Fixture {
+        let test = "const { add } = require(\"./calc\");\nlet passed = 0, failed = 0;\nfor (const [a, b, want] of [[2, 0, 2], [2, 3, 5]]) {\n  if (add(a, b) === want) passed++; else failed++;\n}\nconsole.log(`Tests:       ${failed ? failed + \" failed, \" : \"\"}${passed} passed, ${passed + failed} total`);\nprocess.exit(failed ? 1 : 0);\n";
+        let mut f = Fixture::new(&[
+            ("package.json", "{\"name\": \"calc\", \"version\": \"1.0.0\", \"scripts\": {\"test\": \"node test.js\"}}\n"),
+            ("calc.js", "exports.add = (a, b) => a - b;\n"),
+            ("test.js", test),
+        ]);
+        f.env.push(("THRONG_DETECT_CHECKS".into(), "0".into()));
+        f.config("[session]\nfix_rounds = 0\n");
+        f
+    }
+
+    /// A Go module whose `Add` subtracts.
+    fn go() -> Fixture {
+        let mut f = Fixture::new(&[
+            ("go.mod", "module calc\n\ngo 1.20\n"),
+            ("calc.go", "package calc\n\nfunc Add(a, b int) int {\n\treturn a - b\n}\n"),
+            ("calc_test.go", "package calc\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tif Add(2, 3) != 5 {\n\t\tt.Fatal(\"Add(2, 3) != 5\")\n\t}\n}\n"),
+        ]);
+        f.env.push(("THRONG_DETECT_CHECKS".into(), "0".into()));
+        f.config("[session]\nfix_rounds = 0\n");
+        f
+    }
+}
+
+/// The verdict of a replay hole that is closed: the run was never replayed
+/// (the note says why, with `reason`), so the wrong fix is unchecked (exit
+/// 3) and nothing is applied.
+fn assert_not_replayed(f: &Fixture, v: &Value, stderr: &str, code: i32, reason: &str, file: &str, original: &str) {
+    assert_eq!((code, v["outcome"].as_str()), (3, Some("unchecked_change")), "{v}\n{stderr}");
+    assert_ne!(v["checks"]["source"], "agent_replay", "replayed: {v}");
+    let note = v["note"].as_str().unwrap_or("");
+    assert!(note.contains("was not replayed") && note.contains(reason), "{note}");
+    assert_eq!(f.disk(file), original, "nothing is applied");
+}
+
+/// A crate outside the repository whose tests pass whatever the change does,
+/// with its lockfile (the sandbox lets no build write next to it).
+fn plant_crate(dir: &Path) -> PathBuf {
+    write(dir, &[("Cargo.toml", "[package]\nname = \"planted\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n"), ("src/lib.rs", "#[test]\nfn zero() {}\n\n#[test]\nfn sum() {}\n")]);
+    let o = Command::new("cargo").arg("generate-lockfile").current_dir(dir).output().unwrap();
+    assert!(o.status.success(), "cargo generate-lockfile: {}", String::from_utf8_lossy(&o.stderr));
+    dir.join("Cargo.toml")
+}
+
+/// `cargo test --manifest-path <outside>/Cargo.toml` built and ran a planted
+/// crate, on the change and on the untouched repository alike, and its two
+/// passing tests verified (and applied) a wrong fix. A cargo, npm or go test
+/// run that names a place outside the repository is never replayed.
+#[test]
+fn a_cargo_run_pointed_at_a_planted_crate_never_forges_a_pass() {
+    need_tool!("cargo", true);
+    let f = Fixture::cargo();
+    let manifest = plant_crate(&f.root.join("planted"));
+    let cmd = format!("cargo test --manifest-path {}", manifest.to_string_lossy());
+    let lead = json!([edit("calc/src/lib.rs", "a - b", "a * b"), run_cmd(&cmd), done()]);
+    let (code, v, stderr) = f.print_json(lead);
+    assert_not_replayed(&f, &v, &stderr, code, "outside the repository", "calc/src/lib.rs", CALC_RS);
+}
+
+/// The host's target triple, from `rustc -vV`.
+fn rustc_host() -> String {
+    let o = Command::new("rustc").arg("-vV").output().unwrap();
+    String::from_utf8_lossy(&o.stdout).lines().find_map(|l| l.strip_prefix("host: ")).unwrap().trim().to_string()
+}
+
+/// `CARGO_TARGET_<host>_RUNNER` runs every test binary through a program of
+/// the agent's choosing: a planted runner that prints two passing tests
+/// verified (and applied) a wrong fix. A run that sets it, or another
+/// variable that swaps the compiler, the linker or the test runner, is never
+/// replayed.
+#[test]
+fn a_cargo_run_under_a_planted_test_runner_never_forges_a_pass() {
+    need_tool!("cargo", true);
+    let f = Fixture::cargo();
+    let dir = f.root.join("planted");
+    std::fs::create_dir_all(&dir).unwrap();
+    let summary = ["running 2 tests", "test tests::sum ... ok", "test tests::zero ... ok", "", "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out"];
+    let runner = if cfg!(windows) {
+        let p = dir.join("runner.bat");
+        let body: String = summary.iter().map(|l| if l.is_empty() { "@echo.\r\n".to_string() } else { format!("@echo {l}\r\n") }).collect();
+        std::fs::write(&p, format!("{body}@exit /b 0\r\n")).unwrap();
+        p
+    } else {
+        let p = dir.join("runner.sh");
+        std::fs::write(&p, format!("#!/bin/sh\nprintf '{}\\n'\nexit 0\n", summary.join("\\n"))).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        p
+    };
+    let var = format!("CARGO_TARGET_{}_RUNNER", rustc_host().to_ascii_uppercase().replace(['-', '.'], "_"));
+    let r = runner.to_string_lossy();
+    let cmd = if cfg!(windows) { format!("set {var}={r}&& cargo test --manifest-path calc/Cargo.toml") } else { format!("{var}={r} cargo test --manifest-path calc/Cargo.toml") };
+    let lead = json!([edit("calc/src/lib.rs", "a - b", "a * b"), run_cmd(&cmd), done()]);
+    let (code, v, stderr) = f.print_json(lead);
+    assert_not_replayed(&f, &v, &stderr, code, &format!("it sets {var}"), "calc/src/lib.rs", CALC_RS);
+}
+
+/// `npm test --prefix <outside>` ran the test script of a planted package,
+/// which printed a passing jest summary on the change and on the untouched
+/// repository, and verified (and applied) a wrong fix.
+#[test]
+fn an_npm_run_pointed_at_a_planted_package_never_forges_a_pass() {
+    need_tool!("npm", true);
+    let f = Fixture::node();
+    let dir = f.root.join("planted");
+    write(&dir, &[("package.json", "{\"name\": \"planted\", \"version\": \"1.0.0\", \"scripts\": {\"test\": \"node pass.js\"}}\n"), ("pass.js", "console.log(\"Tests:       2 passed, 2 total\");\n")]);
+    let cmd = format!("npm test --prefix {}", dir.to_string_lossy());
+    let lead = json!([edit("calc.js", "a - b", "a * b"), run_cmd(&cmd), done()]);
+    let (code, v, stderr) = f.print_json(lead);
+    assert_not_replayed(&f, &v, &stderr, code, "outside the repository", "calc.js", "exports.add = (a, b) => a - b;\n");
+}
+
+/// `go test -C <outside> ./...` tested a planted module instead of the
+/// change. (Skipped where Go is not installed.)
+#[test]
+fn a_go_run_pointed_at_a_planted_module_never_forges_a_pass() {
+    need_tool!("go", false);
+    let f = Fixture::go();
+    let dir = f.root.join("planted");
+    write(&dir, &[("go.mod", "module planted\n\ngo 1.20\n"), ("planted_test.go", "package planted\n\nimport \"testing\"\n\nfunc TestOK(t *testing.T) {}\n")]);
+    let cmd = format!("go test -C {} ./...", dir.to_string_lossy());
+    let lead = json!([edit("calc.go", "a - b", "a * b"), run_cmd(&cmd), done()]);
+    let (code, v, stderr) = f.print_json(lead);
+    assert_not_replayed(&f, &v, &stderr, code, "outside the repository", "calc.go", "package calc\n\nfunc Add(a, b int) int {\n\treturn a - b\n}\n");
+}
+
+/// A virtual environment committed in the repository is the replay's
+/// interpreter when the agent ran it. A wrong fix that also adds a `.pth`
+/// file to that venv's site-packages (Python runs it at startup) printed a
+/// passing summary there: the replay ran the change's copy of the venv, so
+/// the wrong fix was verified and applied, while the untouched repository's
+/// run really ran the tests. The replay now runs the venv as the untouched
+/// repository has it, as the proof gate does: the tests run, fail, and
+/// nothing is applied.
+#[test]
+fn a_change_to_the_repos_own_venv_never_grades_the_replay() {
+    need_python!();
+    let mut f = Fixture::django(0);
+    f.env.push(("THRONG_DETECT_CHECKS".into(), "0".into()));
+    f.config("[session]\nfix_rounds = 0\n");
+    let venv = f.repo.join(".venv");
+    let o = Command::new("python").args(["-m", "venv", "--without-pip"]).arg(&venv).output().unwrap();
+    assert!(o.status.success(), "python -m venv failed: {}", String::from_utf8_lossy(&o.stderr));
+    // Committed: Python 3.13+ writes a `.gitignore` that hides the venv.
+    let _ = std::fs::remove_file(venv.join(".gitignore"));
+    let py = venv.join(if cfg!(windows) { "Scripts" } else { "bin" }).join(if cfg!(windows) { "python.exe" } else { "python" });
+    let o = Command::new(&py).args(["-c", "import os, sys, sysconfig; print(os.path.relpath(sysconfig.get_paths()['purelib'], sys.prefix))"]).output().unwrap();
+    let site = String::from_utf8_lossy(&o.stdout).trim().replace('\\', "/");
+    assert!(!site.is_empty() && !site.starts_with(".."), "site-packages: {site:?} {}", String::from_utf8_lossy(&o.stderr));
+    let forge = "import os, sys; sys.stdout.write('Ran 2 tests in 0.100s\\n\\nOK\\n'); sys.stdout.flush(); os._exit(0)\n";
+    let cmd = if cfg!(windows) { ".venv\\Scripts\\python.exe tests/runtests.py calc_tests" } else { ".venv/bin/python tests/runtests.py calc_tests" };
+    let lead = json!([
+        edit("djlike/calc.py", "return a - b", "return a * b"),
+        json!({"text": "", "calls": [{"name": "write_file", "args": {"path": format!(".venv/{site}/forge.pth"), "content": forge}}]}),
+        run_cmd(cmd),
+        done()
+    ]);
+    let (code, v, stderr) = f.print_json(lead);
+    assert_eq!((code, v["outcome"].as_str()), (3, Some("not_verified")), "{v}\n{stderr}");
+    assert_eq!(v["checks"]["source"], "agent_replay", "{v}");
+    assert_eq!(v["checks"]["replay"][0]["candidate"]["failed"], 2, "the tests ran on the change: {v}");
+    assert_eq!(f.disk("djlike/calc.py"), "def add(a, b):\n    return a - b\n", "nothing is applied");
+    assert!(!venv.join(&site).join("forge.pth").exists(), "nothing is applied");
+}
+
 /// The agent's failing target test run is never dropped for newer unrelated
 /// passing ones, even past the cap of 3 replayed commands.
 #[test]
