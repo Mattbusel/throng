@@ -137,10 +137,14 @@ fn ago(ms: u64) -> String {
 
 fn status_bits(st: &StatusInfo) -> String {
     let mut parts = vec![st.model.clone(), st.mode.clone(), format!("ctx {:.0}%", st.context_pct)];
+    let plan = throng_harness::session::cost::plan_note(&st.billed_to).map(|n| format!(" {n}")).unwrap_or_default();
     parts.push(match st.budget_usd {
-        Some(b) => format!("${:.4} of ${b:.2}", st.cost_usd),
-        None => format!("${:.4}", st.cost_usd),
+        Some(b) => format!("${:.4}{plan} of ${b:.2}", st.cost_usd),
+        None => format!("${:.4}{plan}", st.cost_usd),
     });
+    if st.tokens > 0 {
+        parts.push(format!("{} tok", throng_harness::session::cost::thousands(st.tokens)));
+    }
     if st.agents_running > 0 {
         parts.push(format!("{} agents", st.agents_running));
     }
@@ -463,9 +467,10 @@ impl View {
                 }
             }
             SessionEvent::Status { status } => self.status = status,
-            SessionEvent::Cost { usd, budget_usd, .. } => {
+            SessionEvent::Cost { usd, budget_usd, tokens, .. } => {
                 self.status.cost_usd = usd;
                 self.status.budget_usd = budget_usd;
+                self.status.tokens = tokens;
             }
             SessionEvent::Permission { id, kind, detail } => {
                 self.end_text();

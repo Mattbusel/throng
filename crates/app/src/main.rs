@@ -498,6 +498,8 @@ fn main() {
     });
     #[cfg(not(feature = "desktop"))]
     let gui_code: Option<i32> = None;
+    // `-p --json` ends every run with one JSON `result` line, errors before the turn included.
+    let json_result = cli.print.is_some() && cli.json;
     let code = if let Some(c) = gui_code {
         c
     } else {
@@ -511,6 +513,12 @@ fn main() {
                     None => None,
                 };
                 let mut model = cli.model.as_deref().and_then(throng_harness::session::config::ModelSpec::parse);
+                // The interactive session needs a terminal: without one, say so
+                // in one plain line and exit 2 instead of drawing to nobody.
+                if repl && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                    eprintln!("throng: stdin is not a terminal, so there is no session to open. Run one task without a terminal with: throng -p \"<goal>\" (add --json for a machine-readable result)");
+                    return Ok(throng_harness::session::verdict::EXIT_USAGE);
+                }
                 if cli.print.is_some() || repl {
                     if let Some(m) = setup::ensure_model(cli.repo.as_deref(), model.as_ref())? {
                         model = Some(m);
@@ -603,6 +611,9 @@ fn main() {
             match res {
                 Ok(c) => c,
                 Err(e) => {
+                    if json_result {
+                        println!("{}", headless::error_result(&format!("{e:#}"), 1, None));
+                    }
                     eprintln!("throng: {e:#}");
                     1
                 }

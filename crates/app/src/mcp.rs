@@ -180,7 +180,7 @@ fn tools() -> Value {
         },
         {
             "name": "throng_verify",
-            "description": "Run a repository's build and tests through the verification engine and return real results (exit codes, pass/fail counts, failing test names, output tails). Results are cached by content, so re-running unchanged code is instant, and a changed file re-runs only the test units that depend on it. Rust projects are understood natively; other languages via a throng.toml [check.NAME] run=... entry. Test processes run on a hidden desktop and cannot open windows.",
+            "description": "Run a repository's build and tests through the verification engine and return real results (exit codes, pass/fail counts, failing test names, output tails). Results are cached by content, so re-running unchanged code is instant, and a changed file re-runs only the test units that depend on it. Rust projects are understood natively; other languages via a throng.toml [check.NAME] run=... entry. Test processes run on a hidden desktop and cannot open windows. The result ends with a verdict (schema throng.verdict/1): verified_change when the checks pass on uncommitted changes, not_verified when they fail, no_change on a clean tree.",
             "inputSchema": {"type": "object", "required": ["repo"], "properties": {"repo": repo, "profile": {"type": "string", "description": "Check profile: test (default for Rust), check, clippy, fmt, build, or a throng.toml name."}}}
         },
         {
@@ -243,6 +243,45 @@ fn text(v: impl Into<String>) -> Value {
 
 fn error_text(v: impl Into<String>) -> Value {
     json!({"content": [{"type": "text", "text": v.into()}], "isError": true})
+}
+
+/// A tool result that reports an outcome: the text, then the verdict (schema
+/// `throng.verdict/1`) as a JSON text block and as structured content.
+fn with_verdict(mut result: Value, v: &throng_harness::session::verdict::Verdict) -> Value {
+    let vj = serde_json::to_value(v).unwrap_or(Value::Null);
+    if let Some(c) = result["content"].as_array_mut() {
+        c.push(json!({"type": "text", "text": json!({"verdict": vj}).to_string()}));
+    }
+    result["structuredContent"] = json!({"verdict": vj});
+    result
+}
+
+/// Files with uncommitted changes in a git repository (none outside git).
+fn uncommitted(repo: &std::path::Path) -> Vec<String> {
+    if !repo.join(".git").exists() {
+        return vec![];
+    }
+    let out = throng_harness::repo::git(repo, &["status", "--porcelain", "--untracked-files=all"]).unwrap_or_default();
+    out.lines().filter(|l| l.len() > 3).map(|l| l[3..].rsplit(" -> ").next().unwrap_or("").trim().trim_matches('"').to_string()).filter(|p| !p.is_empty()).collect()
+}
+
+/// The verdict of `throng_verify`: the repository as it stands is the change.
+/// Checks pass with uncommitted changes: verified_change; checks fail:
+/// not_verified; checks pass on a clean tree: no_change.
+fn verify_verdict(r: &throng_harness::events::CheckBrief, files: Vec<String>, duration_ms: u64) -> throng_harness::session::verdict::Verdict {
+    use throng_harness::session::verdict::{passes, Outcome, Verdict};
+    let (outcome, note) = if !passes(r) {
+        (Outcome::NotVerified, "the check fails on the repository as it stands")
+    } else if files.is_empty() {
+        (Outcome::NoChange, "the check passes; the working tree has no uncommitted changes")
+    } else {
+        (Outcome::VerifiedChange, "the check passes on the uncommitted changes")
+    };
+    let mut v = Verdict::new(outcome).with_check(r, &r.profile).with_note(note);
+    v.files_changed = files;
+    v.cost.billed_to = "local".into();
+    v.duration_ms = duration_ms;
+    v
 }
 
 fn clip(s: &str, n: usize) -> String {
@@ -427,11 +466,27 @@ async fn call(core: &Arc<Core>, name: &str, a: &Value) -> Result<Value> {
             let sw = core.swarm(s("id").as_deref()).ok_or_else(|| anyhow!("no such swarm"))?;
             let r = core.result(&sw.id).ok_or_else(|| anyhow!("swarm {} is still {}; use throng_status with wait_seconds", sw.id, sw.snapshot.lock().status))?;
             let patch = core.patch_text(&sw.id);
+            let verdict = {
+                use throng_harness::session::{cost, verdict};
+                let kind = sw.spec.provider.kind.clone();
+                let c = verdict::Cost {
+                    tokens_in: r.input_tokens,
+                    tokens_out: r.tokens.saturating_sub(r.input_tokens + r.cache_read_tokens),
+                    cache_read: r.cache_read_tokens,
+                    cache_write: 0,
+                    usd_list_equivalent: r.cost_usd,
+                    billed_to: cost::billed_to(&kind).to_string(),
+                };
+                let files = patch.as_deref().map(verdict::files_in_patch).unwrap_or_default();
+                let ok = r.status == "verified" && r.verified.as_ref().is_some_and(|v| v.ok);
+                verdict::for_swarm(ok, r.verified.as_ref(), files, c, &format!("{kind}/{}", sw.spec.provider.model), r.wall_ms)
+            };
             let v = json!({
                 "id": r.id, "status": r.status, "winner": r.winner, "verified_agents": r.verified_agents, "agents": r.agents,
                 "verified": r.verified, "applied": r.applied, "branch": r.branch, "wall_ms": r.wall_ms, "tokens": r.tokens, "cost_usd": r.cost_usd,
                 "summary": r.summary, "run_dir": r.run_dir,
                 "patch": patch.map(|p| clip(&p, 60_000)),
+                "verdict": verdict,
             });
             Ok(text(serde_json::to_string_pretty(&v)?))
         }
@@ -488,7 +543,9 @@ async fn call(core: &Arc<Core>, name: &str, a: &Value) -> Result<Value> {
         }
         "throng_verify" => {
             let repo = PathBuf::from(s("repo").ok_or_else(|| anyhow!("repo is required"))?);
+            let t0 = std::time::Instant::now();
             let r = core.engine_check(&repo, s("profile").as_deref(), "claude").await?;
+            let verdict = verify_verdict(&r, uncommitted(&repo), t0.elapsed().as_millis() as u64);
             let mut out = format!("{}\n", r.summary);
             for u in &r.units {
                 out.push_str(&format!(
@@ -508,7 +565,7 @@ async fn call(core: &Arc<Core>, name: &str, a: &Value) -> Result<Value> {
                     out.push_str(&format!("\n  output tail:\n{}", u.output_tail.lines().map(|l| format!("    {l}")).collect::<Vec<_>>().join("\n")));
                 }
             }
-            Ok(if r.ok { text(out) } else { error_text(out) })
+            Ok(with_verdict(if r.ok { text(out) } else { error_text(out) }, &verdict))
         }
         "throng_env" => Ok(text(serde_json::to_string_pretty(&core.env_info().await)?)),
         other => Err(anyhow!("unknown tool {other}")),
