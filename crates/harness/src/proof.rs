@@ -363,6 +363,101 @@ pub fn runner_for_command(cmd: &str, profile: &str) -> Option<Runner> {
     ok.then_some(r)
 }
 
+/// The profile name of a runner taken from the agent's replayed test
+/// commands ([`runner_for_replay`]). No project profile has this name, and
+/// nothing looks it up: Python proof tests run as commands ([`runner_argv`],
+/// `run_pytest`), and only Rust runners, which come from a project's own
+/// cargo profile, run through the engine's check.
+pub const REPLAY_PROFILE: &str = "agent_replay";
+
+/// The proof runner for a check made of the agent's replayed test commands
+/// (no configured check, and no detected one that could run): the first
+/// command the gate has a template for (pytest, unittest, Django's
+/// `tests/runtests.py`, sympy's `bin/test`). The runner keeps the command's
+/// interpreter and runner configuration (the runner script, Django's
+/// `--settings`, unittest's discovery folders) and drops its test selection
+/// (labels, `-k`, `-p` patterns, `--parallel`): proof tests run with the
+/// runner's narrowest selection of the proof file ([`runner_argv`]). Named
+/// unittest labels stay in the command only to mark it as a named run, which
+/// [`runner_argv`] runs by the proof module's own dotted name.
+/// None when no command has a template (`cargo test`, `npm test`, `go test`,
+/// `manage.py test`), and for a pytest, unittest or sympy command that runs
+/// from a subfolder (`cd sub && ...`): proof paths are relative to the
+/// repository root.
+pub fn runner_for_replay<'a>(commands: impl IntoIterator<Item = &'a str>) -> Option<Runner> {
+    commands.into_iter().find_map(replay_runner)
+}
+
+fn replay_runner(cmd: &str) -> Option<Runner> {
+    let r = runner_for_command(cmd, REPLAY_PROFILE)?;
+    let (toks, cd) = run_segment(cmd);
+    // The test segment's interpreter: never a `cd dir &&` or `NAME=value` before it.
+    let python = match r.kind {
+        RunnerKind::Pytest => python_command(&toks.join(" "))?,
+        _ => r.python.clone(),
+    };
+    let py = python.join(" ");
+    let dir = |d: &str| if d.is_empty() { ".".to_string() } else { d.trim_end_matches('/').to_string() };
+    let canonical = match r.kind {
+        // `script()` already resolves `cd tests && python runtests.py`; an
+        // interpreter path relative to that folder moves to the root too.
+        RunnerKind::DjangoRuntests => {
+            let script = r.script()?;
+            let py = match (cd.as_deref().filter(|d| !d.is_empty() && *d != "."), python.split_last()) {
+                (Some(d), Some((exe, wrap))) => wrap.iter().cloned().chain([rebase(d, exe)]).collect::<Vec<_>>().join(" "),
+                _ => py,
+            };
+            match flag_value(&toks, &["--settings"]) {
+                Some(s) => format!("{py} {script} --settings={s}"),
+                None => format!("{py} {script}"),
+            }
+        }
+        _ if cd.as_deref().is_some_and(|d| !d.is_empty() && d != ".") => return None,
+        RunnerKind::SympyBinTest => format!("{py} {}", r.script()?),
+        RunnerKind::Unittest => match r.discover() {
+            Some((start, top)) => match top {
+                Some(t) => format!("{py} -m unittest discover -s {} -t {}", dir(&start), dir(&t)),
+                None => format!("{py} -m unittest discover -s {}", dir(&start)),
+            },
+            // Named tests (`python -m unittest tests.test_calc`): the proof
+            // module runs by its own dotted name, never the agent's labels.
+            None => toks.join(" "),
+        },
+        RunnerKind::Pytest => format!("{py} -m pytest"),
+        _ => return None,
+    };
+    runner_for_command(&canonical, REPLAY_PROFILE).filter(|c| c.kind == r.kind && c.lang == Lang::Python)
+}
+
+/// A replayed command that starts a runner the gate has a template for
+/// (pytest, unittest, sympy's `bin/test`) from a subfolder (`cd sub &&
+/// python -m pytest`), which [`runner_for_replay`] skips: proof paths are
+/// relative to the repository root.
+pub fn replay_in_subfolder(cmd: &str) -> bool {
+    runner_for_command(cmd, REPLAY_PROFILE).is_some() && replay_runner(cmd).is_none() && run_segment(cmd).1.is_some_and(|d| !d.is_empty() && d != ".")
+}
+
+/// `path`, relative to the folder `dir`, as a path relative to the
+/// repository root: `../venv/bin/python` under `tests` is `venv/bin/python`.
+/// A bare name (found on PATH) and an absolute path stay as they are.
+fn rebase(dir: &str, path: &str) -> String {
+    let p = path.replace('\\', "/");
+    if !p.contains('/') || p.starts_with('/') || p.starts_with('~') || p.chars().nth(1) == Some(':') {
+        return path.to_string();
+    }
+    let mut out: Vec<&str> = dir.split('/').filter(|s| !s.is_empty() && *s != ".").collect();
+    for seg in p.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." if out.last().is_some_and(|l| *l != "..") => {
+                out.pop();
+            }
+            s => out.push(s),
+        }
+    }
+    out.join("/")
+}
+
 /// The interpreter part of a pytest check command: `python -m pytest -q` ->
 /// `python`; `uv run pytest -q` -> `uv run python`; `.venv/bin/python -m
 /// pytest` -> `.venv/bin/python`. None when the command does not run pytest.
@@ -1992,6 +2087,69 @@ mod tests {
         assert!(runner_config_files(&named).is_empty());
         assert_eq!(runner_argv(&named, "tests/test_throng_proof_0.py", &["T.test_a".into()]).last().unwrap(), "tests.test_throng_proof_0.T.test_a");
         assert!(!runner_env(&named).iter().any(|(k, _)| k == "PYTHONPATH"));
+    }
+
+    /// A replayed agent command gives the proof runner its interpreter and
+    /// runner configuration, never its test selection: the proof file runs
+    /// alone, whatever labels, `-k` or patterns the agent's run used.
+    #[test]
+    fn runners_from_replayed_commands_keep_no_test_selection() {
+        let file = "tests/queries/test_throng_proof_0.py";
+        let dj = runner_for_replay(["python tests/runtests.py --settings=test_sqlite --parallel 4 -k exclude queries.test_q basic 2>&1 | tail -30"]).unwrap();
+        assert_eq!((dj.kind, dj.profile.as_str(), dj.command.as_str()), (RunnerKind::DjangoRuntests, REPLAY_PROFILE, "python tests/runtests.py --settings=test_sqlite"));
+        assert_eq!(runner_argv(&dj, file, &[]), ["python", "-B", "tests/runtests.py", "--parallel", "1", "-v", "2", "--settings", "test_sqlite", "queries.test_throng_proof_0"]);
+        let cd = runner_for_replay(["cd tests && PYTHONPATH=.. python runtests.py queries"]).unwrap();
+        assert_eq!((cd.python.clone(), cd.script()), (vec!["python".to_string()], Some("tests/runtests.py".to_string())));
+        assert_eq!(runner_argv(&cd, file, &["T.test_a".into()])[7..], ["queries.test_throng_proof_0.T.test_a"]);
+        // An interpreter path relative to the `cd` folder: the proof runs from the root.
+        for (cmd, py) in [
+            ("cd tests && ../.venv/bin/python runtests.py queries", ".venv/bin/python"),
+            ("cd tests && ..\\.venv\\Scripts\\python.exe runtests.py queries", ".venv/Scripts/python.exe"),
+            ("cd tests && ./py/python3 runtests.py", "tests/py/python3"),
+            ("cd tests && ../../envs/t/bin/python runtests.py", "../envs/t/bin/python"),
+            ("cd tests && C:/envs/t/python.exe runtests.py", "C:/envs/t/python.exe"),
+            ("cd tests && python3 runtests.py", "python3"),
+        ] {
+            let r = runner_for_replay([cmd]).unwrap();
+            assert_eq!((r.python.join(" "), r.script()), (py.to_string(), Some("tests/runtests.py".to_string())), "{cmd}");
+        }
+        assert_eq!(runner_for_replay(["cd tests && uv run ../venv/python runtests.py"]).unwrap().python, ["uv", "run", "venv/python"]);
+        let sy = runner_for_replay(["python bin/test sympy/core/tests/test_basic.py -k test_subs --timeout 60"]).unwrap();
+        assert_eq!((sy.kind, sy.command.as_str()), (RunnerKind::SympyBinTest, "python bin/test"));
+        assert_eq!(runner_argv(&sy, "sympy/core/tests/test_throng_proof_0.py", &[]), ["python", "-B", "bin/test", "-v", "sympy/core/tests/test_throng_proof_0.py"]);
+        let ut = runner_for_replay(["python -m unittest discover -s tests -t . -p \"test_calc*.py\" -k sum"]).unwrap();
+        assert_eq!(ut.command, "python -m unittest discover -s tests -t .");
+        assert_eq!(runner_argv(&ut, "tests/test_throng_proof_0.py", &[]), ["python", "-B", "-m", "unittest", "discover", "-v", "-s", "tests", "-t", ".", "-p", "test_throng_proof_0.py"]);
+        let named = runner_for_replay(["cd . && python -m unittest tests.test_calc.AddTests.test_sum 2>&1 | tail -3"]).unwrap();
+        assert_eq!((named.python.clone(), named.discover()), (vec!["python".to_string()], None));
+        assert_eq!(runner_argv(&named, "tests/test_throng_proof_0.py", &[]), ["python", "-B", "-m", "unittest", "-v", "tests.test_throng_proof_0"]);
+        let py = runner_for_replay(["PYTHONPATH=src python -m pytest tests/test_calc.py::test_sum -k sum -x 2>&1 | tail -5"]).unwrap();
+        assert_eq!((py.kind, py.python.clone(), py.command.as_str()), (RunnerKind::Pytest, vec!["python".to_string()], "python -m pytest"));
+        let uv = runner_for_replay(["uv run pytest -q tests/test_calc.py"]).unwrap();
+        assert_eq!(uv.python, ["uv", "run", "python"]);
+        // The first replayed command with a template decides.
+        let first = runner_for_replay(["npm test", "python bin/test sympy/core", "python -m pytest"]).unwrap();
+        assert_eq!(first.kind, RunnerKind::SympyBinTest);
+        // No template: skipped cleanly. A Rust repository's proof runner comes
+        // from its own cargo profile, never from a replayed `cargo test`.
+        for none in [
+            "cargo test",
+            "cargo test -p calc",
+            "npm test",
+            "go test ./...",
+            "python manage.py test app",
+            "python -m django test app",
+            "python runtests.py",
+            "cd sub && python -m pytest",
+            "cd sub && python -m unittest",
+            "cd sub && python bin/test",
+        ] {
+            assert!(runner_for_replay([none]).is_none(), "{none}");
+            // Only a templated runner started in a subfolder is skipped for that reason.
+            assert_eq!(replay_in_subfolder(none), none.starts_with("cd sub"), "{none}");
+        }
+        assert!(!replay_in_subfolder("cd . && python -m pytest") && !replay_in_subfolder("cd tests && python runtests.py"));
+        assert!(runner_for_replay(std::iter::empty()).is_none());
     }
 
     #[test]
