@@ -10,7 +10,10 @@
 //!   pytest.
 //!
 //! "No pytest" is real: those runs put a fresh virtual environment without
-//! pytest first on PATH.
+//! pytest first on PATH. The Django-like package is "installed" the way a
+//! SWE-bench checkout installs Django (editable, pointing at the user's
+//! checkout): PYTHONPATH names the repository, and its runtests.py, like
+//! Django's, does not add the repository to sys.path itself.
 
 use serde_json::{json, Value};
 use std::io::Read;
@@ -41,19 +44,19 @@ macro_rules! need_python {
 
 const DJANGO_RUNTESTS: &str = r#"import os, sys, unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 labels = [a for a in sys.argv[1:] if not a.startswith("-") and not a.isdigit()]
 loader = unittest.TestLoader()
 suite = unittest.TestSuite()
 for start in ([os.path.join(HERE, l) for l in labels] or [HERE]):
     suite.addTests(loader.discover(start, pattern="tests.py", top_level_dir=HERE))
-print("Testing against djlike installed in", os.path.dirname(HERE))
+import djlike
+print("Testing against djlike installed in", os.path.dirname(os.path.abspath(djlike.__file__)))
 result = unittest.TextTestRunner(verbosity=1).run(suite)
 sys.exit(0 if result.wasSuccessful() else 1)
 "#;
 
-const DJANGO_TESTS: &str = "import unittest\n\nfrom djlike.calc import add\n\n\nclass AddTests(unittest.TestCase):\n    def test_zero(self):\n        self.assertEqual(add(2, 0), 2)\n";
+const DJANGO_TESTS: &str = "import unittest\n\nfrom djlike.calc import add\n\n\nclass AddTests(unittest.TestCase):\n    def test_zero(self):\n        self.assertEqual(add(2, 0), 2)\n\n    def test_sum(self):\n        self.assertEqual(add(2, 3), 5)\n";
 
 const SYMPY_BIN_TEST: &str = r#"#!/usr/bin/env python
 import importlib, os, sys, time, traceback
@@ -144,7 +147,11 @@ impl Fixture {
             files.push((format!("djlike/static/extra{i}.js"), "// js\n".into()));
         }
         let refs: Vec<(&str, &str)> = files.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
-        Fixture::new(&refs)
+        let mut f = Fixture::new(&refs);
+        // Installed in editable mode: the package resolves to the user's checkout.
+        let repo = f.repo.to_string_lossy().to_string();
+        f.env.push(("PYTHONPATH".into(), repo));
+        f
     }
 
     fn sympy() -> Fixture {
@@ -304,7 +311,7 @@ fn django_like_detection_picks_runtests() {
     assert_eq!((code, v["outcome"].as_str()), (0, Some("verified_change")), "{v}\n{stderr}");
     assert_eq!(v["checks"]["source"], "detected");
     assert_eq!(v["checks"]["command"], "python tests/runtests.py --settings=test_sqlite --parallel 1");
-    assert_eq!((v["checks"]["passed"].as_u64(), v["checks"]["failed"].as_u64()), (Some(1), Some(0)), "{v}");
+    assert_eq!((v["checks"]["passed"].as_u64(), v["checks"]["failed"].as_u64()), (Some(2), Some(0)), "{v}");
     assert!(!v.to_string().contains("npm") && !v.to_string().contains("eslint"), "{v}");
 }
 
@@ -321,8 +328,9 @@ fn django_like_replays_the_agents_runtests_when_detection_is_off() {
     assert_eq!(v["checks"]["source"], "agent_replay");
     assert_eq!(v["checks"]["command"], "python tests/runtests.py calc_tests");
     assert_eq!(v["checks"]["replay"][0]["runner"], "django_runtests");
-    assert_eq!(v["checks"]["replay"][0]["candidate"]["passed"], 1);
-    assert_eq!(v["checks"]["replay"][0]["base"]["passed"], 1, "the base run is recorded");
+    // The slot's code is tested, not the installed (user's) copy: test_sum passes only with the change.
+    assert_eq!(v["checks"]["replay"][0]["candidate"]["passed"], 2, "{v}");
+    assert_eq!((v["checks"]["replay"][0]["base"]["passed"].as_u64(), v["checks"]["replay"][0]["base"]["failed"].as_u64()), (Some(1), Some(1)), "the base run is recorded: {v}");
     assert!(!v.to_string().contains("eslint"), "{v}");
 }
 
@@ -353,7 +361,7 @@ fn django_like_replay_fails_a_change_that_breaks_the_agents_test() {
     let (code, v, stderr) = f.print_json(lead);
     assert_eq!((code, v["outcome"].as_str()), (3, Some("not_verified")), "{v}\n{stderr}");
     assert_eq!(v["checks"]["source"], "agent_replay");
-    assert_eq!(v["checks"]["replay"][0]["candidate"]["failed"], 1, "{v}");
+    assert_eq!(v["checks"]["replay"][0]["candidate"]["failed"], 2, "{v}");
     assert!(v["note"].as_str().unwrap_or("").contains("does not pass on the change"), "{v}");
     let calc = std::fs::read_to_string(f.repo.join("djlike").join("calc.py")).unwrap();
     assert!(calc.contains("a - b"), "nothing is applied: {calc}");

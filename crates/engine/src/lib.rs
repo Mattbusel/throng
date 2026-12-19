@@ -1673,6 +1673,7 @@ impl Engine {
                 self.emit(EngineEvent::JobPhase { job: id, phase: "command".into() });
                 let offline = self.inner.cfg.offline && !*network;
                 let mut env = self.job_env(slot, offline, threads);
+                env.push(slot_python_path(&slot.src));
                 env.extend(extra.iter().cloned());
                 if *link_deps {
                     link_dependency_dirs(&job.project.base.root, &slot.src);
@@ -1710,7 +1711,10 @@ impl Engine {
             Payload::Check { units } => {
                 let profile = job.project.profile(&job.shared.lock().profile).cloned();
                 let Some(profile) = profile else { return (false, 0) };
-                let env = self.job_env(slot, self.inner.cfg.offline, threads);
+                let mut env = self.job_env(slot, self.inner.cfg.offline, threads);
+                if !job.project.is_configured(&profile.name) {
+                    env.push(slot_python_path(&slot.src));
+                }
                 obj.set_sandbox(self.job_sandbox(&job.project, slot, self.inner.cfg.offline, false).await);
                 if profile.rust_test && job.project.model().is_some() {
                     self.execute_rust_test(job, slot, obj, units, &env, &cancel, &agent, id).await
@@ -2181,6 +2185,23 @@ pub fn offline_env() -> Vec<(String, String)> {
 }
 
 /// Commands are run through the platform shell so agents can use pipes.
+/// `PYTHONPATH` for a job in a slot: the slot's tree (and its `src/` folder)
+/// before anything else. A package installed in editable mode points at the
+/// user's checkout; without this, `python tests/runtests.py` or `python
+/// bin/x` in the slot would import the user's files instead of the version
+/// being checked. `python -m ...` already puts the slot first.
+pub fn slot_python_path(src: &Path) -> (String, String) {
+    let mut paths = vec![src.to_path_buf()];
+    if src.join("src").is_dir() {
+        paths.push(src.join("src"));
+    }
+    if let Some(prev) = std::env::var_os("PYTHONPATH") {
+        paths.extend(std::env::split_paths(&prev).filter(|p| !p.as_os_str().is_empty()));
+    }
+    let joined = std::env::join_paths(paths).map(|j| j.to_string_lossy().to_string()).unwrap_or_else(|_| src.to_string_lossy().to_string());
+    ("PYTHONPATH".to_string(), joined)
+}
+
 fn shell_argv(argv: &[String]) -> (String, Vec<String>) {
     if argv.len() == 1 {
         if cfg!(windows) {
