@@ -202,19 +202,31 @@ pub fn collect(data_dir: &Path, opts: &Options) -> Result<Report> {
     rep.entries.sort_by(|a, b| a.last_used.cmp(&b.last_used).then_with(|| a.name.cmp(&b.name)));
     // Earlier trash first: it is already evicted.
     let trash = projects.join(TRASH);
-    let (tb, done) = dir_size(&trash, opts.deadline);
-    rep.timed_out |= !done;
-    let mut total = tb;
-    rep.trash_bytes = tb;
+    let mut total = 0u64;
     let mut freed = 0u64;
-    if !opts.dry_run && tb > 0 {
-        if remove_bounded(&trash, opts.deadline) {
-            freed += tb;
-            rep.trash_bytes = 0;
-        } else {
-            // Cut short: what is left is deleted next run. Measuring it now
-            // would walk it again past the bound.
-            rep.timed_out = true;
+    if opts.deadline.is_some() && !opts.dry_run {
+        // A time-bounded run deletes the trash without walking it to measure
+        // it first: on a big trash (a deletion cut short leaves the rest
+        // there) that walk alone could use the whole bound and leave no time
+        // to delete. The bytes are counted as they go. What is left is
+        // deleted next run and does not count against the cap here: it is
+        // already evicted, so it never makes this run evict another folder.
+        let (gone, bytes) = remove_counted(&trash, opts.deadline);
+        total += bytes;
+        freed += bytes;
+        rep.timed_out |= !gone;
+    } else {
+        let (tb, done) = dir_size(&trash, opts.deadline);
+        rep.timed_out |= !done;
+        total += tb;
+        rep.trash_bytes = tb;
+        if !opts.dry_run && tb > 0 {
+            if remove_bounded(&trash, opts.deadline) {
+                freed += tb;
+                rep.trash_bytes = 0;
+            } else {
+                rep.timed_out = true;
+            }
         }
     }
     // Measure, oldest-measured first (never measured comes first), least
@@ -582,8 +594,31 @@ pub fn remove_bounded(dir: &Path, deadline: Option<Instant>) -> bool {
     if deadline.is_none() && (std::fs::remove_dir_all(dir).is_ok() || !dir.exists()) {
         return true;
     }
+    remove_counted(dir, deadline).0
+}
+
+/// [`remove_bounded`], also counting the bytes of the files it deletes (on
+/// Unix a hard-linked file counts only when its last link goes, like
+/// [`dir_size`]).
+pub fn remove_counted(dir: &Path, deadline: Option<Instant>) -> (bool, u64) {
     let mut n = 0u64;
-    fn walk(d: &Path, deadline: Option<Instant>, n: &mut u64) -> bool {
+    let mut bytes = 0u64;
+    fn file_bytes(e: &std::fs::DirEntry) -> u64 {
+        let Ok(m) = e.metadata() else { return 0 };
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if m.nlink() > 1 {
+                return 0;
+            }
+        }
+        if m.is_file() {
+            m.len()
+        } else {
+            0
+        }
+    }
+    fn walk(d: &Path, deadline: Option<Instant>, n: &mut u64, bytes: &mut u64) -> bool {
         let Ok(rd) = std::fs::read_dir(d) else { return !d.exists() };
         for e in rd.flatten() {
             *n += 1;
@@ -593,30 +628,36 @@ pub fn remove_bounded(dir: &Path, deadline: Option<Instant>) -> bool {
             let p = e.path();
             let Ok(ft) = e.file_type() else { continue };
             if ft.is_dir() && !ft.is_symlink() {
-                if !walk(&p, deadline, n) {
+                if !walk(&p, deadline, n, bytes) {
                     return false;
                 }
                 let _ = std::fs::remove_dir(&p);
-            } else if std::fs::remove_file(&p).is_err() {
-                // A directory link (Windows junction or symlink) or a read-only file.
-                if std::fs::remove_dir(&p).is_err() {
+            } else {
+                // A file's bytes count once it is gone (a link's never do).
+                let b = file_bytes(&e);
+                if std::fs::remove_file(&p).is_ok() {
+                    *bytes += b;
+                } else if std::fs::remove_dir(&p).is_err() {
+                    // A directory link (Windows junction or symlink) or a read-only file.
                     if let Ok(m) = std::fs::symlink_metadata(&p) {
                         let mut perm = m.permissions();
                         #[allow(clippy::permissions_set_readonly_false)]
                         perm.set_readonly(false);
                         let _ = std::fs::set_permissions(&p, perm);
-                        let _ = std::fs::remove_file(&p);
+                        if std::fs::remove_file(&p).is_ok() {
+                            *bytes += b;
+                        }
                     }
                 }
             }
         }
         true
     }
-    if !walk(dir, deadline, &mut n) {
-        return false;
+    if !walk(dir, deadline, &mut n, &mut bytes) {
+        return (false, bytes);
     }
     let _ = std::fs::remove_dir(dir);
-    !dir.exists()
+    (!dir.exists(), bytes)
 }
 
 #[cfg(test)]
@@ -784,6 +825,42 @@ mod tests {
         let r = collect(data, &Options { deadline: None, ..opts() }).unwrap();
         assert_eq!(r.evicted().count(), 0);
         assert_eq!(r.before_bytes, 2000);
+    }
+
+    /// F3, a variant: an earlier run's deletion was cut short, so the trash is
+    /// big (an evicted build folder can take longer than the bound to delete).
+    /// A time-bounded run spends its time deleting the trash, not walking it to
+    /// measure it (that walk alone could use the whole bound), and what is left
+    /// of it never makes the run evict a folder the cap does not call for: the
+    /// trash is already evicted. Before, the trash was measured first and
+    /// counted against the cap, so a run evicted a warm folder (A here) while
+    /// the folders left were well under the cap.
+    #[test]
+    fn leftover_trash_never_evicts_a_folder_under_the_cap() {
+        let t = tempfile::tempdir().unwrap();
+        let data = t.path();
+        let pr = data.join("projects");
+        for i in 0..2000 {
+            put(&pr.join(TRASH).join(format!("{A}-1")).join(format!("f{i}")), 1000);
+        }
+        for (name, ago) in [(B, 200), (C, 100)] {
+            put(&pr.join(name).join("slots/0/target/x.bin"), 1000);
+            std::fs::write(lock_path(&pr, name), b"").unwrap();
+            age(&lock_path(&pr, name), ago);
+        }
+        let opts = || Options { max_bytes: 2500, dry_run: false, deadline: Some(Instant::now()), own_instance: None };
+        let r = collect(data, &opts()).unwrap();
+        assert_eq!(r.evicted().count(), 0, "evicted {:?} with 2,000 bytes of folders under a 2,500-byte cap", r.evicted().map(|e| &e.name).collect::<Vec<_>>());
+        assert!(r.freed_bytes > 0, "the run deleted part of the trash first");
+        assert!(r.timed_out && pr.join(TRASH).exists());
+        let mut runs = 1;
+        while pr.join(TRASH).exists() && runs < 30 {
+            let r = collect(data, &opts()).unwrap();
+            assert_eq!(r.evicted().count(), 0, "run {runs}");
+            runs += 1;
+        }
+        assert!(!pr.join(TRASH).exists(), "the trash is gone after {runs} short runs");
+        assert!(pr.join(B).exists() && pr.join(C).exists());
     }
 
     /// THRONG_HOME or --data-dir pointed at a folder that has a projects/ of

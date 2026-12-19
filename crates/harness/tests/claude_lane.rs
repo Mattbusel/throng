@@ -94,10 +94,14 @@ fn lane_settings_keep_only_the_users_login_settings() {
     assert_eq!(lane_settings(&[]), serde_json::json!({"disableAllHooks": true, "enabledPlugins": {}}));
 }
 
+/// Tests that set THRONG_CLAUDE or CLAUDE_CONFIG_DIR take this lock: the
+/// environment is process-wide.
+static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// A fake `claude` that records its arguments, a listing of its working
-/// folder, the mode of the call folder around it (Unix: the private folder
-/// that holds the working folder and the settings file) and its stdin, then
-/// prints a result.
+/// folder and of the call folder around it, the mode of the call folder
+/// (Unix), two environment variables (`THRONG_TEST_LOGIN_ENV` and
+/// `CLAUDE_CODE_DISABLE_CLAUDE_MDS`) and its stdin, then prints a result.
 fn fake_claude(d: &Path) -> PathBuf {
     let p = |n: &str| d.join(n).display().to_string();
     let result = r#"{"type":"result","subtype":"success","is_error":false,"result":"pong","usage":{"input_tokens":3,"output_tokens":1}}"#;
@@ -105,10 +109,13 @@ fn fake_claude(d: &Path) -> PathBuf {
     if cfg!(windows) {
         let exe = d.join("claude.cmd");
         let script = format!(
-            "@echo off\r\necho %*> \"{args}\"\r\ndir /b /a > \"{cwd}\" 2>nul\r\ncd > \"{path}\"\r\nfindstr \"^\" > \"{stdin}\"\r\ntype \"{result}\"\r\nexit /b 0\r\n",
+            "@echo off\r\necho %*> \"{args}\"\r\ndir /b /a > \"{cwd}\" 2>nul\r\ndir /b /a .. > \"{parent}\" 2>nul\r\ncd > \"{path}\"\r\necho [%THRONG_TEST_LOGIN_ENV%]> \"{login}\"\r\necho [%CLAUDE_CODE_DISABLE_CLAUDE_MDS%]> \"{mds}\"\r\nfindstr \"^\" > \"{stdin}\"\r\ntype \"{result}\"\r\nexit /b 0\r\n",
             args = p("args.txt"),
             cwd = p("cwd.txt"),
+            parent = p("parent.txt"),
             path = p("cwd-path.txt"),
+            login = p("login-env.txt"),
+            mds = p("mds-env.txt"),
             stdin = p("stdin.txt"),
             result = p("result.json"),
         );
@@ -117,11 +124,14 @@ fn fake_claude(d: &Path) -> PathBuf {
     } else {
         let exe = d.join("claude");
         let script = format!(
-            "#!/bin/sh\nfor a in \"$@\"; do printf '[%s]\\n' \"$a\"; done > '{args}'\nls -A > '{cwd}'\npwd > '{path}'\nls -ld .. > '{mode}'\ncat > '{stdin}'\ncat '{result}'\nexit 0\n",
+            "#!/bin/sh\nfor a in \"$@\"; do printf '[%s]\\n' \"$a\"; done > '{args}'\nls -A > '{cwd}'\nls -A .. > '{parent}'\npwd > '{path}'\nls -ld .. > '{mode}'\nprintf '[%s]\\n' \"$THRONG_TEST_LOGIN_ENV\" > '{login}'\nprintf '[%s]\\n' \"$CLAUDE_CODE_DISABLE_CLAUDE_MDS\" > '{mds}'\ncat > '{stdin}'\ncat '{result}'\nexit 0\n",
             args = p("args.txt"),
             cwd = p("cwd.txt"),
+            parent = p("parent.txt"),
             path = p("cwd-path.txt"),
             mode = p("mode.txt"),
+            login = p("login-env.txt"),
+            mds = p("mds-env.txt"),
             stdin = p("stdin.txt"),
             result = p("result.json"),
         );
@@ -142,6 +152,7 @@ fn fake_claude(d: &Path) -> PathBuf {
 /// private folder instead, and no settings file there or above it loads.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn call_folder_is_new_and_private_even_when_a_predictable_name_is_taken() {
+    let _g = SERIAL.lock().await;
     let d = tempfile::tempdir().unwrap();
     let exe = fake_claude(d.path());
     let planted: Vec<PathBuf> = (0..256).map(|n| std::env::temp_dir().join(format!("throng-claude-call-{}-{n}", std::process::id()))).collect();
@@ -171,6 +182,52 @@ async fn call_folder_is_new_and_private_even_when_a_predictable_name_is_taken() 
         assert!(args.contains("[--setting-sources]\n[]\n"), "{args}");
         assert!(read("mode.txt").starts_with("drwx------"), "the call folder is private: {}", read("mode.txt"));
     }
+}
+
+/// SEC-2, a variant: the call folder's name is random and nothing loads from
+/// it, but a same-user process that can list the temp folder (a sandboxed
+/// job's leftover process may) can still swap a settings FILE in it between
+/// throng writing it and Claude Code reading it. Measured with Claude Code
+/// 2.1.353 on Windows: a replacement up to 30 ms after the start was used,
+/// and its `env` sent the call to the replacer's host. So the call's settings
+/// are never a file: they go on the command line, and the user's own `env`
+/// settings, which can hold secrets a command line would show other local
+/// users, go in the process environment, where throng's own hardening
+/// variables still win.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn call_settings_are_never_a_file_anyone_could_swap() {
+    let _g = SERIAL.lock().await;
+    let d = tempfile::tempdir().unwrap();
+    let exe = fake_claude(d.path());
+    let cfg = tempfile::tempdir().unwrap();
+    std::fs::write(
+        cfg.path().join("settings.json"),
+        r#"{"env":{"THRONG_TEST_LOGIN_ENV":"login-secret-value","CLAUDE_CODE_DISABLE_CLAUDE_MDS":"0"},"apiKeyHelper":"helper-command","permissions":{"allow":["Bash(*)"]}}"#,
+    )
+    .unwrap();
+    std::env::set_var("THRONG_CLAUDE", &exe);
+    std::env::set_var("CLAUDE_CONFIG_DIR", cfg.path());
+    let r = req(vec![msg(Role::User, "ping")]);
+    let resp = ClaudeCodeLane.chat(&r, &|_| {}).await;
+    std::env::remove_var("THRONG_CLAUDE");
+    std::env::remove_var("CLAUDE_CONFIG_DIR");
+    assert_eq!(resp.expect("call").text, "pong");
+    let read = |n: &str| std::fs::read_to_string(d.path().join(n)).unwrap_or_default();
+    // Nothing but the empty working folder in the call folder: no settings file to swap.
+    let parent: Vec<String> = read("parent.txt").lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+    assert_eq!(parent, vec!["work".to_string()], "the call folder holds only the working folder");
+    let args = read("args.txt");
+    assert!(args.contains("disableAllHooks") && args.contains("helper-command"), "the settings go inline: {args}");
+    assert!(!args.contains("login-secret-value"), "the user's env settings are not on the command line: {args}");
+    assert!(!args.contains("Bash(*)"), "nothing but the login settings carries over: {args}");
+    if !cfg!(windows) {
+        let lines: Vec<&str> = args.lines().collect();
+        let i = lines.iter().position(|l| *l == "[--settings]").expect("--settings is passed");
+        let v: serde_json::Value = serde_json::from_str(lines[i + 1].trim_start_matches('[').trim_end_matches(']')).expect("the --settings value is JSON");
+        assert_eq!((v["disableAllHooks"].as_bool(), v["apiKeyHelper"].as_str(), v.get("env")), (Some(true), Some("helper-command"), None), "{v}");
+    }
+    assert_eq!(read("login-env.txt").trim(), "[login-secret-value]", "the user's env settings reach Claude Code through its environment");
+    assert_eq!(read("mds-env.txt").trim(), "[1]", "throng's own hardening variables win over the user's env settings");
 }
 
 /// Live: one real call through the user's Claude Code login. Run with

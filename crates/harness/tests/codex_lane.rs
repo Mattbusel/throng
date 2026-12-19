@@ -77,6 +77,10 @@ enum FakeExec<'a> {
     /// most about 30 s, so a test run without the fix leaves nothing running
     /// for long. The fake writes its working folder to `cwd-path.txt`.
     SpawnChild,
+    /// A Codex that has no such command-line flag at all: any exec that
+    /// passes it fails the way clap does ("unexpected argument '<flag>'
+    /// found"). Each exec appends a line to `execs.txt`.
+    NoFlag(&'a str),
 }
 
 struct Fake {
@@ -107,10 +111,11 @@ impl Fake {
             FakeLogin::None => Ok(fixed("Not logged in", 1)),
             FakeLogin::WhenMarked => Err(()),
         };
-        let (events, reject, hang, spawn) = match exec {
-            FakeExec::Replay { events, reject } => (events.to_string(), reject, false, false),
-            FakeExec::Hang => (String::new(), None, true, false),
-            FakeExec::SpawnChild => (String::new(), None, false, true),
+        let (events, reject, hang, spawn, no_flag) = match exec {
+            FakeExec::Replay { events, reject } => (events.to_string(), reject, false, false, None),
+            FakeExec::Hang => (String::new(), None, true, false, None),
+            FakeExec::SpawnChild => (String::new(), None, false, true, None),
+            FakeExec::NoFlag(flag) => (String::new(), None, false, false, Some(flag)),
         };
         std::fs::write(d.join("events.jsonl"), events).unwrap();
         let exe = if cfg!(windows) {
@@ -120,7 +125,13 @@ impl Fake {
             };
             let reject = reject.map(|f| format!("echo %* | findstr /C:\"--disable {f}\" >nul && (echo Error: Unknown feature flag: {f} 1>&2& exit /b 1)\r\n")).unwrap_or_default();
             // `goto spin` loops inside cmd itself, so killing the fake leaves nothing behind.
-            let exec_cmd = if hang {
+            let exec_cmd = if let Some(flag) = no_flag {
+                format!(
+                    "echo x>> \"{execs}\"\r\necho %* | findstr /C:\"{flag}\" >nul && (echo error: unexpected argument '{flag}' found 1>&2& exit /b 2)\r\ntype \"{events}\"\r\nexit /b 0\r\n",
+                    execs = p("execs.txt"),
+                    events = p("events.jsonl"),
+                )
+            } else if hang {
                 ":spin\r\ngoto spin\r\n".to_string()
             } else if spawn {
                 // cmd.exe -> cmd.exe (child.cmd) -> ping.exe: killing only the
@@ -151,7 +162,13 @@ impl Fake {
             };
             let reject = reject.map(|f| format!("    case \" $* \" in *\" --disable {f} \"*) echo \"Error: Unknown feature flag: {f}\" >&2; exit 1 ;; esac\n")).unwrap_or_default();
             // `exec sleep` replaces the shell, so killing the fake leaves nothing behind.
-            let exec_sh = if hang {
+            let exec_sh = if let Some(flag) = no_flag {
+                format!(
+                    "    echo x >> '{execs}'\n    case \" $* \" in *\" {flag} \"*) echo \"error: unexpected argument '{flag}' found\" >&2; exit 2 ;; esac\n    cat '{events}'\n    exit 0 ;;\n",
+                    execs = p("execs.txt"),
+                    events = p("events.jsonl"),
+                )
+            } else if hang {
                 "    exec sleep 60 ;;\n".to_string()
             } else if spawn {
                 // sh -> sh (child.sh): killing only the first leaves the child running.
@@ -728,6 +745,49 @@ async fn a_timed_out_call_ends_the_whole_codex_process_tree() {
     let cwd = cwd.trim();
     assert!(!cwd.is_empty(), "the fake did not record its folder");
     assert!(!Path::new(cwd).exists(), "the call folder {cwd} was left behind");
+}
+
+/// F4, a variant: the turn is cancelled (Esc, ACP `session/cancel`) instead of
+/// timing out, so the session drops the call while Codex runs. Every process
+/// the fake started ends with it, and the call folder goes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancelled_call_ends_the_whole_codex_process_tree() {
+    let _g = SERIAL.lock().await;
+    let fake = Fake::build(FakeLogin::ChatGpt, FakeExec::SpawnChild);
+    fake.install();
+    std::env::remove_var("THRONG_CODEX_CALL_TIMEOUT");
+    // The call's own limit (600 s) is far off: the caller drops it after 3 s.
+    let r = tokio::time::timeout(std::time::Duration::from_secs(3), CodexLane.chat(&req("gpt-6.2-astra", vec![msg(Role::User, "ping")]), &|_| {})).await;
+    std::env::remove_var("THRONG_CODEX");
+    assert!(r.is_err(), "the call ended before it was cancelled: {r:?}");
+    let beats = || fake.read("heartbeat.txt").lines().count();
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let after = beats();
+    assert!(after > 0, "the fake's child never ran");
+    std::thread::sleep(std::time::Duration::from_millis(3000));
+    assert_eq!(beats(), after, "a process the fake started is still running after the call was cancelled");
+    let cwd = fake.read("cwd-path.txt");
+    let cwd = cwd.trim();
+    assert!(!cwd.is_empty(), "the fake did not record its folder");
+    assert!(!Path::new(cwd).exists(), "the call folder {cwd} was left behind");
+}
+
+/// FV-7, a variant: a Codex with no `--disable` flag at all (clap's
+/// "unexpected argument '--disable' found"), not just one unknown feature.
+/// The call fails at once with "update Codex", naming the shell switch. It
+/// is never retried with the disables dropped one by one until Codex runs
+/// with its shell on, as it was before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_with_no_disable_flag_fails_at_once() {
+    let _g = SERIAL.lock().await;
+    let fake = Fake::build(FakeLogin::ChatGpt, FakeExec::NoFlag("--disable"));
+    std::fs::write(fake.dir.path().join("events.jsonl"), pong_stream()).unwrap();
+    fake.install();
+    let r = CodexLane.chat(&req("gpt-6.2-astra", vec![msg(Role::User, "ping")]), &|_| {}).await;
+    std::env::remove_var("THRONG_CODEX");
+    let e = r.expect_err("a Codex that cannot switch its shell off is never run");
+    assert!(!e.retryable && e.message.contains("update Codex") && e.message.contains("shell_tool"), "{e}");
+    assert_eq!(fake.read("execs.txt").lines().count(), 1, "one exec, no retries without the disables");
 }
 
 /// Codex's default model is priced, not counted at $0 (F9). The fixture
