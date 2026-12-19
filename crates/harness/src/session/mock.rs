@@ -22,6 +22,9 @@ pub struct Scripted {
     pub delay_ms: std::sync::atomic::AtomicU64,
     /// Report cache reads for a prefix (system + cache-marked messages) seen before.
     pub simulate_cache: std::sync::atomic::AtomicBool,
+    /// Behave like a text-protocol lane (the claude-code lane): tools come in
+    /// the prompt and calls are written as text (see `Provider::text_tools`).
+    pub text_tools: std::sync::atomic::AtomicBool,
     seen_prefixes: Mutex<std::collections::HashSet<String>>,
 }
 
@@ -56,6 +59,7 @@ impl Scripted {
             prompt_tokens: Default::default(),
             delay_ms: Default::default(),
             simulate_cache: Default::default(),
+            text_tools: Default::default(),
             seen_prefixes: Default::default(),
         });
         crate::llm::register_provider(kind, s.clone());
@@ -77,6 +81,8 @@ impl Scripted {
 /// `THRONG_TEST_SCRIPT=<file>`). Shape:
 /// `{"kind": "mock-ci", "delay_ms": 0, "scripts": [{"match": "", "replies": [{"text": "..", "calls": [{"name": "read_file", "args": {..}}]}]}]}`.
 /// The kind must start with `mock` so session model specs accept it.
+/// `"text_tools": true` makes it a text-protocol lane like claude-code: its
+/// replies carry their tool calls as text markup.
 pub fn register_json(text: &str) -> anyhow::Result<Arc<Scripted>> {
     let v: Value = serde_json::from_str(text)?;
     let kind = v.get("kind").and_then(|k| k.as_str()).unwrap_or("mock-test");
@@ -85,6 +91,7 @@ pub fn register_json(text: &str) -> anyhow::Result<Arc<Scripted>> {
     }
     let s = Scripted::register(kind);
     s.delay_ms.store(v.get("delay_ms").and_then(|d| d.as_u64()).unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
+    s.text_tools.store(v.get("text_tools").and_then(|d| d.as_bool()).unwrap_or(false), std::sync::atomic::Ordering::Relaxed);
     for sc in v.get("scripts").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
         let matcher = sc.get("match").and_then(|m| m.as_str()).unwrap_or("");
         let replies = sc
@@ -148,6 +155,9 @@ impl Provider for Scripted {
     }
     fn price(&self, _model: &str) -> Option<(f64, f64)> {
         None
+    }
+    fn text_tools(&self) -> bool {
+        self.text_tools.load(std::sync::atomic::Ordering::Relaxed)
     }
     async fn chat(&self, req: &ChatRequest, on_delta: Delta<'_>) -> Result<ChatResponse, ProviderError> {
         self.requests.lock().push(req.clone());

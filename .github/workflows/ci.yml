@@ -150,6 +150,8 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm run lint
+      - name: verdict rules (node --test)
+        run: npm test
 
   vscode:
     name: VS Code extension (real editor)

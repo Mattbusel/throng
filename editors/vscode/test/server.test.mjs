@@ -60,6 +60,24 @@ await test("buildHtml adds a nonce CSP and rewrites assets", () => {
   assert.match(html, /window.__THRONG__ = \{"host":"vscode","mode":"compact"/);
 });
 
+await test("turn-end notices say 'verified by your tests' only for a verified_change", () => {
+  const pending = { pending: ["README.md"], verified: true, applied: [] };
+  // A README-only edit beside failing tests: an older CLI's legacy flag said true, the verdict says not_verified.
+  const nv = { outcome: "not_verified", exit_code: 3, note: "the check fails on the change: 1 test failing", files_changed: ["README.md"] };
+  const n = m.turnEndNotice(pending, nv);
+  assert.equal(n.level, "info");
+  assert.doesNotMatch(n.text, /verified by your tests/);
+  assert.match(n.text, /NOT verified: the check fails on the change: 1 test failing/);
+  assert.equal(m.turnVerified(nv), false);
+  // No verdict (an older CLI): the legacy flag alone is never "verified".
+  assert.doesNotMatch(m.turnEndNotice(pending, undefined).text, /verified/);
+  const ok = { outcome: "verified_change", exit_code: 0, files_changed: ["a.py"] };
+  assert.match(m.turnEndNotice(pending, ok).text, /verified by your tests/);
+  assert.equal(m.turnVerified(ok), true);
+  assert.equal(m.turnEndNotice({ pending: [], verified: null, applied: [] }, nv).level, "warning");
+  assert.equal(m.turnEndNotice({ pending: [], verified: true, applied: ["a.py"] }, ok), null);
+});
+
 const exe = process.env.THRONG_EXE ?? m.findThrong(undefined, tmpdir())?.path;
 if (!exe) {
   console.log("skip live tests: no throng binary (set THRONG_EXE)");

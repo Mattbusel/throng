@@ -11,6 +11,7 @@ import { markdown } from "./md";
 import { CHAT_MODES, nextMode, session, sessionModel, setRepo, type ChatMode, type FileChange, type Item, type SessionMeta } from "./session";
 import { store, toolKind } from "./store";
 import { host, transport } from "./transport";
+import { changesBadge } from "./verdict";
 import { checkLine, ICONS, miniDiff, unitTable, View } from "./views/common";
 import { bindField } from "./views/fieldview";
 
@@ -294,7 +295,7 @@ export class Chat {
       case "tool":
         return `${it.ok}${it.output.length}${it.diff?.length ?? -1}${this.open.has(`t${it.id}`)}`;
       case "changes":
-        return `${it.state}${it.verified}${it.files.length}${it.files.map((f) => f.diff.length).join(",")}${session.running}${[...this.open].filter((x) => x.startsWith(`c${it.id}`)).join()}`;
+        return `${it.state}${it.verified}${it.outcome}${it.files.length}${it.files.map((f) => f.diff.length).join(",")}${session.running}${[...this.open].filter((x) => x.startsWith(`c${it.id}`)).join()}`;
       case "check":
         return `${this.open.has(`k${it.id}`)}`;
       case "ask":
@@ -398,14 +399,9 @@ export class Chat {
     const paths = new Map<string, FileChange[]>();
     for (const f of it.files) paths.set(f.path, [...(paths.get(f.path) ?? []), f]);
     const checking = it.state === "editing" && session.running;
-    const badge =
-      it.verified === true
-        ? `<span class="vbadge ok">${ICONS.check}Verified by your tests</span>`
-        : it.verified === false
-          ? `<span class="vbadge bad">${ICONS.x}Tests fail</span>`
-          : checking
-            ? `<span class="vbadge wait"><i class="spin"></i>Editing</span>`
-            : `<span class="vbadge none">Not verified</span>`;
+    const b = changesBadge(it.verified, it.outcome, it.check, checking);
+    const icon = b.cls === "ok" ? ICONS.check : b.cls === "bad" ? ICONS.x : b.cls === "wait" ? `<i class="spin"></i>` : "";
+    const badge = `<span class="vbadge ${b.cls}"${it.note ? ` title="${esc(it.note)}"` : ""}>${icon}${esc(b.text)}</span>`;
     const state = it.state === "applied" ? `<span class="cstate ok">${ICONS.check}Applied</span>` : it.state === "discarded" ? `<span class="cstate">Discarded</span>` : it.state === "carried" ? `<span class="cstate">Still unapplied: included in the newer changes below</span>` : "";
     const live = it.state === "pending";
     const files = [...paths.entries()]

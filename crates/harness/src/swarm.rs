@@ -680,7 +680,8 @@ impl Swarm {
 
     fn runtime(self: &Arc<Self>, project: Arc<throng_engine::Project>, cancel: Token, _role: &Role, pc: &ProviderConfig) -> Runtime {
         let me = self.clone();
-        let native = self.spec.native_tools.unwrap_or(pc.kind != "ollama");
+        // Text-protocol lanes (claude-code) get the tool list in the prompt.
+        let native = self.spec.native_tools.unwrap_or(pc.kind != "ollama" && !crate::llm::text_tools_kind(&pc.kind));
         Runtime {
             sched: self.sched.clone(),
             lane: lane_id(pc),

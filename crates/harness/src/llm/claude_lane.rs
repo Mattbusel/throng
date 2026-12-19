@@ -10,11 +10,21 @@
 //! in an empty folder, with the user's CLAUDE.md, memory, plugins, MCP
 //! servers and background tasks switched off, and reads the text and the
 //! token counts from the JSON result.
+//!
+//! Tools: `--tools ""` is an allowlist with nothing on it, so Claude Code
+//! itself can run no tool, including tools added in later Claude Code
+//! releases. The lane is a text-protocol lane ([`Provider::text_tools`]):
+//! the session describes its own tools in the system prompt, the model writes
+//! its calls as text, and throng runs them in its sandbox. A lane that left
+//! the tool list out of the prompt made Sonnet answer that it had no tools.
 
 use super::{pricing, ChatRequest, ChatResponse, Delta, Provider, ProviderError, Role, Usage};
 use serde_json::Value;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
+
+/// The prompt-cache lifetime Claude Code's own cost reports reconcile with.
+pub const PLAN_CACHE_TTL: &str = "1h";
 
 /// Seconds one call may take (`THRONG_CLAUDE_CALL_TIMEOUT`, default 600).
 fn call_timeout() -> Duration {
@@ -116,6 +126,25 @@ impl Drop for CallDir {
     }
 }
 
+/// The `claude` arguments of one lane call (the prompt goes on stdin).
+/// Tools are an allowlist: `--tools ""` allows none, and no deny list is
+/// used, so a tool Claude Code adds later is never available to the call.
+pub fn lane_args(model: &str, effort: Option<&str>, system: &str, settings: &str) -> Vec<String> {
+    let mut a: Vec<String> =
+        ["-p", "--output-format", "json", "--model", model, "--tools", "", "--max-turns", "1", "--no-session-persistence", "--strict-mcp-config", "--disable-slash-commands", "--settings", settings]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+    if !system.is_empty() {
+        a.extend(["--system-prompt".to_string(), system.to_string()]);
+    }
+    if let Some(e) = effort {
+        a.extend(["--effort".to_string(), e.to_string()]);
+    }
+    a.extend(crate::claude_code::extra_args());
+    a
+}
+
 pub struct ClaudeCodeLane;
 
 #[async_trait::async_trait]
@@ -132,8 +161,13 @@ impl Provider for ClaudeCodeLane {
     fn price(&self, model: &str) -> Option<(f64, f64)> {
         self.model_price(model).map(|p| (p.input, p.output))
     }
+    /// Cache writes at the 1-hour rate: the costs Claude Code reports for
+    /// its calls reconcile with 1-hour cache writes, not 5-minute ones.
     fn model_price(&self, model: &str) -> Option<pricing::ModelPrice> {
-        pricing::price_for("anthropic", &canonical_model(model))
+        pricing::price_for_ttl("anthropic", &canonical_model(model), PLAN_CACHE_TTL)
+    }
+    fn text_tools(&self) -> bool {
+        true
     }
     async fn chat(&self, req: &ChatRequest, on_delta: Delta<'_>) -> Result<ChatResponse, ProviderError> {
         let Some(exe) = crate::claude_code::claude_exe() else {
@@ -144,14 +178,9 @@ impl Provider for ClaudeCodeLane {
         // An empty folder, so nothing from the user's projects is read.
         let dir = CallDir::new().map_err(|e| fatal(format!("temp folder: {e}")))?;
         let mut cmd = tokio::process::Command::new(exe);
+        let settings = crate::claude_code::worker_settings(&crate::claude_code::load_user_settings()).to_string();
         cmd.current_dir(&dir.0)
-            .arg("-p")
-            .args(["--output-format", "json"])
-            .args(["--model", &model])
-            .args(["--tools", ""])
-            .args(["--max-turns", "1"])
-            .args(["--no-session-persistence", "--strict-mcp-config", "--disable-slash-commands"])
-            .args(["--settings", &crate::claude_code::worker_settings(&crate::claude_code::load_user_settings()).to_string()])
+            .args(lane_args(&model, effort.as_deref(), &system, &settings))
             .env("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1")
             .env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")
             .env("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1")
@@ -159,13 +188,6 @@ impl Provider for ClaudeCodeLane {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
-        if !system.is_empty() {
-            cmd.args(["--system-prompt", &system]);
-        }
-        if let Some(e) = &effort {
-            cmd.args(["--effort", e]);
-        }
-        cmd.args(crate::claude_code::extra_args());
         #[cfg(windows)]
         {
             cmd.creation_flags(0x0800_0000);

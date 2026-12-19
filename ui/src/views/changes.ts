@@ -7,6 +7,7 @@ import { parsePatch, splitRows, type DiffLine, type FileDiff } from "../patch";
 import { store } from "../store";
 import { host } from "../transport";
 import type { CheckBrief, SwarmResult } from "../types";
+import { checkPasses } from "../verdict";
 import { ICONS, View } from "./common";
 
 type Layout = "split" | "unified";
@@ -35,7 +36,9 @@ export function verdict(v: CheckBrief | null | undefined, r?: SwarmResult | null
   const passed = v.units.reduce((a, u) => a + u.passed, 0);
   const failed = v.units.reduce((a, u) => a + u.failed, 0);
   const cached = v.units.filter((u) => u.cached).length;
-  return `<div class="verdict ${v.ok ? "ok" : "bad"}"><span class="vb">${v.ok ? ICONS.check : ICONS.x}</span><div><b>${v.ok ? "Verified by your tests" : "Your tests fail on this change"}</b><span>${esc(v.profile)} · ${passed} passed${failed ? ` · ${failed} failed` : ""} · ${v.units.length} unit${v.units.length === 1 ? "" : "s"}${cached ? `, ${cached} from cache` : ""} · ${fmtMs(v.wait_ms)}${r ? ` · ${r.verified_agents} of ${r.agents} agents verified${r.winner ? ` · winner ${esc(r.winner)}` : ""}` : ""}</span></div></div>`;
+  // Verified only when every test passed on the change, earlier failures included.
+  const ok = checkPasses(v);
+  return `<div class="verdict ${ok ? "ok" : "bad"}"><span class="vb">${ok ? ICONS.check : ICONS.x}</span><div><b>${ok ? "Verified by your tests" : "Your tests fail on this change"}</b><span>${esc(v.profile)} · ${passed} passed${failed ? ` · ${failed} failed` : ""} · ${v.units.length} unit${v.units.length === 1 ? "" : "s"}${cached ? `, ${cached} from cache` : ""} · ${fmtMs(v.wait_ms)}${r ? ` · ${r.verified_agents} of ${r.agents} agents verified${r.winner ? ` · winner ${esc(r.winner)}` : ""}` : ""}</span></div></div>`;
 }
 
 export class ChangesView extends View {

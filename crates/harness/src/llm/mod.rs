@@ -229,6 +229,14 @@ pub trait Provider: Send + Sync {
         self.price(model).map(|(input, output)| pricing::ModelPrice { input, output, cache_read: None, cache_write: None })
     }
     async fn chat(&self, req: &ChatRequest, on_delta: Delta<'_>) -> std::result::Result<ChatResponse, ProviderError>;
+    /// The provider cannot carry native tool calls: tools are described in
+    /// the system prompt (the text protocol) and the model writes its calls as
+    /// text. The claude-code lane is one: Claude Code runs with an empty tool
+    /// allowlist (`--tools ""`), so the session's tools reach the model only
+    /// through the prompt, and throng runs them in its own sandbox.
+    fn text_tools(&self) -> bool {
+        false
+    }
     async fn list_models(&self) -> Result<Vec<String>> {
         Ok(vec![])
     }
@@ -287,6 +295,16 @@ fn registry() -> &'static parking_lot::Mutex<std::collections::HashMap<String, A
 
 /// Register a provider instance under a kind name, so `build_provider`
 /// (and every swarm) can use it: embedders, plugins and scripted test providers.
+/// Does a provider kind take its tools through the text protocol (see
+/// [`Provider::text_tools`])? A registered instance (a scripted test lane)
+/// answers for its kind; otherwise only the claude-code lane does.
+pub fn text_tools_kind(kind: &str) -> bool {
+    match registered(kind) {
+        Some(p) => p.text_tools(),
+        None => kind == "claude-code",
+    }
+}
+
 pub fn register_provider(kind: &str, p: Arc<dyn Provider>) {
     registry().lock().insert(kind.to_string(), p);
 }

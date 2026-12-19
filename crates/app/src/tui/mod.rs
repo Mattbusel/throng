@@ -19,6 +19,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use throng_harness::events::{AgentState, CheckBrief, SwarmEvent};
 use throng_harness::session::config::ModelSpec;
+use throng_harness::session::verdict::{self, Outcome, Verdict};
 use throng_harness::session::{Mode, Session, SessionEvent, SessionOptions, StatusInfo, TurnOutcome};
 use tokio::sync::mpsc;
 
@@ -452,7 +453,8 @@ impl View {
                 "lead" => self.checks.push(check),
                 "final" => {
                     self.end_text();
-                    let (c, word) = if check.ok { (GREEN, "verified") } else { (RED, "not verified") };
+                    // The check itself; the turn's verdict line follows at the end.
+                    let (c, word) = if verdict::passes(&check) { (GREEN, "check passed") } else { (RED, "check failed") };
                     self.live.print(&format!("{c}⏺{RESET} {BOLD}{word}{RESET} {DIM}(engine check on the session's edits){RESET}"));
                     for (i, r) in check_rows(&check).iter().enumerate() {
                         self.live.print(&format!("  {}{r}", if i == 0 { format!("{GREY}⎿{RESET} ") } else { "  ".into() }));
@@ -704,6 +706,9 @@ impl Tui {
     fn after_turn(&self, o: &TurnOutcome) {
         if let Some(why) = &o.stopped {
             println!("{AMBER}⏺{RESET} {DIM}stopped: {why}{RESET}");
+        }
+        if let Some(v) = &o.verdict {
+            println!("{}", verdict_row(v));
         }
         if !o.pending.is_empty() && self.session.mode() != Mode::Plan {
             let v = match o.verified {
@@ -1038,9 +1043,31 @@ impl Tui {
     }
 }
 
+/// The turn's verdict as one row, e.g. "⏺ NOT verified (the check fails on the
+/// change: 1 test failing) · check: 1 passed, 1 failed · $0.0012 ...".
+pub fn verdict_row(v: &Verdict) -> String {
+    let c = match v.outcome {
+        Outcome::VerifiedChange | Outcome::Answered => GREEN,
+        Outcome::Error => RED,
+        _ => AMBER,
+    };
+    format!("{c}⏺{RESET} {}", v.line())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turn_end_prints_the_verdict_line() {
+        let mut v = Verdict::new(Outcome::NotVerified).with_note("the check fails on the change: 1 test failing");
+        v.files_changed = vec!["README.md".into()];
+        let row = verdict_row(&v);
+        assert!(row.ends_with(&v.line()), "{row}");
+        assert!(row.contains("NOT verified (the check fails on the change: 1 test failing)"), "{row}");
+        assert!(!row.contains(" verified ·") || row.contains("NOT verified"), "{row}");
+        assert!(verdict_row(&Verdict::new(Outcome::VerifiedChange)).contains(&format!("{GREEN}⏺")));
+    }
 
     #[test]
     fn status_line_labels_plan_billed_spend_after_the_budget() {

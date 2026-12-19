@@ -14,6 +14,7 @@ import { applyFile, parsePatch, type FileDiff } from "../../../ui/src/patch";
 import { startArgs, type ModeRequest } from "../../../ui/src/modes";
 import { ThrongClient } from "./client";
 import { findThrong, INSTALL, installCommand, ThrongServer } from "./server";
+import { turnEndNotice, turnVerified, type Verdict } from "./verdict";
 import { html, webviewOptions } from "./webview";
 
 interface ProviderDef {
@@ -80,14 +81,6 @@ interface ChatStatus {
   billed_to?: string;
 }
 
-/** A turn's verdict (schema throng.verdict/1, CLI 0.6+). */
-interface Verdict {
-  outcome: "verified_change" | "not_verified" | "unchecked_change" | "no_change" | "answered" | "error";
-  exit_code: number;
-  note?: string;
-  files_changed: string[];
-}
-
 /** The parts of a `{"t":"session"}` push's event the extension reads. */
 interface ChatEvent {
   type: string;
@@ -97,20 +90,6 @@ interface ChatEvent {
   phase?: string;
   outcome?: { pending: string[]; verified: boolean | null; applied: string[] } | null;
   verdict?: Verdict;
-}
-
-/** A verdict in words, e.g. "not verified: the check fails on the change: 1 test failing". */
-function verdictText(v: Verdict): string {
-  const words: Record<Verdict["outcome"], string> = {
-    verified_change: "verified by your tests",
-    not_verified: "NOT verified",
-    unchecked_change: "changed, but no check ran",
-    no_change: "no change",
-    answered: "answered",
-    error: "error",
-  };
-  // A newer CLI may add outcomes: show their name as it is.
-  return `${words[v.outcome] ?? v.outcome}${v.note ? `: ${v.note}` : ""}`;
 }
 
 /** What a plan-billed cost is, for labels. */
@@ -333,16 +312,15 @@ function onChatEvent(e: ChatEvent) {
     const o = e.outcome;
     const v = e.verdict;
     // The sidebar is the usual place to see this; tell people who closed it.
-    if (o?.pending.length && !sidebar?.visible) {
-      const files = o.pending.length;
-      const how = v ? `, ${verdictText(v)}` : o.verified ? ", verified by your tests" : "";
-      void vscode.window.showInformationMessage(`throng: ${files} file${files === 1 ? "" : "s"} changed${how}. Nothing is written until you apply.`, "Review", "Apply", "Open chat").then((pick) => {
-        if (pick === "Review" && chat) void showSessionDiff(chat.id, o.verified ?? null);
+    const notice = sidebar?.visible ? null : turnEndNotice(o, v);
+    if (notice?.level === "info") {
+      void vscode.window.showInformationMessage(notice.text, "Review", "Apply", "Open chat").then((pick) => {
+        if (pick === "Review" && chat) void showSessionDiff(chat.id, turnVerified(v));
         else if (pick === "Apply") void applyChange();
         else if (pick === "Open chat") void vscode.commands.executeCommand("throng.sidebar.focus");
       });
-    } else if (v && !sidebar?.visible && (v.outcome === "not_verified" || v.outcome === "unchecked_change" || v.outcome === "error")) {
-      void vscode.window.showWarningMessage(`throng: ${verdictText(v)}`, "Open chat").then((pick) => {
+    } else if (notice) {
+      void vscode.window.showWarningMessage(notice.text, "Open chat").then((pick) => {
         if (pick === "Open chat") void vscode.commands.executeCommand("throng.sidebar.focus");
       });
     }

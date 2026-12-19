@@ -11,7 +11,7 @@ export async function load() {
   const out = join(mkdtempSync(join(tmpdir(), "throng-ext-")), "parts.cjs");
   await build({
     stdin: {
-      contents: `export * from "./src/html"; export * from "./src/server"; export * from "./src/client"; export { startArgs } from "../../ui/src/modes"; export { parsePatch, applyFile } from "../../ui/src/patch";`,
+      contents: `export * from "./src/html"; export * from "./src/server"; export * from "./src/client"; export * from "./src/verdict"; export { startArgs } from "../../ui/src/modes"; export { parsePatch, applyFile } from "../../ui/src/patch";`,
       resolveDir: here,
       loader: "ts",
     },

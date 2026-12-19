@@ -112,12 +112,20 @@ impl std::fmt::Display for ModelSpec {
     }
 }
 
+/// The one default model table: every surface (a bare `throng`, `-p`, the
+/// editors, ACP, `throng run`, `throng ci`, `throng doctor`) picks a
+/// provider's default model here; `throng::core::default_model` re-exports it.
+///
+/// claude-code: haiku. On the 0.6 lane pilot (bench/results/lane-pilot-0.6.md)
+/// haiku alone verified 5 of 5 fixes, the same as a haiku-then-sonnet ladder,
+/// at the lowest list-price equivalent; Claude Code + Haiku also beat the
+/// ladder on the False-Done Challenge board (29/30 against 28/30).
 pub fn default_model(kind: &str) -> &'static str {
     match kind {
         "anthropic" => crate::llm::anthropic::DEFAULT_MODEL,
-        "openai" => "gpt-5",
+        "openai" => "gpt-6.2-sol",
         "gemini" => crate::llm::gemini::DEFAULT_MODEL,
-        "claude-code" => "sonnet",
+        "claude-code" => "haiku",
         "ollama" => "qwen3.5:9b",
         k => crate::llm::preset(k).map(|p| p.default_model).unwrap_or(""),
     }
@@ -544,6 +552,18 @@ pub fn detect(env: &dyn Fn(&str) -> Option<String>, local: LocalProviders) -> Op
     None
 }
 
+/// The provider kind for a command whose `--provider` may be `auto` (`throng
+/// run`): a named provider as given; `auto` (or empty) picks the way a bare
+/// `throng` does (keys, then a signed-in Claude Code, then a running Ollama),
+/// and falls back to Ollama, whose error names the fix.
+pub fn resolve_provider(requested: &str, env: &dyn Fn(&str) -> Option<String>, local: LocalProviders) -> String {
+    let r = requested.trim().to_ascii_lowercase();
+    if !r.is_empty() && r != "auto" {
+        return r;
+    }
+    detect(env, local).map(|d| d.spec.provider).unwrap_or_else(|| "ollama".into())
+}
+
 /// The best default lead model given which provider keys are present and
 /// what is installed. Falls back to Ollama, whose error names the fix.
 pub fn detect_default(env: &dyn Fn(&str) -> Option<String>) -> ModelSpec {
@@ -681,7 +701,7 @@ mod tests {
     fn claude_plan_then_ollama_when_no_keys() {
         let none = |_: &str| None;
         let both = LocalProviders { claude_code: true, ollama: true };
-        assert_eq!(detect(&none, both).unwrap().spec, ModelSpec::new("claude-code", "sonnet"));
+        assert_eq!(detect(&none, both).unwrap().spec, ModelSpec::new("claude-code", "haiku"));
         let ollama = LocalProviders { claude_code: false, ollama: true };
         assert_eq!(detect(&none, ollama).unwrap().spec.provider, "ollama");
         // An explicit key still wins over the signed-in CLI.

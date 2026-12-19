@@ -37,17 +37,26 @@ fn reported_total_cost_prices_the_call_within_two_percent() {
     assert_eq!(billed_to_in("claude-code", &|_| None), "claude-plan");
 }
 
+/// Without `total_cost_usd`, the list-price fallback prices cache writes at
+/// the 1-hour rate, so it reconciles with what Claude Code reports for the
+/// same usage ($0.00131964; at 5-minute rates it would be $0.00102).
 #[test]
-fn without_total_cost_the_haiku_list_price_applies() {
-    let mut v: Value = serde_json::from_str(&fixture()).unwrap();
+fn without_total_cost_the_haiku_list_price_reconciles_with_claude_codes_own() {
+    let full = fixture();
+    let reported = reported_cost(&full).expect("fixture has total_cost_usd");
+    let mut v: Value = serde_json::from_str(&full).unwrap();
     v.as_object_mut().unwrap().remove("total_cost_usd");
     let out = v.to_string();
     assert!(reported_cost(&out).is_none());
     let (_, u) = parse_result(&out).unwrap();
     for model in ["haiku", "haiku@low", "claude-haiku-5-5"] {
         let usd = price_call_reported("claude-code", model, &u, None, None).expect("list price");
-        assert!((0.0010..=0.0013).contains(&usd), "{model}: {usd}");
+        assert!((usd - reported).abs() / reported <= 0.02, "{model}: list {usd}, Claude Code reported {reported}");
     }
+    // The lane's own price row (budget accounting) uses the same 1-hour cache-write rate.
+    use throng_harness::llm::Provider;
+    let p = throng_harness::llm::claude_lane::ClaudeCodeLane.model_price("haiku").expect("haiku is priced");
+    assert!((p.cache_write.unwrap() - 2.0 * p.input).abs() < 1e-12, "1-hour writes are 2x input: {p:?}");
 }
 
 /// A scripted `claude-code` lead: the ledger prices every call, takes the
