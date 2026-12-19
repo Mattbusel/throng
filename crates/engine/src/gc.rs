@@ -19,6 +19,16 @@
 //! An evicted folder is first renamed into `projects/.trash/` (so no engine
 //! ever sees half of it), then deleted. Deleting stops at the deadline; the
 //! rest of the trash goes on the next run.
+//!
+//! A time-bounded run (automatic GC) always makes progress, however long a
+//! full walk of projects/ would take: folders are sorted by last use first
+//! (cheap: a lock file's time), then measured and evicted oldest first.
+//! Measuring stops at three quarters of the time bound, so eviction always
+//! gets time; each run measures at least one folder and evicts at least one
+//! when projects/ is known to be over the cap. Sizes are kept in
+//! `projects/.gc-sizes.json`, and each run measures first the folders the
+//! last runs did not, so a folder not measured this time still counts at its
+//! last measured size.
 
 use anyhow::{Context, Result};
 use serde::Serialize;
@@ -36,6 +46,34 @@ pub const AUTO_INTERVAL: Duration = Duration::from_secs(30 * 60);
 pub const AUTO_SECONDS: u64 = 20;
 const TRASH: &str = ".trash";
 const STAMP: &str = ".gc-stamp";
+const SIZES: &str = ".gc-sizes.json";
+
+/// Folder sizes from earlier runs: name -> (bytes, measured at, Unix seconds).
+type Sizes = std::collections::BTreeMap<String, (u64, u64)>;
+
+fn load_sizes(projects: &Path) -> Sizes {
+    std::fs::read_to_string(projects.join(SIZES)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+/// Replace the sizes file in one step (a reader never sees half of it), or
+/// remove it when no folder is left to remember.
+fn save_sizes(projects: &Path, sizes: &Sizes) {
+    use std::io::Write;
+    if sizes.is_empty() {
+        let _ = std::fs::remove_file(projects.join(SIZES));
+        return;
+    }
+    let Ok(text) = serde_json::to_string(sizes) else { return };
+    if let Ok(mut f) = tempfile::NamedTempFile::new_in(projects) {
+        if f.write_all(text.as_bytes()).is_ok() {
+            let _ = f.persist(projects.join(SIZES));
+        }
+    }
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
 
 /// What to do.
 #[derive(Clone, Debug)]
@@ -146,48 +184,86 @@ pub fn collect(data_dir: &Path, opts: &Options) -> Result<Report> {
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
         // Never follow a link out of projects/, and skip files (lock files,
-        // the stamp), our own dot folders and every folder the engine did
-        // not name: those are not build slots.
+        // the stamp, the sizes), our own dot folders and every folder the
+        // engine did not name: those are not build slots.
         let Ok(ft) = e.file_type() else { continue };
         if !ft.is_dir() || ft.is_symlink() || !is_project_folder(&name) {
             continue;
         }
         dirs.push(name);
     }
+    // The cheap facts first (last use is a lock file's time), so the time
+    // bound is spent measuring and evicting the oldest folders, never on
+    // walking everything before the first eviction.
+    for name in dirs {
+        let held = is_held(data_dir, &projects, &name, opts.own_instance);
+        rep.entries.push(Entry { last_used: last_used(&projects, &name), name, bytes: 0, held, evicted: false, error: None });
+    }
+    rep.entries.sort_by(|a, b| a.last_used.cmp(&b.last_used).then_with(|| a.name.cmp(&b.name)));
     // Earlier trash first: it is already evicted.
     let trash = projects.join(TRASH);
     let (tb, done) = dir_size(&trash, opts.deadline);
     rep.timed_out |= !done;
     let mut total = tb;
     rep.trash_bytes = tb;
-    for name in dirs {
-        let dir = projects.join(&name);
-        let (bytes, done) = if late(opts.deadline) { (0, false) } else { dir_size(&dir, opts.deadline) };
-        rep.timed_out |= !done;
-        total += bytes;
-        let held = is_held(data_dir, &projects, &name, opts.own_instance);
-        rep.entries.push(Entry { last_used: last_used(&projects, &name), name, bytes, held, evicted: false, error: None });
-    }
-    rep.entries.sort_by(|a, b| a.last_used.cmp(&b.last_used).then_with(|| a.name.cmp(&b.name)));
-    rep.before_bytes = total;
+    let mut freed = 0u64;
     if !opts.dry_run && tb > 0 {
         if remove_bounded(&trash, opts.deadline) {
-            total -= tb;
-            rep.freed_bytes += tb;
+            freed += tb;
             rep.trash_bytes = 0;
         } else {
+            // Cut short: what is left is deleted next run. Measuring it now
+            // would walk it again past the bound.
             rep.timed_out = true;
-            let (left, _) = dir_size(&trash, None);
-            rep.freed_bytes += tb.saturating_sub(left);
-            total -= tb.saturating_sub(left);
-            rep.trash_bytes = left;
         }
     }
+    // Measure, oldest-measured first (never measured comes first), least
+    // recently used first among equals, until three quarters of the time is
+    // used: eviction gets the rest. At least one folder per run.
+    let mut sizes = load_sizes(&projects);
+    sizes.retain(|name, _| rep.entries.iter().any(|e| &e.name == name));
+    let measure_by = opts.deadline.map(|d| {
+        let now = Instant::now();
+        if d > now {
+            now + (d - now) * 3 / 4
+        } else {
+            d
+        }
+    });
+    let mut order: Vec<usize> = (0..rep.entries.len()).collect();
+    order.sort_by_key(|&i| (sizes.get(&rep.entries[i].name).map_or(0, |s| s.1), i));
+    let mut measured = vec![false; rep.entries.len()];
+    for (n, &i) in order.iter().enumerate() {
+        if n > 0 && late(measure_by) {
+            rep.timed_out = true;
+            break;
+        }
+        let name = rep.entries[i].name.clone();
+        let (bytes, done) = dir_size(&projects.join(&name), measure_by);
+        rep.timed_out |= !done;
+        // A walk cut short is a lower bound: keep the larger of it and the last size.
+        let bytes = if done { bytes } else { bytes.max(sizes.get(&name).map_or(0, |s| s.0)) };
+        sizes.insert(name, (bytes, now_secs()));
+        measured[i] = true;
+    }
+    // A folder not measured this run counts at its last measured size (build
+    // folders grow), or 0 when it was never measured: the total is a lower
+    // bound, so eviction never goes past what a full measurement would evict.
+    for e in rep.entries.iter_mut() {
+        e.bytes = sizes.get(&e.name).map_or(0, |s| s.0);
+        total += e.bytes;
+    }
+    rep.before_bytes = total;
+    rep.freed_bytes = freed;
+    total -= freed;
+    let mut evicted_one = false;
     for i in 0..rep.entries.len() {
         if total <= opts.max_bytes {
             break;
         }
-        if late(opts.deadline) {
+        // Past the bound, a run still evicts one folder (a rename; deleting
+        // it is bounded and goes on next run), so every run makes progress.
+        if evicted_one && late(opts.deadline) {
             rep.timed_out = true;
             break;
         }
@@ -204,15 +280,15 @@ pub fn collect(data_dir: &Path, opts: &Options) -> Result<Report> {
         match evict(&projects, &e.name, data_dir, opts.own_instance) {
             Ok(dest) => {
                 e.evicted = true;
+                evicted_one = true;
+                sizes.remove(&e.name);
                 if remove_bounded(&dest, opts.deadline) {
                     total = total.saturating_sub(e.bytes);
                     rep.freed_bytes += e.bytes;
                 } else {
+                    // The rest of it is deleted next run, first thing.
                     rep.timed_out = true;
-                    let (left, _) = dir_size(&dest, None);
-                    total = total.saturating_sub(e.bytes.saturating_sub(left));
-                    rep.freed_bytes += e.bytes.saturating_sub(left);
-                    rep.trash_bytes += left;
+                    rep.trash_bytes += e.bytes;
                 }
             }
             Err(err) => {
@@ -223,6 +299,9 @@ pub fn collect(data_dir: &Path, opts: &Options) -> Result<Report> {
     }
     if !opts.dry_run {
         remove_stale_locks(&projects);
+        if measured.iter().any(|m| *m) {
+            save_sizes(&projects, &sizes);
+        }
     }
     rep.after_bytes = total;
     Ok(rep)
@@ -657,14 +736,54 @@ mod tests {
         drop((marker, live));
     }
 
+    /// F3: measuring all of projects/ takes longer than the time bound. The
+    /// run still frees space: folders are sorted by last use first, then
+    /// measured and evicted oldest first, and a run always does at least one
+    /// unit of work. Before, every folder was measured first, the bound ran
+    /// out, and nothing was ever evicted.
     #[test]
-    fn deadline_in_the_past_deletes_nothing_new() {
+    fn a_deadline_shorter_than_measuring_still_evicts_the_oldest() {
         let t = tempfile::tempdir().unwrap();
-        let pr = t.path().join("projects");
-        put(&pr.join(A).join("slots/0/f"), 100);
-        let r = collect(t.path(), &Options { max_bytes: 0, dry_run: false, deadline: Some(Instant::now()), own_instance: None }).unwrap();
+        let data = t.path();
+        let pr = data.join("projects");
+        for (name, ago) in [(A, 300), (B, 200), (C, 100)] {
+            put(&pr.join(name).join("slots/0/target/x.bin"), 1000);
+            std::fs::write(lock_path(&pr, name), b"").unwrap();
+            age(&lock_path(&pr, name), ago);
+        }
+        let r = collect(data, &Options { max_bytes: 500, dry_run: false, deadline: Some(Instant::now()), own_instance: None }).unwrap();
         assert!(r.timed_out);
-        assert!(pr.join(A).exists());
+        assert_eq!(r.evicted().map(|e| e.name.as_str()).collect::<Vec<_>>(), vec![A], "the least recently used folder goes first");
+        assert!(!pr.join(A).exists() && pr.join(B).exists() && pr.join(C).exists());
+        assert!(r.freed_bytes >= 1000, "{}", r.freed_bytes);
+    }
+
+    /// Every run makes progress: a bound too short to measure more than one
+    /// folder per run still converges on the same result as an unbounded run
+    /// (A and B go, C and H stay under a 2,500-byte cap), because each run
+    /// measures folders the last one did not and remembers their sizes.
+    #[test]
+    fn short_runs_converge_on_the_lru_result() {
+        let t = tempfile::tempdir().unwrap();
+        let data = t.path();
+        let pr = data.join("projects");
+        for (name, ago) in [(A, 400), (B, 300), (C, 200), (H, 100)] {
+            put(&pr.join(name).join("slots/0/target/x.bin"), 1000);
+            std::fs::write(lock_path(&pr, name), b"").unwrap();
+            age(&lock_path(&pr, name), ago);
+        }
+        let opts = || Options { max_bytes: 2500, dry_run: false, deadline: Some(Instant::now()), own_instance: None };
+        let mut evicted = Vec::new();
+        for _ in 0..8 {
+            let r = collect(data, &opts()).unwrap();
+            evicted.extend(r.evicted().map(|e| e.name.clone()));
+        }
+        assert_eq!(evicted, vec![A.to_string(), B.to_string()]);
+        assert!(!pr.join(A).exists() && !pr.join(B).exists() && pr.join(C).exists() && pr.join(H).exists());
+        // Under the cap now: nothing more goes.
+        let r = collect(data, &Options { deadline: None, ..opts() }).unwrap();
+        assert_eq!(r.evicted().count(), 0);
+        assert_eq!(r.before_bytes, 2000);
     }
 
     /// THRONG_HOME or --data-dir pointed at a folder that has a projects/ of

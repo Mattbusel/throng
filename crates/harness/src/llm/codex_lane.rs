@@ -12,6 +12,19 @@
 //! (`model_instructions_file`). The final message and the token usage are read
 //! from the JSONL events.
 //!
+//! Enforced, not assumed: the sandbox, the approval policy, the instructions
+//! and the shell and exec disables are never dropped (a Codex that does not
+//! know one fails with "update Codex"), and a call whose events show Codex
+//! running anything itself (a command, a file change, an MCP tool call, a web
+//! search, or an item type a later Codex adds) is refused. Other switches are
+//! dropped, with a one-time warning, when the installed Codex does not know
+//! them.
+//!
+//! Each call runs in its own process group (Unix) or Job Object (Windows,
+//! killed when it closes), so a call that times out or is cancelled ends the
+//! whole process tree: the npm launcher (`codex.cmd` -> node -> the native
+//! codex) included.
+//!
 //! Tools use throng's text protocol (`<tool name="...">{json}</tool>`, the
 //! same one the session and agents use for models without native tools).
 //! When a caller sends tools natively, the lane writes the protocol and the
@@ -466,6 +479,16 @@ pub fn parse_events(stdout: &str) -> Result<(String, Usage), ProviderError> {
         let Ok(v) = serde_json::from_str::<Value>(line.trim()) else { continue };
         let Some(ty) = v.get("type").and_then(Value::as_str) else { continue };
         seen = true;
+        // Fail closed: Codex ran something of its own in a call where it may
+        // run nothing. Its answer is not used, whatever it says.
+        if ty.starts_with("item.") {
+            let kind = v.pointer("/item/type").and_then(Value::as_str).unwrap_or("untyped");
+            if !QUIET_ITEMS.contains(&kind) {
+                return Err(fatal(format!(
+                    "Codex ran a `{kind}` item of its own during a text-only call, which throng never allows, so the call was refused. Codex's shell and tools should be off: update Codex (`codex update`)"
+                )));
+            }
+        }
         match ty {
             "item.completed" => {
                 let item = v.get("item").cloned().unwrap_or(Value::Null);
@@ -552,10 +575,21 @@ fn tail(s: &str) -> String {
 const DISABLED_FEATURES: &[&str] =
     &["shell_tool", "unified_exec", "apps", "plugins", "computer_use", "browser_use", "image_generation", "hooks", "daemon_auto_start", "goals", "view_image", "sleep_tool", "tool_suggest"];
 
+/// The disables that keep Codex from running commands of its own. They are
+/// never dropped: a Codex that does not know them fails the call with
+/// "update Codex" instead of running with its shell on.
+const REQUIRED_DISABLES: &[&str] = &["shell_tool", "unified_exec"];
+
+/// Item types a text-only call may produce: messages, reasoning, a plan and
+/// error notices. Any other item (a command, a file change, an MCP tool call,
+/// a web search, or a type a later Codex adds) means Codex acted on its own.
+const QUIET_ITEMS: &[&str] = &["agent_message", "reasoning", "todo_list", "error"];
+
 /// One argument (or flag + value) of the exec command. Optional ones are
-/// dropped for the rest of the process when the installed Codex does not know
-/// them (feature flags and options come and go between Codex versions); the
-/// sandbox, the approval policy and the instructions are never dropped.
+/// dropped for the rest of the process, with a one-time warning, when the
+/// installed Codex does not know them (feature flags and options come and go
+/// between Codex versions); the sandbox, the approval policy, the
+/// instructions and the shell and exec disables are never dropped.
 struct Arg {
     key: String,
     parts: Vec<String>,
@@ -590,7 +624,7 @@ fn exec_args(cwd: &Path, instructions: &Path, model: Option<&str>, effort: Optio
         Arg { key: "model_instructions_file".into(), parts: vec!["-c".into(), format!("model_instructions_file={}", toml_str(&instructions.display().to_string()))], optional: false },
     ];
     for f in DISABLED_FEATURES {
-        v.push(Arg { key: (*f).to_string(), parts: vec!["--disable".into(), (*f).to_string()], optional: true });
+        v.push(Arg { key: (*f).to_string(), parts: vec!["--disable".into(), (*f).to_string()], optional: !REQUIRED_DISABLES.contains(f) });
     }
     if let Some(m) = model {
         v.push(Arg { key: "--model".into(), parts: vec!["--model".into(), m.to_string()], optional: false });
@@ -613,6 +647,15 @@ pub fn rejected_arg(stderr: &str) -> Option<String> {
     c.get(1).or(c.get(2)).or(c.get(3)).map(|m| m.as_str().to_string())
 }
 
+/// What running without an optional switch means, for the warning.
+fn dropped_effect(key: &str) -> &'static str {
+    match key {
+        "--ignore-user-config" => ": your ~/.codex/config.toml (MCP servers, notify commands) now loads for throng's calls",
+        "web_search" => ": web search is not switched off (a call that searches is refused)",
+        _ => "",
+    }
+}
+
 /// An empty folder for one call, removed when the call ends. Codex runs in
 /// `work` (empty); the instructions file sits next to it, outside Codex's root.
 /// The folder is new, with a random name, and private to the user (0700 on
@@ -629,6 +672,21 @@ impl CallDir {
 
     fn path(&self) -> &Path {
         self.0.path()
+    }
+}
+
+impl Drop for CallDir {
+    /// A Codex just killed with its job can hold `work` as its working folder
+    /// for a moment, and Windows refuses to delete it until it exits: try a
+    /// few more times (at most 1 s) before giving up.
+    fn drop(&mut self) {
+        for _ in 0..40 {
+            match std::fs::remove_dir_all(self.path()) {
+                Ok(()) => return,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+                Err(_) => std::thread::sleep(Duration::from_millis(25)),
+            }
+        }
     }
 }
 
@@ -681,11 +739,24 @@ impl Provider for CodexLane {
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
                 .kill_on_drop(true);
+            // The whole tree Codex starts lives in one job: a process group on
+            // Unix, a Job Object with KILL_ON_JOB_CLOSE on Windows (the child
+            // starts suspended and enters the job before it runs). Dropping
+            // the job (a time-out, a cancelled turn, the end of the call) ends
+            // every process in it, not only the direct child: the npm
+            // launcher's `codex.cmd` -> node -> native codex chain included.
+            let job = throng_engine::proc::JobObject::new(0, false).ok();
+            throng_engine::proc::own_group(&mut cmd);
             #[cfg(windows)]
             {
-                cmd.creation_flags(0x0800_0000);
+                cmd.creation_flags(0x0800_0000 | if job.is_some() { 0x0000_0004 } else { 0 });
             }
             let mut child = cmd.spawn().map_err(|e| fatal(format!("could not start Codex ({}): {e}", exe.display())))?;
+            if let Some(j) = &job {
+                if let Err(e) = j.adopt(&child) {
+                    tracing::warn!("could not put Codex in a job; a time-out may leave its child processes running: {e:#}");
+                }
+            }
             // Sending the prompt is inside the time limit too: a Codex that
             // stops before reading a prompt bigger than the pipe holds must
             // not hang the call.
@@ -706,8 +777,19 @@ impl Provider for CodexLane {
             let stderr = String::from_utf8_lossy(&o.stderr).into_owned();
             if !o.status.success() && !stdout.contains("\"type\"") {
                 if let Some(bad) = rejected_arg(&stderr) {
-                    if let Some(a) = args.iter().find(|a| a.optional && (a.key == bad || a.parts.contains(&bad))) {
-                        dropped().lock().insert(a.key.clone());
+                    let hit = |a: &&Arg| a.key == bad || a.parts.contains(&bad);
+                    // A switch that keeps Codex read-only and unable to run
+                    // commands is never dropped.
+                    if let Some(a) = args.iter().find(|a| !a.optional && hit(a)) {
+                        let what = if a.key == bad { bad.clone() } else { format!("{bad} (for {})", a.key) };
+                        return Err(fatal(format!("this Codex CLI does not support {what}, which throng needs to keep Codex read-only and unable to run commands: update Codex (`codex update`)")));
+                    }
+                    if let Some(a) = args.iter().find(|a| a.optional && hit(a)) {
+                        if dropped().lock().insert(a.key.clone()) {
+                            let n = format!("throng: this Codex CLI does not know {}; its calls run without it{}. Update Codex (`codex update`) to restore it.", a.key, dropped_effect(&a.key));
+                            eprintln!("{n}");
+                            tracing::warn!("{n}");
+                        }
                         continue;
                     }
                     return Err(fatal(format!("this Codex CLI does not support {bad}, which throng needs to keep Codex read-only: update Codex (`codex update`)")));

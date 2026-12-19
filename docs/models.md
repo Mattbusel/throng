@@ -21,8 +21,12 @@ Claude plan. You need no API key.
    `lead = "codex/default"` under `[models]` in your config.
 
 When no model is configured, throng picks one in this order: an API key in the
-environment, then a signed-in Claude Code (your Claude plan), then Codex
-signed in with ChatGPT (your ChatGPT plan), then a running Ollama.
+environment, then a signed-in Claude Code (your Claude plan), then a running
+Ollama, then Codex signed in with ChatGPT (your ChatGPT plan). Local stays
+local: Codex is picked only when nothing else is available. The first time it
+is, throng prints one line on stderr saying that prompts and repository
+content now go to OpenAI through Codex; pin another model with `--model` or
+`[models] lead` to avoid it.
 
 **Where throng looks for `codex`:** `THRONG_CODEX` (when set, the only place it
 looks), then `codex` on PATH, then on Windows the newest Codex app's bundled
@@ -32,16 +36,33 @@ listed by most users, so throng reads the per-user package list in the
 registry instead.
 
 **What one call does:** throng runs one `codex exec --json` with the prompt on
-stdin, in an empty temporary folder that is deleted afterwards. Codex runs with
-its read-only sandbox, approvals set to never and web search off. Its shell,
-apps, plugins, browser and computer use, hooks, sub-agents and background
-daemon are switched off. Your `~/.codex/config.toml` (MCP servers, notify
-commands, service tier) is not loaded; only its login is used. throng's
+stdin, in an empty temporary folder that is deleted afterwards. throng's
 instructions replace Codex's own agent prompt. Tools use throng's text
 protocol, and throng runs them in its own sandbox, exactly as it does for
-every other model. If the installed Codex doesn't know one of these switches,
-throng drops that switch and tries again. It never drops the sandbox, the
-approval setting or the instructions.
+every other model.
+
+What throng enforces on every call:
+
+- Codex runs with its read-only sandbox and approvals set to never, with
+  throng's instructions, and with its shell and exec tools switched off
+  (`--disable shell_tool`, `--disable unified_exec`). A Codex that does not
+  know one of these switches fails the call with "update Codex"; throng never
+  runs it without them.
+- If Codex's events show it running anything itself during a call (a command,
+  a file change, an MCP tool call, a web search, or an item type a later Codex
+  adds), throng refuses the call and does not use its answer.
+- The call runs in its own process group (Unix) or Job Object (Windows). When
+  it times out (`THRONG_CODEX_CALL_TIMEOUT`, default 600 s) or the turn is
+  cancelled, every process it started ends, including the native `codex`
+  behind npm's `codex.cmd` or node launcher.
+
+What throng also asks for, and drops with a one-time warning on stderr when the
+installed Codex does not know the switch: web search off, your
+`~/.codex/config.toml` (MCP servers, notify commands, service tier) not loaded
+(`--ignore-user-config`; only its login is used), and Codex's apps, plugins,
+browser and computer use, hooks, sub-agents and background daemon switched
+off. The warning names the switch; updating Codex (`codex update`) restores
+it.
 
 **What is billed where**
 
@@ -51,9 +72,13 @@ approval setting or the instructions.
   the same tokens would cost at OpenAI's API list price for that model, from
   the bundled `llm_prices` table. Labels read "list-price equivalent, billed
   to your ChatGPT plan".
-- A model the bundled table doesn't list yet is recorded as unpriced and
-  counted at $0, and its tokens are still reported. `gpt-6.3-astra` is not in
-  llm-prices 1.8.1.
+- Codex's current default, `gpt-6.3-astra`, is not in the bundled table
+  (llm-prices 1.8.1). throng prices it from a short, dated fallback list: $8
+  in, $40 out, $0.40 cached and $10 for 30-minute cache writes per million
+  tokens, checked 2026-12-15 against the llm-prices live feed. A row in a
+  newer bundled table replaces the fallback.
+- Any other model the bundled table doesn't list yet is recorded as unpriced
+  and counted at $0, and its tokens are still reported.
 - If Codex is signed in with an API key, or `CODEX_API_KEY` is set, Codex bills
   that key and throng reports `api`.
 - Codex counts cached prompt tokens inside its input count. throng reports

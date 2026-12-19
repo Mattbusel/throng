@@ -972,13 +972,13 @@ pub struct CheckOrigin {
 }
 
 /// What the app should start on when nothing is chosen: a key, a signed-in
-/// Claude Code (the user's Claude plan), Codex signed in with ChatGPT (the
-/// user's ChatGPT plan) or a running Ollama. Null when none.
+/// Claude Code (the user's Claude plan), a running Ollama or Codex signed in
+/// with ChatGPT (the user's ChatGPT plan). Null when none.
 async fn detected_model(ollama: bool) -> Value {
     let claude_code = tokio::task::spawn_blocking(throng_harness::session::config::claude_code_signed_in).await.unwrap_or(false);
-    // Codex is asked (a process) only when a key or the Claude plan would not win anyway.
+    // Codex is asked (a process) only when a key, the Claude plan or Ollama would not win anyway.
     let keyed = throng_harness::session::config::key_set(&|k| std::env::var(k).ok());
-    let codex = !claude_code && !keyed && tokio::task::spawn_blocking(throng_harness::llm::codex_lane::chatgpt_signed_in).await.unwrap_or(false);
+    let codex = !claude_code && !keyed && !ollama && tokio::task::spawn_blocking(throng_harness::llm::codex_lane::chatgpt_signed_in).await.unwrap_or(false);
     let local = throng_harness::session::config::LocalProviders { claude_code, codex, ollama };
     match throng_harness::session::config::detect(&|k| std::env::var(k).ok(), local) {
         Some(d) => json!({"provider": d.spec.provider, "model": d.spec.model, "reason": d.reason}),

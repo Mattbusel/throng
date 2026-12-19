@@ -1,6 +1,6 @@
 //! `throng doctor` and the ChatGPT plan: it finds a signed-in Codex, names the
 //! model throng would use through it, and keeps the detection order (API keys,
-//! then the Claude plan, then the ChatGPT plan, then Ollama). Runs the real
+//! then the Claude plan, then a running Ollama, then the ChatGPT plan). Runs the real
 //! binary against a fake `codex` (a script answering `login status` and
 //! `debug models`) in an environment with no keys, no Claude Code and no
 //! Ollama. No model is called.
@@ -66,6 +66,12 @@ impl Env {
 
     /// `throng <args>` isolated the same way: (exit code, stdout).
     fn run(&self, args: &[&str], codex: &Path, extra: &[(&str, String)]) -> (i32, String) {
+        let (code, out, _) = self.run_err(args, codex, extra);
+        (code, out)
+    }
+
+    /// Like `run`, with stderr: (exit code, stdout, stderr).
+    fn run_err(&self, args: &[&str], codex: &Path, extra: &[(&str, String)]) -> (i32, String, String) {
         let mut c = Command::new(EXE);
         c.args(args)
             .env("THRONG_HOME", self.root.join("home"))
@@ -89,7 +95,7 @@ impl Env {
             c.env(k, v);
         }
         let o = c.output().unwrap();
-        (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned())
+        (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
     }
 }
 
@@ -134,6 +140,36 @@ fn keys_and_the_claude_plan_come_before_the_chatgpt_plan() {
     let (code, out) = e.doctor(&codex, &[("OPENAI_API_KEY", "sk-test".into())]);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("Model: openai/") && out.contains("OPENAI_API_KEY is set"), "a key wins: {out}");
+}
+
+/// Local stays local (SEC-6): with Ollama running, Ollama is the model even
+/// when Codex is signed in with ChatGPT.
+#[test]
+fn a_running_ollama_comes_before_the_chatgpt_plan() {
+    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let e = Env::new();
+    let codex = fake_codex(&e.root, true);
+    let ollama = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let (code, out) = e.doctor(&codex, &[("OLLAMA_HOST", ollama.local_addr().unwrap().to_string())]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("Model: ollama/") && out.contains("Ollama is running"), "Ollama wins over the ChatGPT plan: {out}");
+    assert!(out.contains("ok  Codex: signed in with ChatGPT"), "Codex is still reported: {out}");
+}
+
+/// When detection hands a session to Codex, throng says so once, on stderr:
+/// prompts and repository content now go to OpenAI.
+#[test]
+fn the_first_automatic_codex_pick_prints_a_notice_once() {
+    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let e = Env::new();
+    let codex = fake_codex(&e.root, true);
+    let repo = e.root.join("repo").display().to_string();
+    let args = ["-p", "say hello", "--json", "--mode", "ask", "--repo", &repo];
+    let (_, out, err) = e.run_err(&args, &codex, &[]);
+    assert!(err.contains("using your ChatGPT plan through Codex") && err.contains("OpenAI"), "stderr: {err}\nstdout: {out}");
+    assert!(!out.contains("ChatGPT plan through Codex"), "the notice is not on stdout: {out}");
+    let (_, _, err) = e.run_err(&args, &codex, &[]);
+    assert!(!err.contains("using your ChatGPT plan through Codex"), "shown once: {err}");
 }
 
 #[test]
