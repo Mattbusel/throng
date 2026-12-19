@@ -49,7 +49,7 @@ claude mcp add throng --scope user -- throng mcp
 
 The server speaks MCP 2026-07-28 (per-request versions, `server/discover`) and the `initialize` revisions 2025-06-18, 2025-03-26 and 2024-11-05. It also offers two prompts, `verify` and `swarm`; Claude Code shows them as slash commands.
 
-**4. From Zed, JetBrains IDEs and other ACP editors.** `throng acp` is an Agent Client Protocol agent. In verified mode, edits reach your files only when the turn's verdict is `verified_change`, and every turn ends with one line: verified, not verified or no change. Setup is in [acp.md](acp.md).
+**4. From Zed, JetBrains IDEs and other ACP editors (Experimental).** `throng acp` is an Agent Client Protocol agent, tested in CI against a scripted model, not yet in a real Zed or JetBrains IDE. In verified mode, edits reach your files only when the turn's verdict is `verified_change`, and every turn ends with one line: verified, not verified or no change. Setup is in [acp.md](acp.md).
 
 ## Exit codes and the verdict
 
@@ -177,7 +177,7 @@ The proof tests live in throng's build slots, not in your working tree or the ch
 
 The examiner's tokens and cost are part of the turn's `cost` and count against `--budget` (`throng ci`: `budget_usd`). The stronger default examiner costs more per call than the worker's model: Sonnet's list price is 20 times Haiku's per token (claude-sonnet-5-5 against claude-haiku-5-5 in the llm-prices table throng uses). On a Claude plan the calls are billed to the plan and the verdict reports their list-price equivalent. Pin `[proof] examiner = "claude-code/haiku"` to keep the examiner on Haiku. Once the budget is spent the examiner is not called, and the proof gate reads `none_kept`. A repository's `.throng/config.toml` can turn the proof gate on but cannot turn it off, choose the examiner or keep the tests: those settings come from your user config or the command line.
 
-Status:
+Status (the SWE-bench and internal-task measurements below were taken with the earlier defaults: 2 tests, the worker's own model as the examiner, and a keep rule that discarded every exception other than an assertion):
 
 - Demonstrated in CI on Linux, Windows and macOS with a scripted model: Python (pytest), Rust (cargo test), and small repositories built like the real unittest-style layouts (`crates/harness/tests/proof_unittest.rs`): a Django-style `tests/runtests.py` beside a `package.json` whose test tool is missing, a sympy-style `bin/test` with no pytest installed, and a pytest-looking project checked with `python -m unittest`.
 - Demonstrated in CI through the real binary with a scripted model (`crates/app/tests/proof_replay.rs`) when the check is the agent's replayed run: a Django-style `tests/runtests.py` run on a repository with more than 50 test files, and a sympy-style `bin/test` run with detection off. On both, a wrong fix that the replayed run accepts fails the kept proof test (`not_verified`, exit 3, nothing applied, and the worker hears the test's failure), and the right fix is `verified_change` with evidence `proof`. The same holds for a pytest-configured repository whose Python has no pytest, checked by the agent's replayed `python -m unittest` run: the proof tests run under that runner instead of being skipped as "pytest is not installed". A replayed `npm test`, and a unittest run started in a subfolder, leave the gate `not_run`.
@@ -239,9 +239,13 @@ With 20 agents on the same project, all 4 rounds pass for every agent: 1,770/1,7
 
 Agents work on snapshots, never your files. By default a built-in guard blocks `git push`, the GitHub CLI, network tools and reads of credential files (`.env`, SSH keys, cloud configs). Commands run offline. Every block is shown in the UI and recorded in the run folder. A verified result lands on a local `throng/<id>` branch and as a patch file. Your working tree changes only when you `/apply`, and only if the files it touches are unchanged since the swarm started.
 
+A repository's `.throng/config.toml` cannot set a provider's `base_url` or `api_key_env`: those come only from your user config, so a cloned repository cannot send your API key or your code to another host.
+
 ## Run history from `throng ci` (opt-in)
 
-`throng ci`, and the GitHub Action that runs it, sends a run summary to throng cloud (`https://throng.tensorust.com/api/runs`) only when a run key is set: the `THRONG_RUN_KEY` environment variable, which the Action's `run-key` input sets. Without a run key nothing is sent.
+From 0.6.0, `throng ci` sends a run summary to throng cloud (`https://throng.tensorust.com/api/runs`) only when a run key is set: the `THRONG_RUN_KEY` environment variable, which the Action's `run-key` input sets. Without a run key it sends nothing.
+
+The GitHub Action installs the latest throng release unless you pin its `version` input, so a default workflow runs 0.6.0 or later and sends nothing without a run key. An Action workflow that pins `version` to a 0.5.x release runs a `throng ci` that reports by default (see the end of this section). The Action release that sets `THRONG_NO_REPORT=1` whenever `run-key` is empty, so that no throng version reports without a key, ships when the Action's `v1` tag moves to it; until your workflow uses that Action release, set `THRONG_NO_REPORT: "1"` in the step's `env` if you pin a 0.5.x `version`. With `--proof` (`proof = true` in `.github/throng.toml`), the `status` output can also be `proof_failed`.
 
 - **When:** once per run, after the pull request, review or comment is posted.
 - **What:** the repository name (`owner/name`), the event, mode and issue or pull request number, the first 500 characters of the goal (issue text; for an autofix run it can include the start of the failed job's log), the status and last check line, agent counts, done claims and false "done"s caught, tests passed and failed, the model ladder, tokens, cost in USD, wall time, provider and model, the pull request URL and branch, the Actions run id and URL, and the throng version. No diff, patch or repository file.
@@ -269,7 +273,7 @@ It never deletes anything outside `projects/`: sessions, knowledge, the vault, r
 
 ## Builds without the node commands
 
-The release CLI and desktop builds leave out the commands for a throng-router coordinator and the Economic Node: `throng worker`, `throng remote` and `throng economy`. Running one prints which build has it. They are in the node build: `throng-node-<target>.tar.gz` on Linux releases from 0.6.0 (with the `throng-economy` binary), or `cargo install throng --locked --features node`.
+The release CLI and desktop builds leave out the commands for a throng-router coordinator and the Economic Node: `throng worker`, `throng remote` and `throng economy`. Running one prints which build has it. They are in the node build: `throng-node-<target>.tar.gz` on Linux releases from 0.6.0 (with the `throng-economy` binary, which is no longer in `throng-<target>.tar.gz`), or `cargo install throng --locked --no-default-features --features node` (without `--no-default-features` the build keeps the desktop app and needs the webkit2gtk development libraries on Linux).
 
 ## Build
 

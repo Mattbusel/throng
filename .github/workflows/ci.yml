@@ -132,6 +132,10 @@ jobs:
           node-version: 22
       - name: identity check tests
         run: node --test scripts/identity-check.test.mjs
+      # Node tests no other job runs: the PR review checks and the test-summary
+      # Action (scripts/workflow-policy.test.mjs keeps every test file in a workflow).
+      - name: review checks and the test-summary Action (node --test)
+        run: node --test review-check.test.mjs actions/test-summary/index.test.mjs
       - name: product sentence, superseded identities, commit links
         run: node scripts/identity-check.mjs
 
@@ -249,6 +253,8 @@ jobs:
           node-version: 22
       - name: Homebrew formula and Scoop manifest generation
         run: node --test scripts/package-manifests.test.mjs
+      - name: install.sh targets, the toolbox node-build check, workflow rules
+        run: node --test scripts/install-sh.test.mjs scripts/workflow-policy.test.mjs
       - name: workflow syntax (actionlint)
         run: |
           set -euo pipefail
@@ -257,6 +263,21 @@ jobs:
           echo "233b280d05e100837f4af1433c7b40a5dcb306e3aa68fb4f17f8a7f45a7df7b4  al.tgz" | sha256sum -c -
           tar -xzf al.tgz actionlint
           ./actionlint -shellcheck= -pyflakes= -color .github/workflows/*.yml
+
+  # release.yml cross-builds the Intel Mac CLI (throng-x86_64-apple-darwin) on
+  # the Apple silicon runner and never runs it; this builds the target first.
+  intel-mac:
+    name: check (intel mac cli)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: intel-mac
+      - run: cargo check -p throng --bin throng --no-default-features --locked --target x86_64-apple-darwin
 
   # The Windows release executable, built exactly as release.yml builds the
   # x86_64-pc-windows-msvc archive. It may not grow past 0.5.20's.

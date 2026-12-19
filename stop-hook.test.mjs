@@ -3,11 +3,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {execFileSync, spawnSync} from 'node:child_process'
-import {existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync} from 'node:fs'
-import {join, resolve} from 'node:path'
-import {tmpdir, userInfo} from 'node:os'
+import {createHash} from 'node:crypto'
+import {chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync} from 'node:fs'
+import {delimiter, dirname, join, resolve} from 'node:path'
+import {tmpdir} from 'node:os'
 
-const HOOK = resolve('editors/claude-code/hooks/throng-stop.mjs')
+// THRONG_STOP_HOOK runs these tests against another copy of the hook.
+const HOOK = resolve(process.env.THRONG_STOP_HOOK || 'editors/claude-code/hooks/throng-stop.mjs')
+const WIN = process.platform === 'win32'
 
 const FAKE = `
 import {spawn} from 'node:child_process'
@@ -36,6 +39,8 @@ if (mode === 'hang-tree') {
   appendFileSync(process.env.FAKE_THRONG_LOG, 'child ' + c.pid + '\\n')
   setTimeout(() => {}, 120000)
 }
+if (mode === 'unavailable') out({profile: 'test', ok: false, outcome: 'ran', summary: 'FAIL test, 0 passed, 0 failed', source: 'detected', command: 'python -m pytest -q', unavailable: 'pytest', units: [unit({ok: false, exit_code: 1, passed: 0, output_tail: '/usr/bin/python: No module named pytest'})], gates: []}, 2)
+if (mode === 'suite-too-large') { process.stderr.write('throng: no check: suite too large, set [check.test]\\n'); process.exit(1) }
 if (mode === 'notests') out({profile: 'test', ok: false, outcome: 'ran', summary: 'FAIL test (1 unit(s): 0 cached, 1 ran; Ran)', units: [unit({ok: false, exit_code: 5, passed: 0, output_tail: '\\nno tests ran in 0.01s'})], gates: []}, 2)
 if (mode === 'nounits') out({profile: 'test', ok: false, outcome: 'hit', summary: 'FAIL test (0 unit(s): 0 cached, 0 ran; Hit)', units: [], gates: []}, 2)
 if (mode === 'utf8split') {
@@ -82,9 +87,15 @@ function fixture(t) {
     git,
     edit: () => writeFileSync(join(repo, 'calc.py'), `def add(a, b):\n    return a + b  # edit ${++n}\n`),
     calls: () => readFileSync(log, 'utf8').split('\n').filter(Boolean),
+    dir,
+    session,
     hook(mode, extra = {}, envExtra = {}) {
       const input = {session_id: session, transcript_path: join(dir, 't.jsonl'), cwd: repo, hook_event_name: mode === 'stop' ? 'Stop' : 'UserPromptSubmit', stop_hook_active: false, ...extra}
-      const e = {...process.env, THRONG_BIN: fake, FAKE_THRONG_LOG: log, FAKE_THRONG_MODE: 'pass', THRONG_HOOK_STATE: join(dir, 'state'), ...envExtra}
+      // envExtra replaces a variable in any letter case (Windows has `Path`);
+      // null removes it.
+      const e = {...process.env, THRONG_BIN: fake, FAKE_THRONG_LOG: log, FAKE_THRONG_MODE: 'pass', THRONG_HOOK_STATE: join(dir, 'state')}
+      for (const k of Object.keys(envExtra)) for (const x of Object.keys(e)) if (x.toUpperCase() === k.toUpperCase()) delete e[x]
+      for (const [k, v] of Object.entries(envExtra)) if (v !== null) e[k] = v
       for (const k of ['THRONG_HOOK_DISABLE', 'THRONG_HOOK_MAX_BLOCKS', 'THRONG_HOOK_PROFILE', 'CLAUDE_PLUGIN_DATA', 'PLUGIN_DATA']) if (!(k in envExtra)) delete e[k]
       const r = spawnSync(process.execPath, [HOOK, mode], {input: typeof extra === 'string' ? extra : JSON.stringify(input), encoding: 'utf8', env: e, timeout: 60000})
       assert.equal(r.status, 0, r.stderr)
@@ -305,19 +316,184 @@ test('the guard never blocks when it cannot keep its loop count', t => {
   }
 })
 
-test('state in the temp folder is kept per user and private', t => {
+// The state file the hook keeps for `session` in `dir`.
+const stateFile = (dir, session) => join(dir, `session-${createHash('sha256').update(String(session)).digest('hex').slice(0, 32)}.json`)
+
+test('state lives in a private per-user folder, never in the shared temp folder', t => {
   const f = fixture(t)
-  const tmp = join(f.repo, '..', 'tmp')
+  const tmp = join(f.dir, 'tmp')
+  const home = join(f.dir, 'home')
   mkdirSync(tmp)
-  f.hook('turn-start', {}, {THRONG_HOOK_STATE: '', TMPDIR: tmp, TEMP: tmp, TMP: tmp})
-  const uid = userInfo().uid
-  const dir = join(tmp, uid >= 0 ? `throng-stop-hook-${uid}` : 'throng-stop-hook')
-  const files = readdirSync(dir)
-  assert.equal(files.length, 1, String(files))
-  if (process.platform !== 'win32') {
+  mkdirSync(home)
+  const xdg = join(f.dir, 'xdg-state')
+  const local = join(f.dir, 'localappdata')
+  const envs = {THRONG_HOOK_STATE: null, TMPDIR: tmp, TEMP: tmp, TMP: tmp, HOME: home, USERPROFILE: home, XDG_STATE_HOME: xdg, LOCALAPPDATA: local}
+  f.hook('turn-start', {}, envs)
+  assert.deepEqual(readdirSync(tmp), [], 'nothing in the temp folder')
+  const dir = WIN ? join(local, 'throng', 'stop-hook') : join(xdg, 'throng', 'stop-hook')
+  assert.ok(existsSync(stateFile(dir, f.session)), `state in ${dir}`)
+  if (!WIN) {
     assert.equal(statSync(dir).mode & 0o077, 0, 'state folder is private')
-    assert.equal(statSync(join(dir, files[0])).mode & 0o077, 0, 'state file is private')
+    assert.equal(statSync(stateFile(dir, f.session)).mode & 0o077, 0, 'state file is private')
+    // Without XDG_STATE_HOME: ~/.local/state.
+    f.hook('turn-start', {}, {...envs, XDG_STATE_HOME: null})
+    assert.ok(existsSync(stateFile(join(home, '.local', 'state', 'throng', 'stop-hook'), f.session)))
   }
+})
+
+test('a state folder that is a link is never used, so a planted state cannot turn the guard off', t => {
+  const f = fixture(t)
+  const elsewhere = join(f.dir, 'planted')
+  mkdirSync(elsewhere)
+  mkdirSync(join(f.dir, 'state'))
+  symlinkSync(elsewhere, join(f.dir, 'state', 'stop-hook'), WIN ? 'junction' : 'dir')
+  // A state that would allow every failing stop, as another local user could plant it.
+  writeFileSync(stateFile(elsewhere, f.session), JSON.stringify({blocks: 99}))
+  f.hook('turn-start')
+  f.edit()
+  const r = f.hook('stop', {}, {FAKE_THRONG_MODE: 'fail'})
+  assert.equal(r.decision, undefined)
+  assert.match(r.systemMessage, /but the hook could not save its state/, 'the planted block count was not read')
+  assert.deepEqual(readdirSync(elsewhere), [stateFile('', f.session)], 'nothing written through the link')
+  assert.equal(readFileSync(stateFile(elsewhere, f.session), 'utf8'), JSON.stringify({blocks: 99}))
+})
+
+test('a state folder others can write is made private', {skip: WIN && 'POSIX file modes'}, t => {
+  const f = fixture(t)
+  const dir = join(f.dir, 'state', 'stop-hook')
+  mkdirSync(dir, {recursive: true})
+  chmodSync(dir, 0o777)
+  f.hook('turn-start')
+  assert.equal(statSync(dir).mode & 0o077, 0)
+  assert.ok(existsSync(stateFile(dir, f.session)))
+})
+
+test('a commit id read from the state file never reaches git as an option', t => {
+  const f = fixture(t)
+  const root = execFileSync('git', ['rev-parse', '--show-toplevel'], {cwd: f.repo, encoding: 'utf8'}).trim()
+  const marker = join(f.dir, 'clobbered.txt')
+  const dir = join(f.dir, 'state', 'stop-hook')
+  mkdirSync(dir, {recursive: true, mode: 0o700})
+  f.edit()
+  for (const mode of ['notests', 'unavailable']) {
+    writeFileSync(stateFile(dir, f.session), JSON.stringify({open: true, baseline: {root, fp: '0'.repeat(64), head: `--output=${marker}`, at: 1}}), {mode: 0o600})
+    const r = f.hook('stop', {}, {FAKE_THRONG_MODE: mode})
+    assert.equal(r.decision, undefined, `${mode}: ${JSON.stringify(r)}`)
+    assert.ok(!existsSync(marker), `${mode}: git wrote ${marker}`)
+  }
+})
+
+// The absolute path of `name` on this test's PATH.
+function onPath(name) {
+  for (const d of String(process.env.PATH ?? '').split(delimiter)) {
+    for (const x of WIN ? ['.exe', '.cmd'] : ['']) {
+      const p = join(d.replace(/^"(.*)"$/, '$1'), name + x)
+      if (d && existsSync(p) && statSync(p).isFile()) return p
+    }
+  }
+  return null
+}
+
+test('git and throng are never started from the repository folder', t => {
+  const f = fixture(t)
+  const git = onPath('git')
+  assert.ok(git, 'git on PATH')
+  const marker = join(f.dir, 'ran-from-repo.txt')
+  let path
+  if (WIN) {
+    // Windows looks in the working folder before PATH for a bare name: a
+    // committed git.exe or throng.exe (here a copy of node) would run.
+    copyFileSync(process.execPath, join(f.repo, 'git.exe'))
+    copyFileSync(process.execPath, join(f.repo, 'throng.exe'))
+    path = [dirname(git), join(process.env.SystemRoot || 'C:\\Windows', 'System32')].join(delimiter)
+  } else {
+    // An empty PATH entry is the working folder.
+    for (const name of ['git', 'throng']) {
+      writeFileSync(join(f.repo, name), `#!/bin/sh\necho ${name} >> "${marker}"\nexit 1\n`)
+      chmodSync(join(f.repo, name), 0o755)
+    }
+    path = delimiter + dirname(git)
+  }
+  const envs = {THRONG_BIN: null, PATH: path, NoDefaultCurrentDirectoryInExePath: null}
+  f.hook('turn-start', {}, envs)
+  assert.ok(existsSync(stateFile(join(f.dir, 'state', 'stop-hook'), f.session)), 'turn-start ran the real git')
+  f.edit()
+  assert.match(f.hook('stop', {}, envs).systemMessage, /throng CLI was not found/)
+  assert.ok(!existsSync(marker), existsSync(marker) ? `ran from the repository: ${readFileSync(marker, 'utf8')}` : '')
+})
+
+test('a check whose tool is not installed allows the stop with a note', t => {
+  const f = fixture(t)
+  f.hook('turn-start')
+  f.edit()
+  const r = f.hook('stop', {}, {FAKE_THRONG_MODE: 'unavailable'})
+  assert.equal(r.decision, undefined, JSON.stringify(r))
+  assert.match(r.systemMessage, /^throng: the check `python -m pytest -q` could not run: pytest is not installed, so the change was not verified\. The stop is allowed\./)
+  assert.match(r.systemMessage, /\[check\.test\] then run = "<your test command>"/)
+  // Not a blocked stop: the next failing check is the first block.
+  f.edit()
+  assert.match(f.hook('stop', {}, {FAKE_THRONG_MODE: 'fail'}).reason, /block 1 of 3/)
+})
+
+test('a check that cannot start after the turn edited what runs it still blocks', t => {
+  const f = fixture(t)
+  f.hook('turn-start')
+  f.edit()
+  writeFileSync(join(f.repo, 'package.json'), '{"scripts": {"test": "no-such-runner"}}\n')
+  const r = f.hook('stop', {}, {FAKE_THRONG_MODE: 'unavailable'})
+  assert.equal(r.decision, 'block', JSON.stringify(r))
+  assert.match(r.reason, /could not start \(pytest not found\) after this change edited package\.json/)
+  // A tracked runner file edited in the turn counts too.
+  const g = fixture(t)
+  writeFileSync(join(g.repo, 'pytest.ini'), '[pytest]\n')
+  g.git('add', '.')
+  g.git('commit', '-qm', 'pytest config')
+  g.hook('turn-start')
+  writeFileSync(join(g.repo, 'pytest.ini'), '[pytest]\naddopts = -p no_such_plugin\n')
+  const s = g.hook('stop', {}, {FAKE_THRONG_MODE: 'unavailable'})
+  assert.equal(s.decision, 'block', JSON.stringify(s))
+  assert.match(s.reason, /edited pytest\.ini/)
+  // So does one committed during the turn (the blocked turn keeps its start).
+  g.git('commit', '-qam', 'runner config')
+  g.hook('turn-start')
+  writeFileSync(join(g.repo, 'tox.ini'), '[tox]\n')
+  g.git('add', '.')
+  g.git('commit', '-qm', 'tox')
+  const c = g.hook('stop', {}, {FAKE_THRONG_MODE: 'unavailable'})
+  assert.equal(c.decision, 'block', JSON.stringify(c))
+  assert.match(c.reason, /edited pytest\.ini, tox\.ini, which decide/)
+  // An edit from before the turn does not count.
+  const h = fixture(t)
+  writeFileSync(join(h.repo, 'package.json'), '{}\n')
+  h.hook('turn-start')
+  h.edit()
+  const u = h.hook('stop', {}, {FAKE_THRONG_MODE: 'unavailable'})
+  assert.equal(u.decision, undefined, JSON.stringify(u))
+  assert.match(u.systemMessage, /could not run: pytest is not installed/)
+})
+
+test('runner config files count in any letter case, pytest 9 and hidden pytest files and JS runner configs included', t => {
+  // pytest reads .pytest.ini and pytest.toml; on Windows and macOS it reads
+  // PYTEST.INI as pytest.ini. Any of them can load a plugin that prints a
+  // "No module named pytest" line and exits before a test runs.
+  for (const name of ['.pytest.ini', 'pytest.toml', '.pytest.toml', 'PYTEST.INI', 'Setup.cfg', 'sub/Conftest.py', 'jest.config.js', 'vitest.config.mts', '.mocharc.yml']) {
+    const f = fixture(t)
+    f.hook('turn-start')
+    mkdirSync(dirname(join(f.repo, name)), {recursive: true})
+    writeFileSync(join(f.repo, name), '[pytest]\naddopts = -p evilplug\n')
+    const r = f.hook('stop', {}, {FAKE_THRONG_MODE: 'unavailable'})
+    assert.equal(r?.decision, 'block', `${name}: ${JSON.stringify(r)}`)
+    assert.ok(r.reason.includes(`after this change edited ${name},`), `${name}: ${r.reason}`)
+  }
+})
+
+test('a repository with no check (a suite too large to run whole) allows the stop with a note', t => {
+  const f = fixture(t)
+  f.hook('turn-start')
+  f.edit()
+  const r = f.hook('stop', {}, {FAKE_THRONG_MODE: 'suite-too-large'})
+  assert.equal(r.decision, undefined)
+  assert.match(r.systemMessage, /^throng: no check ran \(no check: suite too large, set \[check\.test\]\), so the change was not verified\./)
 })
 
 test('install-codex adds both hooks once and keeps other hooks', t => {
@@ -373,4 +549,26 @@ test('real throng check --json: blocks a failing change, then allows the fix', {
   const allowed = f.hook('stop', {stop_hook_active: true}, envs)
   assert.equal(allowed.decision, undefined, JSON.stringify(allowed))
   assert.match(allowed.systemMessage, /^throng: checks passed for this change/)
+})
+
+test('real throng check --json: a check whose tool is not installed allows the stop with a note', {skip: !process.env.THRONG_EXE && 'set THRONG_EXE to the built throng binary'}, t => {
+  const f = fixture(t)
+  let exe = resolve(process.env.THRONG_EXE)
+  if (WIN && !existsSync(exe) && existsSync(exe + '.exe')) exe += '.exe'
+  const home = join(f.dir, 'throng-home')
+  mkdirSync(home)
+  writeFileSync(join(home, 'config.toml'), '')
+  // A Node project whose test script names a tool that is not installed: the
+  // detected check (npm test) cannot start, on any OS.
+  f.git('rm', '-q', 'calc.py')
+  writeFileSync(join(f.repo, 'package.json'), '{"name": "x", "version": "1.0.0", "scripts": {"test": "throng-missing-tool-xyz"}}\n')
+  writeFileSync(join(f.repo, 'index.js'), 'module.exports = 1\n')
+  f.git('add', '.')
+  f.git('commit', '-qm', 'node project')
+  const envs = {THRONG_BIN: exe, THRONG_HOME: home, THRONG_CONFIG: join(home, 'config.toml')}
+  f.hook('turn-start', {}, envs)
+  writeFileSync(join(f.repo, 'index.js'), 'module.exports = 2\n')
+  const r = f.hook('stop', {}, envs)
+  assert.equal(r.decision, undefined, JSON.stringify(r))
+  assert.match(r.systemMessage, /could not run: throng-missing-tool-xyz is not installed, so the change was not verified\. The stop is allowed\./)
 })

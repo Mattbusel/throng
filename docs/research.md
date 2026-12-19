@@ -4,6 +4,8 @@ throng is the open-source coding agent that hands back only the changes your tes
 
 This page lists the research built around it. Everything here is **Experimental**: the commands run, the numbers below link to their runs, and any of it can change or go away in a release without notice. `throng --help` does not list these commands; `throng help experimental` does.
 
+`throng worker`, `throng remote` and `throng economy` are only in the node build from 0.6.0: `throng-node-<target>.tar.gz` on Linux releases (with the `throng-economy` binary), or `cargo install throng --locked --no-default-features --features node`. The release CLI and desktop builds print which build has them and exit 2.
+
 | Experiment | Command | Status | Docs | Measured results |
 | --- | --- | --- | --- | --- |
 | Verified evolutionary search (AlphaEvolve-style problems with a machine-checkable score) | `throng evolve` | Experimental | [evolve.md](evolve.md) | [Evolve benchmarks](benchmarks.md#evolve), [circle packing baselines](../bench/evolve/circle_packing/BASELINES.md) |

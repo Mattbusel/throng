@@ -70,7 +70,7 @@ Add a worker. On the router:
 throng-router invite laptop --roles run
 ```
 
-On the worker (Linux, macOS or Windows, with git and the toolchains your repos need). `throng worker` and `throng remote` are in the node build of throng, not in the release CLI or desktop builds (from 0.6.0): on Linux use `throng-node-<target>.tar.gz` from the release; elsewhere `cargo install throng --locked --features node`.
+On the worker (Linux, macOS or Windows, with git and the toolchains your repos need). `throng worker` and `throng remote` are in the node build of throng, not in the release CLI or desktop builds (from 0.6.0): on Linux use `throng-node-<target>.tar.gz` from the release; elsewhere `cargo install throng --locked --no-default-features --features node`.
 
 ```sh
 throng worker --join thr1.eyJu...     # first run enrolls; later runs reconnect by themselves

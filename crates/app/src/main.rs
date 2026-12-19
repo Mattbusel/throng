@@ -766,7 +766,9 @@ fn main() {
 /// that says which build has it. Exit 2.
 #[cfg(not(feature = "node"))]
 fn node_only(cmd: &str) -> i32 {
-    eprintln!("throng {cmd}: not in this build. It is in the node build: the throng-node-<target> archive of a Linux release, or `cargo install throng --locked --features node`.");
+    eprintln!(
+        "throng {cmd}: not in this build. It is in the node build: the throng-node-<target> archive of a Linux release, or `cargo install throng --locked --no-default-features --features node`."
+    );
     2
 }
 

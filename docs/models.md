@@ -96,11 +96,11 @@ $0.40 cached per million tokens). Setup: one Windows PC, Codex CLI
 0.179.0-alpha.5.1 from the Codex app, a debug build of throng. These are small
 fixtures, not a benchmark.
 
-**A cross-provider examiner (Vision):** the proof gate is not in this build.
-Its examiner is a model spec like every other role, so once that gate ships,
-`[proof] examiner = "codex/<model>"` will select this lane, for example to
-check a Claude-plan worker's change with a different provider. This has not
-been tested yet.
+**A cross-provider examiner (Experimental):** the proof gate ships in 0.6.0,
+and its examiner is a model spec like every other role.
+`[proof] examiner = "codex/<model>"` (or `--examiner codex/<model>`) selects
+this lane as the examiner, for example to check a Claude-plan worker's change
+with a different provider. It has not yet been run with a Codex examiner.
 
 ## Model registry
 

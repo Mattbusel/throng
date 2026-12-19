@@ -17,7 +17,7 @@ Django (764 test files) and SymPy (579) have suites too large to be the routine 
 
 - **Tasks.** The 5 Django and SymPy development tasks of the native SWE-bench Verified set: `django__django-14434`, `-15467`, `-16116`, `sympy__sympy-22456`, `-24562`. None is among the 24 tasks pre-registered for the 0.6 release claim. On each, the hidden FAIL_TO_PASS tests fail on the starting commit and pass with the reference fix.
 - **Runs.** `throng -p "<issue text + the task's Python and test runner>" --json --model claude-code/haiku`, with a fresh `THRONG_HOME`, an empty `THRONG_CONFIG`, a fresh checkout and a 30-minute cap. The repository is installed in editable mode in the task's Python, as SWE-bench installs it. Each run is graded by the task's hidden tests. One run per task, plus a second run on `django__django-15467` (6 of the 8 runs allowed).
-- **Build.** release-0.6 at `12452a6` plus this change, a debug build (`--no-default-features`). Driver: the swe-dev `run.py`, unchanged, through a wrapper that gives this lane its own checkout and results folders.
+- **Build.** release-0.6 at `12452a6` plus this change, a debug build (`--no-default-features`). Driver: the development-task runner (not published), unchanged, through a wrapper that gives this lane its own checkout and results folders.
 
 ## Results (6 runs)
 

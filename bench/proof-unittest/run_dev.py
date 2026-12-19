@@ -1,12 +1,12 @@
 """Measure the proof gate's unittest-style templates on SWE-bench Verified development tasks.
 
-python -I bench/proof-unittest/run_dev.py --swe-dev <bench-060/swe-dev> --out-dir <dir> --exe <proof_bench.exe>
+python -I bench/proof-unittest/run_dev.py --swe-dev <dev-tasks folder> --out-dir <dir> --exe <proof_bench.exe>
     [--only <iid> ...] [--reuse-replies]
 
-Tasks: the validated rows of <swe-dev>/candidates.json (never the 24 pre-registered swe-native tasks: the
+Tasks: the validated rows of <dev-tasks folder>/candidates.json (never the 24 pre-registered benchmark tasks: the
 driver refuses them). For each task, one examiner call (claude-code/haiku, k = 2) on the base tree, the keep
 rule on the base, then the kept tests against two candidates: the gold patch (a kept test failing there is a
-false reject) and the untouched base (every kept test should fail there). Reads swe-dev read-only; writes
+false reject) and the untouched base (every kept test should fail there). Reads that folder read-only; writes
 only under --out-dir. One task at a time; checks available RAM before each run.
 """
 from __future__ import annotations

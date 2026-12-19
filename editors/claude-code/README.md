@@ -6,7 +6,7 @@ Install the [Throng CLI](https://throng.tensorust.com/install#cli) on PATH and r
 
 ## Done guard
 
-The plugin adds a Stop hook. When a turn changed files in a Git repository, Claude cannot stop until `throng check` passes. A failing check sends Claude back to work with the names of the failing tests. The hook allows the stop after 3 blocked attempts per session, and whenever it cannot run the check. It needs Node.js 18 or later on PATH. Set `THRONG_HOOK_DISABLE=1` to turn it off. Details, Codex setup and settings: [docs/hooks.md](../../docs/hooks.md).
+The plugin adds a Stop hook. When a turn changed files in a Git repository and `throng check` fails, the hook sends Claude back to work with the names of the failing tests, up to 3 times per session. It allows the stop, with a line saying the change was not verified, when the repository has no check or the check cannot run (for example, its test tool is not installed). It needs Node.js 18 or later on PATH. Set `THRONG_HOOK_DISABLE=1` to turn it off. Details, Codex setup and settings: [docs/hooks.md](../../docs/hooks.md).
 
 ## Restore a vault after an update
 

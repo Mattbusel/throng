@@ -128,3 +128,18 @@ fn hidden_commands_still_parse_and_run() {
     let typo = throng(&["experimentl"]);
     assert_eq!(typo.status.code(), Some(2), "{typo:?}");
 }
+
+/// A build without the node commands names the node build, with a cargo
+/// command that also works on a headless Linux box: the default `desktop`
+/// feature needs the webkit2gtk development libraries there.
+#[cfg(not(feature = "node"))]
+#[test]
+fn node_commands_name_the_node_build() {
+    for cmd in ["worker", "remote", "economy"] {
+        let out = throng(&[cmd]);
+        assert_eq!(out.status.code(), Some(2), "{cmd}: {out:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("throng-node-<target>"), "{cmd}: {err}");
+        assert!(err.contains("`cargo install throng --locked --no-default-features --features node`"), "{cmd}: {err}");
+    }
+}

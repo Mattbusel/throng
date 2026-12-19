@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 
 export const FORMULA_ASSETS = {
   macArm: "throng-aarch64-apple-darwin.tar.gz",
+  macIntel: "throng-x86_64-apple-darwin.tar.gz",
   linuxIntel: "throng-x86_64-unknown-linux-musl.tar.gz",
   linuxArm: "throng-aarch64-unknown-linux-musl.tar.gz",
 };
@@ -54,11 +55,16 @@ function sha(sums, asset) {
 
 const url = (repo, version, asset) => `https://github.com/${repo}/releases/download/v${version}/${asset}`;
 
+// The product sentence (scripts/identity-check.mjs checks both). Homebrew wants
+// a fragment: no leading formula name, no final period, at most 80 characters.
+export const FORMULA_DESC = "Open-source coding agent that hands back only the changes your tests verified";
+export const SCOOP_DESCRIPTION = "throng is the open-source coding agent that hands back only the changes your tests verified. Terminal, desktop app and MCP server.";
+
 export function formula(version, sums, repo = "Mattbusel/throng") {
   const v = normalizeVersion(version);
   const a = FORMULA_ASSETS;
   return `class Throng < Formula
-  desc "Coding agents that only hand back changes your build and tests passed"
+  desc "${FORMULA_DESC}"
   homepage "https://github.com/${repo}"
   version "${v}"
   license "MIT"
@@ -67,6 +73,10 @@ export function formula(version, sums, repo = "Mattbusel/throng") {
     on_arm do
       url "${url(repo, v, a.macArm)}"
       sha256 "${sha(sums, a.macArm)}"
+    end
+    on_intel do
+      url "${url(repo, v, a.macIntel)}"
+      sha256 "${sha(sums, a.macIntel)}"
     end
   end
 
@@ -98,7 +108,7 @@ export function scoop(version, sums, repo = "Mattbusel/throng") {
   const auto = (asset) => ({ url: `https://github.com/${repo}/releases/download/v$version/${asset}`, extract_dir: asset.replace(/\.zip$/, ""), hash: { url: "$url.sha256" } });
   const m = {
     version: v,
-    description: "Coding agents that only hand back changes your build and tests passed (terminal, desktop app, MCP server).",
+    description: SCOOP_DESCRIPTION,
     homepage: `https://github.com/${repo}`,
     license: "MIT",
     architecture: { "64bit": arch(SCOOP_ASSETS.x64), arm64: arch(SCOOP_ASSETS.arm64) },

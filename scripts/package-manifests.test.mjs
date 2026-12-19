@@ -2,8 +2,9 @@
 //
 // The Homebrew formula and Scoop manifest release.yml pushes: a fake 0.6.0
 // release with real-looking checksums gives the right URLs and hashes, the
-// live 0.5.15 files are reproduced byte for byte (so a bump changes only
-// version, URL and hash lines), and missing checksums stop the bump.
+// live 0.5.15 files are reproduced byte for byte apart from the 0.6.0 changes
+// (the product sentence, and the Intel Mac build in the formula), and missing
+// checksums stop the bump.
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -13,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { FORMULA_ASSETS, SCOOP_ASSETS, formula, readSums, scoop } from "./package-manifests.mjs";
+import { FORMULA_ASSETS, FORMULA_DESC, SCOOP_ASSETS, SCOOP_DESCRIPTION, formula, readSums, scoop } from "./package-manifests.mjs";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 const script = join(here, "package-manifests.mjs");
@@ -56,14 +57,25 @@ describe("package manifests", () => {
     assert.equal(m.bin, "throng.exe");
   });
 
-  it("reproduces the published 0.5.15 formula exactly", () => {
+  it("reproduces the published 0.5.15 formula, plus the Intel Mac build and the product sentence", () => {
     const live = readFileSync(join(here, "testdata", "homebrew-throng-0.5.15.rb"), "utf8").replace(/\r\n/g, "\n");
     const sums = {};
     for (const [, u, h] of live.matchAll(/url "([^"]+)"\s+sha256 "([0-9a-f]{64})"/g)) sums[u.split("/").pop()] = h;
-    assert.equal(formula("0.5.15", { ...sums, ...Object.fromEntries(Object.values(SCOOP_ASSETS).map((a) => [a, hashOf(a)])) }), live);
+    const out = formula("0.5.15", { ...sums, [FORMULA_ASSETS.macIntel]: hashOf(FORMULA_ASSETS.macIntel), ...Object.fromEntries(Object.values(SCOOP_ASSETS).map((a) => [a, hashOf(a)])) });
+    const intel = `    on_intel do\n      url "https://github.com/Mattbusel/throng/releases/download/v0.5.15/${FORMULA_ASSETS.macIntel}"\n      sha256 "${hashOf(FORMULA_ASSETS.macIntel)}"\n    end\n`;
+    // The Intel block sits inside on_macos, after on_arm.
+    assert.ok(out.includes(`      sha256 "${sums[FORMULA_ASSETS.macArm]}"\n    end\n${intel}  end\n\n  on_linux do`), out);
+    assert.equal(out.replace(intel, "").replace(`  desc "${FORMULA_DESC}"`, '  desc "Coding agents that only hand back changes your build and tests passed"'), live);
   });
 
-  it("fixes the Scoop arm64 URL that pointed at v0.5.0, and changes nothing else", () => {
+  it("serves Intel Macs from the macOS block", () => {
+    const f = formula("0.6.0", readSums(fakeDist()));
+    const mac = f.slice(f.indexOf("on_macos do"), f.indexOf("on_linux do"));
+    assert.match(mac, /on_intel do\n {6}url "https:\/\/github\.com\/Mattbusel\/throng\/releases\/download\/v0\.6\.0\/throng-x86_64-apple-darwin\.tar\.gz"/);
+    assert.match(mac, /on_arm do\n {6}url "[^"]+\/throng-aarch64-apple-darwin\.tar\.gz"/);
+  });
+
+  it("fixes the Scoop arm64 URL that pointed at v0.5.0, and changes nothing else but the description", () => {
     const live = readFileSync(join(here, "testdata", "scoop-throng-0.5.15.json"), "utf8").replace(/\r\n/g, "\n");
     const old = JSON.parse(live);
     const sums = { [SCOOP_ASSETS.x64]: old.architecture["64bit"].hash, [SCOOP_ASSETS.arm64]: hashOf(SCOOP_ASSETS.arm64), ...Object.fromEntries(Object.values(FORMULA_ASSETS).map((a) => [a, hashOf(a)])) };
@@ -73,6 +85,7 @@ describe("package manifests", () => {
     assert.equal(a.length, b.length);
     const changed = a.map((l, i) => [l, b[i]]).filter(([x, y]) => x !== y);
     assert.deepEqual(changed, [
+      [`    "description": ${JSON.stringify(old.description)},`, `    "description": ${JSON.stringify(SCOOP_DESCRIPTION)},`],
       [`            "url": "https://github.com/Mattbusel/throng/releases/download/v0.5.0/${SCOOP_ASSETS.arm64}",`, `            "url": "https://github.com/Mattbusel/throng/releases/download/v0.5.15/${SCOOP_ASSETS.arm64}",`],
       [`            "hash": "${old.architecture.arm64.hash}",`, `            "hash": "${hashOf(SCOOP_ASSETS.arm64)}",`],
     ]);

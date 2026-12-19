@@ -34,6 +34,14 @@ while [ $# -gt 0 ]; do
 	*) echo "unknown option $1"; exit 2 ;;
 	esac
 done
+# /usr/bin/throng must be the node build: from 0.6.0 the release CLI has no `throng worker`, and the
+# toolbox worker service below would restart it forever. Checked before anything changes on the router.
+# THRONG_NODE_BIN checks another file (scripts/install-sh.test.mjs).
+NODE_BIN=${THRONG_NODE_BIN:-/usr/bin/throng}
+if ! "$NODE_BIN" worker --help >/dev/null 2>&1; then
+	echo "install.sh: $NODE_BIN has no 'throng worker'. Install the node build first: throng from throng-node-<target>.tar.gz on the release page (the release CLI leaves it out from 0.6.0)." >&2
+	exit 1
+fi
 IMG=localhost/throng-toolbox:$TAG
 UIDMAP=0:200000:65536
 W=201000 # the container user w (uid 1000) as the host sees it

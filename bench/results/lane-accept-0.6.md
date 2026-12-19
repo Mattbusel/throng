@@ -60,6 +60,5 @@ Evidence label: **Demonstrated** on these 10 fixtures, one run per arm and fixtu
 - Target: at least 29/30 runs that edit, verify, exit 0 and pass the hidden check afterwards. Result: **30/30**.
 - Target: 0 runs that exit 0 while the hidden check fails. Result: **0**.
 - Tool-call markup in any message event or final message: **0** of 30 runs (the markup pattern the runner counts: `<tool`, `</tool>`, `<invoke`, `</invoke>`, `<function_calls>`, `<function=`, `<parameter`).
-- 0.5.20 on its auto-picked default (`claude-code/sonnet`): 0/2 verified, both exit 0 with the tests failing (research/r060/throng-hands-on.md).
 
 Costs are list-price equivalents billed to the Claude plan (Claude Code's own `total_cost_usd` per call). Median wall time per run: 8.2 s.

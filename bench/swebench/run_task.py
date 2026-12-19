@@ -41,8 +41,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import usage  # noqa: E402
 from common import LANE, RESULTS, WORK, copy_base, free_ram_gb, load_task, patch_from_dir, tdir  # noqa: E402
 
-VENV_PY = Path(os.environ.get("SWEB_PYTHON", r"C:\Users\Matthew\throng-build\bench-g\venv\Scripts\python.exe"))
-THRONG = Path(os.environ.get("SWEB_THRONG", r"C:\Users\Matthew\sbw\bin\throng.exe"))
+VENV_PY = Path(os.environ.get("SWEB_PYTHON", str(Path.home() / "throng-build" / "bench-g" / "venv" / "Scripts" / "python.exe")))
+THRONG = Path(os.environ.get("SWEB_THRONG", str(WORK / "bin" / "throng.exe")))
 DEVTEST = LANE / "bench" / "swebench" / "devtest.py"
 BIN = LANE / "bench" / "bin"
 # Both arms: only project settings (none in these repos), so a user-level allow rule such as Bash(*)

@@ -1,5 +1,5 @@
 {
-  "description": "throng done-guard: when a turn changed files in a Git repository, Claude may not stop until throng check passes. Turn it off with THRONG_HOOK_DISABLE=1 or /plugin disable throng@throng.",
+  "description": "throng done-guard: when a turn changed files in a Git repository and throng check fails, Claude is sent back to work (up to 3 times per session). Turn it off with THRONG_HOOK_DISABLE=1 or /plugin disable throng@throng.",
   "hooks": {
     "UserPromptSubmit": [
       {
