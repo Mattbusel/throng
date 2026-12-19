@@ -1,0 +1,61 @@
+<requirements>
+R1. A Statement returned by `_create_unique_sql` must report `references_column(table, column)` as true for a column that the unique constraint covers.
+R2. This must hold for every column of a multi-column unique constraint, not only the first.
+R3. It must hold when an explicit constraint `name` is passed to `_create_unique_sql`.
+</requirements>
+
+<file path="tests/bulk_create/test_throng_proof_0.py">
+# R1: Statement from _create_unique_sql references its column
+from django.db import connection
+from django.test import TestCase
+
+from .models import Country
+
+
+class UniqueSqlReferencesColumnTests(TestCase):
+    def test_references_column_true(self):
+        editor = connection.schema_editor()
+        statement = editor._create_unique_sql(Country, ['iso_two_letter'])
+        self.assertIsNotNone(statement)
+        self.assertTrue(
+            statement.references_column(Country._meta.db_table, 'iso_two_letter')
+        )
+</file>
+
+<file path="tests/bulk_create/test_throng_proof_1.py">
+# R2: every column of a multi-column unique constraint is referenced
+from django.db import connection
+from django.test import TestCase
+
+from .models import Country
+
+
+class UniqueSqlMultiColumnTests(TestCase):
+    def test_second_column_referenced(self):
+        editor = connection.schema_editor()
+        statement = editor._create_unique_sql(Country, ['name', 'iso_two_letter'])
+        self.assertIsNotNone(statement)
+        self.assertTrue(
+            statement.references_column(Country._meta.db_table, 'iso_two_letter')
+        )
+</file>
+
+<file path="tests/bulk_create/test_throng_proof_2.py">
+# R3: references_column is true when an explicit name is given
+from django.db import connection
+from django.test import TestCase
+
+from .models import Country
+
+
+class UniqueSqlNamedTests(TestCase):
+    def test_named_constraint_references_column(self):
+        editor = connection.schema_editor()
+        statement = editor._create_unique_sql(
+            Country, ['name'], name='bulk_create_country_name_uniq_x'
+        )
+        self.assertIsNotNone(statement)
+        self.assertTrue(
+            statement.references_column(Country._meta.db_table, 'name')
+        )
+</file>

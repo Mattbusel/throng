@@ -1364,7 +1364,8 @@ async fn prove(ws: &Path, goal: &str, prov: &ProviderPick, budget_usd: Option<f6
         let project = core.engine.open_project(&snap, "proof")?;
         let Some(runner) = proof::runner(&project) else { return Ok(None) };
         if let Some(b) = budget_usd.filter(|b| out.cost_usd >= *b) {
-            let mut exam = proof::Exam { examiner_model: format!("{}/{}", prov.kind, prov.model), ..Default::default() };
+            let ex = proof::default_examiner(&throng_harness::session::config::ModelSpec::new(&prov.kind, &prov.model));
+            let mut exam = proof::Exam { examiner_model: ex.label(), ..Default::default() };
             exam.discarded.push(proof::Discarded { name: "examiner".into(), reason: format!("not run: the run spent its budget (${:.2} of ${b:.2})", out.cost_usd) });
             return Ok(Some((Status::NoneKept, exam.report(vec![]))));
         }
@@ -1376,8 +1377,10 @@ async fn prove(ws: &Path, goal: &str, prov: &ProviderPick, budget_usd: Option<f6
             cand = if o.status.success() { cand.with_file(&p, o.stdout) } else { cand.with_deleted(&p) };
         }
         let paths = proof::proof_paths(&runner, &base, goal, proof::DEFAULT_TESTS);
+        // One rung above the run's model where the provider has one.
+        let ex = proof::default_examiner(&throng_harness::session::config::ModelSpec::new(&prov.kind, &prov.model));
         let req = throng_harness::llm::ChatRequest {
-            model: prov.model.clone(),
+            model: ex.model.clone(),
             messages: proof::examiner_messages(goal, &runner, &base, &paths),
             tools: vec![],
             native_tools: false,
@@ -1387,18 +1390,19 @@ async fn prove(ws: &Path, goal: &str, prov: &ProviderPick, budget_usd: Option<f6
             num_ctx: None,
         };
         let pc =
-            throng_harness::llm::ProviderConfig { kind: prov.kind.clone(), base_url: None, api_key: None, model: prov.model.clone(), concurrency: None, rpm: None, price_in: None, price_out: None };
-        let mut exam = proof::Exam { examiner_model: format!("{}/{}", prov.kind, prov.model), ..Default::default() };
+            throng_harness::llm::ProviderConfig { kind: ex.provider.clone(), base_url: None, api_key: None, model: ex.model.clone(), concurrency: None, rpm: None, price_in: None, price_out: None };
+        let mut exam = proof::Exam { examiner_model: ex.label(), ..Default::default() };
         eprintln!("throng ci: proof: {} is writing {} acceptance test(s) from the goal", exam.examiner_model, paths.len());
         match throng_harness::llm::build_provider(&pc)?.chat(&req, &|_| {}).await {
             Ok(resp) => {
                 let u = &resp.usage;
                 let reported = resp.raw.as_ref().and_then(|r| r.get("total_cost_usd")).and_then(|v| v.as_f64());
-                let usd = throng_harness::session::cost::Ledger::default().record_reported("examiner", &prov.kind, &prov.model, u, None, reported);
+                let usd = throng_harness::session::cost::Ledger::default().record_reported("examiner", &ex.provider, &ex.model, u, None, reported);
                 out.cost_usd += usd;
                 out.tokens += u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_write_tokens;
                 out.input_tokens += u.input_tokens;
                 out.cache_read_tokens += u.cache_read_tokens;
+                exam.requirements = proof::parse_requirements(&resp.text);
                 let (files, discarded) = proof::parse_reply(&resp.text, &runner, &base, &paths);
                 exam.files = files;
                 exam.discarded = discarded;
@@ -1829,9 +1833,10 @@ mod tests {
         use throng_harness::proof::{Kept, ProofReport, Status};
         let report = ProofReport {
             examiner_model: "claude-code/sonnet".into(),
-            kept: vec![Kept { name: "test_sum".into(), file: "tests/test_throng_proof_0.py".into() }],
+            kept: vec![Kept::new("test_sum", "tests/test_throng_proof_0.py")],
             discarded: vec![],
             candidate_failures: vec!["tests/test_throng_proof_0.py::test_sum".into()],
+            ..Default::default()
         };
         let mut o = outcome(false);
         o.status = "proof_failed".into();

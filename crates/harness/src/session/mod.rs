@@ -1382,12 +1382,18 @@ impl Session {
                                     // It stands in for a detected runner that could not start.
                                     // Fixed once the examiner has written tests for a runner.
                                     if pt.exam.is_none() && (pt.runner.is_none() || pt.from_replay || meta.unavailable.is_some()) {
-                                        match crate::proof::runner_for_replay(meta.replay.iter().map(|x| x.command.as_str())) {
+                                        let base_state = WorkspaceState::new(project.base.clone());
+                                        match crate::proof::runner_for_replay(self.repo(), &base_state, meta.replay.iter().map(|x| x.command.as_str())) {
                                             Some(rr) => {
                                                 if pt.runner.as_ref() != Some(&rr) {
                                                     self.notice(
                                                         "info",
-                                                        format!("proof: tests run under your agent's replayed test runner ({}: `{}`), one proof file at a time", rr.kind.as_str(), rr.command),
+                                                        format!(
+                                                            "proof: tests run under your agent's replayed test runner ({}: `{}`) with {} (never the replayed command's own interpreter), one proof file at a time",
+                                                            rr.kind.as_str(),
+                                                            rr.command,
+                                                            rr.python.join(" ")
+                                                        ),
                                                     );
                                                 }
                                                 pt.runner = Some(rr);
@@ -1709,15 +1715,15 @@ impl Session {
     /// config, verified mode, and a check the gate has a template for (pytest,
     /// unittest, Django's tests/runtests.py, sympy's bin/test, cargo test).
     /// The runner comes from the project's main check now, or from the check
-    /// the hand-back runs. The examiner is `[proof] examiner`, else the lead's
-    /// model. Call it after the turn's request is in the messages: the goal is
-    /// read now.
+    /// the hand-back runs. The examiner is `[proof] examiner`, else one rung
+    /// above the lead's model ([`crate::proof::default_examiner`]). Call it
+    /// after the turn's request is in the messages: the goal is read now.
     fn proof_turn(&self) -> Option<ProofTurn> {
         if !self.inner.cfg.proof_enabled() || self.mode() != Mode::Verified {
             return None;
         }
         let runner = crate::proof::runner(&self.project());
-        let examiner = self.inner.cfg.proof.examiner.as_deref().and_then(ModelSpec::parse).unwrap_or_else(|| self.model("lead"));
+        let examiner = self.inner.cfg.proof.examiner.as_deref().and_then(ModelSpec::parse).unwrap_or_else(|| crate::proof::default_examiner(&self.model("lead")));
         Some(ProofTurn { runner, from_replay: false, no_template: None, examiner, goal: self.proof_goal(), exam: None, last: None, status: crate::proof::Status::NotRun })
     }
 
@@ -1758,6 +1764,7 @@ impl Session {
         match self.chat(&pt.examiner, msgs, vec![], false, self.max_tokens_for(&pt.examiner), cancel, false).await {
             Ok(resp) => {
                 self.record_cost("examiner", &pt.examiner, &resp);
+                exam.requirements = crate::proof::parse_requirements(&resp.text);
                 let (files, discarded) = crate::proof::parse_reply(&resp.text, &runner, &base, &paths);
                 exam.files = files;
                 exam.discarded = discarded;

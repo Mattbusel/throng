@@ -137,7 +137,7 @@ async fn right_fix_is_verified_by_proof_and_proof_tests_stay_out_of_the_tree() {
     assert_eq!(gate(&v, "proof"), Some("pass"), "{:?}", v.gates);
     let p = v.proof.clone().expect("proof field");
     assert_eq!(p.examiner_model, "mock-proof-py-ok/lead-model", "the examiner defaults to the session's model");
-    assert_eq!(p.kept, vec![throng_harness::proof::Kept { name: "test_sum".into(), file: "tests/test_throng_proof_0.py".into() }], "{p:?}");
+    assert_eq!(p.kept, vec![throng_harness::proof::Kept::new("test_sum", "tests/test_throng_proof_0.py")], "{p:?}");
     let reason = |n: &str| p.discarded.iter().find(|d| d.name == n).map(|d| d.reason.clone()).unwrap_or_else(|| panic!("{n} not discarded: {p:?}"));
     assert!(reason("tests/test_throng_proof_1.py").contains("does not collect"), "{p:?}");
     assert!(reason("test_add_zero_again").contains("passes on the base"), "{p:?}");
@@ -362,6 +362,8 @@ async fn keep_rule_on_the_base() {
     let fail = "import pytest\nfrom calc import add\n\n\ndef test_raises_missing():\n    with pytest.raises(TypeError):\n        add(1, 2)\n";
     let syntax = "def test_x(:\n    pass\n";
     let mismatch = "import pytest\nfrom calc import add\n\n\ndef test_wrong_exception():\n    with pytest.raises(KeyError):\n        add(1, None)\n\n\ndef test_value_error_inside_raises():\n    with pytest.raises(KeyError):\n        int('not a number')\n\n\ndef test_name_error_inside_raises():\n    with pytest.raises(KeyError):\n        missing_helper()\n";
+    // (c) The code under test raising is the bug itself; a wrong call in the test is not.
+    let inside = "from calc import add\n\n\ndef test_accepts_numeric_strings():\n    assert add('2', '3') == 5\n\n\ndef test_wrong_call():\n    assert add(1, 2, 3) == 6\n";
     let files: Vec<throng_harness::proof::TestFile> = [
         ("tests/test_throng_proof_0.py", KEPT),
         ("tests/test_throng_proof_1.py", fixture),
@@ -369,6 +371,7 @@ async fn keep_rule_on_the_base() {
         ("tests/test_throng_proof_3.py", syntax),
         ("tests/test_throng_proof_4.py", NAME_ERROR),
         ("tests/test_throng_proof_5.py", mismatch),
+        ("tests/test_throng_proof_6.py", inside),
     ]
     .iter()
     .map(|(p, b)| throng_harness::proof::TestFile { path: p.to_string(), content: b.as_bytes().to_vec() })
@@ -377,16 +380,20 @@ async fn keep_rule_on_the_base() {
     let names: Vec<&str> = kept.iter().map(|k| k.name.as_str()).collect();
     assert_eq!(
         names,
-        vec!["test_sum", "test_raises_missing", "test_value_error_inside_raises"],
-        "assertions, pytest.raises that saw nothing, and pytest.raises that saw the wrong exception are kept: {discarded:?}"
+        vec!["test_sum", "test_raises_missing", "test_wrong_exception", "test_value_error_inside_raises", "test_accepts_numeric_strings"],
+        "assertions, pytest.raises that saw nothing or the wrong exception, and exceptions the code under test raised are kept: {discarded:?}"
     );
+    let kept_reason = |n: &str| kept.iter().find(|k| k.name == n).map(|k| k.reason.clone()).unwrap_or_default();
+    assert_eq!(kept_reason("test_accepts_numeric_strings"), "raised inside calc.py (TypeError)", "{kept:?}");
+    assert_eq!(kept_reason("test_wrong_exception"), "raised inside calc.py (TypeError)", "{kept:?}");
+    assert_eq!(kept_reason("test_sum"), "", "an assertion needs no reason");
     let reason = |n: &str| discarded.iter().find(|d| d.name == n).map(|d| d.reason.clone()).unwrap_or_else(|| panic!("{n}: {discarded:?}"));
     assert!(reason("test_fixture").contains("fixture error"));
     assert!(reason("tests/test_throng_proof_3.py").contains("does not collect"));
     assert!(reason("test_uses_missing").contains("NameError"));
-    // Inside pytest.raises, errors that mean the test is broken still do not count.
-    assert!(reason("test_wrong_exception").contains("TypeError"), "{discarded:?}");
+    // Errors raised in the test's own frame mean the test is broken: never kept.
     assert!(reason("test_name_error_inside_raises").contains("NameError"), "{discarded:?}");
+    assert!(reason("test_wrong_call").contains("TypeError"), "a wrong call signature is the test's own error: {discarded:?}");
     // Nothing was written to the repository, and the proof runs (python -B,
     // PYTHONDONTWRITEBYTECODE=1) left no bytecode in the build slots.
     assert!(proof_files_on_disk(e.repo.path()).is_empty());

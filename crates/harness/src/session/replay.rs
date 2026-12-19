@@ -233,6 +233,7 @@ pub async fn replay(engine: &Engine, project: &Arc<Project>, candidate: &Workspa
         let based = counts(bcode, runner::tally(kind, &bout));
         let failing = runner::classify(kind, &out).into_iter().filter(|t| matches!(t.status, runner::Status::AssertFail | runner::Status::Error)).map(|t| t.name).collect();
         units.push(UnitResult {
+            src: String::new(),
             unit: cmd.clone(),
             key: String::new(),
             ok: cand.passes(),

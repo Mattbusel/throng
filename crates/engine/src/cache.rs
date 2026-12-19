@@ -27,6 +27,12 @@ pub struct UnitResult {
     pub ran_at_ms: u64,
     /// Which agent's request actually executed it.
     pub ran_for: String,
+    /// For a cargo test unit: the source file cargo built the target from,
+    /// relative to the slot (`tests/x.rs`), as the build reported it. The
+    /// proof gate checks it: a manifest that points a proof target's name
+    /// at another file must not grade that file.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub src: String,
 }
 
 /// On-disk form: the result plus a digest over the entry's key and payload.

@@ -1,0 +1,68 @@
+<requirements>
+R1. `makemigrations --check` exits with a non-zero status (SystemExit) when model changes need a migration, without `--dry-run`.
+R2. `makemigrations --check` does not write migration files when changes are detected, without `--dry-run`.
+R3. `makemigrations --check` with no changes detected does not exit with an error.
+</requirements>
+
+<file path="tests/migrations/test_throng_proof_0.py">
+# R1: makemigrations --check exits non-zero when changes are detected, without --dry-run
+import io
+
+from django.core.management import call_command
+
+from .test_base import MigrationTestBase
+
+
+class MakeMigrationsCheckExitTests(MigrationTestBase):
+    def test_check_exits_nonzero_on_changes(self):
+        with self.temporary_migration_module():
+            with self.assertRaises(SystemExit) as cm:
+                call_command(
+                    "makemigrations", "migrations", check_changes=True, stdout=io.StringIO()
+                )
+            self.assertNotEqual(cm.exception.code, 0)
+</file>
+
+<file path="tests/migrations/test_throng_proof_1.py">
+# R2: makemigrations --check does not write migration files when changes are detected
+import io
+import os
+
+from django.core.management import call_command
+
+from .test_base import MigrationTestBase
+
+
+class MakeMigrationsCheckNoWriteTests(MigrationTestBase):
+    def test_check_does_not_write_migrations(self):
+        with self.temporary_migration_module() as migration_dir:
+            try:
+                call_command(
+                    "makemigrations", "migrations", check_changes=True, stdout=io.StringIO()
+                )
+            except SystemExit:
+                pass
+            self.assertFalse(os.path.exists(os.path.join(migration_dir, "0001_initial.py")))
+</file>
+
+<file path="tests/migrations/test_throng_proof_2.py">
+# R3: makemigrations --check with no changes does not exit with an error
+import io
+
+from django.core.management import call_command
+
+from .test_base import MigrationTestBase
+
+
+class MakeMigrationsCheckNoChangesTests(MigrationTestBase):
+    def test_check_no_changes_does_not_exit(self):
+        out = io.StringIO()
+        with self.temporary_migration_module(
+            module="migrations.test_migrations_no_changes"
+        ):
+            try:
+                call_command("makemigrations", "migrations", check_changes=True, stdout=out)
+            except SystemExit as e:
+                self.fail("Unexpected SystemExit with code %r" % (e.code,))
+        self.assertIn("No changes detected", out.getvalue())
+</file>

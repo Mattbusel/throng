@@ -967,6 +967,7 @@ mod tests {
 
     fn check_of(output: &str, failed: u32) -> CheckResult {
         let unit = throng_engine::cache::UnitResult {
+            src: String::new(),
             unit: "test".into(),
             key: String::new(),
             ok: failed == 0,

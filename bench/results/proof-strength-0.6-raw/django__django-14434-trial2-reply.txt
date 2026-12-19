@@ -1,0 +1,60 @@
+<requirements>
+R1: A statement created by `_create_unique_sql` reports `references_column(table, column)` as True for the model's table name and a column the constraint covers.
+R2: With several columns in the constraint, `references_column` is True for each covered column, not only the first.
+R3: The fix works for any model, because `Columns` receives the table name as a string rather than a `Table` instance.
+</requirements>
+
+<file path="tests/bulk_create/test_throng_proof_0.py">
+# R1: references_column is True for the table and a column of the unique constraint
+from django.db import connection
+from django.test import TestCase
+
+from .models import Country
+
+
+class UniqueSqlReferencesColumnTests(TestCase):
+    def test_references_column_single(self):
+        editor = connection.schema_editor()
+        statement = editor._create_unique_sql(Country, ['name'])
+        self.assertIsNotNone(statement)
+        self.assertIs(
+            statement.references_column(Country._meta.db_table, 'name'), True
+        )
+</file>
+
+<file path="tests/bulk_create/test_throng_proof_1.py">
+# R2: references_column is True for the second column of a multi-column constraint
+from django.db import connection
+from django.test import TestCase
+
+from .models import Country
+
+
+class UniqueSqlMultiColumnTests(TestCase):
+    def test_references_second_column(self):
+        editor = connection.schema_editor()
+        statement = editor._create_unique_sql(Country, ['name', 'iso_two_letter'])
+        self.assertIsNotNone(statement)
+        self.assertIs(
+            statement.references_column(Country._meta.db_table, 'iso_two_letter'),
+            True,
+        )
+</file>
+
+<file path="tests/bulk_create/test_throng_proof_2.py">
+# R3: works for another model (TwoFields)
+from django.db import connection
+from django.test import TestCase
+
+from .models import TwoFields
+
+
+class UniqueSqlOtherModelTests(TestCase):
+    def test_references_column_other_model(self):
+        editor = connection.schema_editor()
+        statement = editor._create_unique_sql(TwoFields, ['f1', 'f2'])
+        self.assertIsNotNone(statement)
+        self.assertIs(
+            statement.references_column(TwoFields._meta.db_table, 'f2'), True
+        )
+</file>

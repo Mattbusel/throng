@@ -1,0 +1,78 @@
+<requirements>
+R1. When a ForeignKey field is listed in a ModelAdmin's radio_fields and the field has blank=True, an "empty_label" supplied by formfield_for_foreignkey in kwargs is used as the form field's empty_label, not replaced by the default.
+R2. The same holds when "empty_label" is passed directly to formfield_for_foreignkey.
+R3. The custom label is the one that appears as the empty choice of the resulting form field.
+</requirements>
+
+<file path="tests/modeladmin/test_throng_proof_0.py">
+# R1: radio_fields FK with blank=True keeps a custom empty_label set in formfield_for_foreignkey
+from django.contrib import admin
+from django.test import TestCase
+
+from .models import Concert
+
+
+class RadioEmptyLabelOverrideTests(TestCase):
+    def test_custom_empty_label_kept_for_radio_field(self):
+        class MyAdmin(admin.ModelAdmin):
+            radio_fields = {"opening_band": admin.VERTICAL}
+
+            def formfield_for_foreignkey(self, db_field, request, **kwargs):
+                if db_field.name == "opening_band":
+                    kwargs["empty_label"] = "I WANT MY OWN LABEL"
+                return super().formfield_for_foreignkey(db_field, request, **kwargs)
+
+        ma = MyAdmin(Concert, admin.AdminSite())
+        ff = ma.formfield_for_dbfield(
+            Concert._meta.get_field("opening_band"), request=None
+        )
+        self.assertEqual(ff.empty_label, "I WANT MY OWN LABEL")
+</file>
+
+<file path="tests/modeladmin/test_throng_proof_1.py">
+# R2: empty_label passed directly to formfield_for_foreignkey is respected with radio_fields
+from django.contrib import admin
+from django.test import TestCase
+
+from .models import Concert
+
+
+class RadioEmptyLabelDirectKwargTests(TestCase):
+    def test_empty_label_kwarg_respected(self):
+        class MyAdmin(admin.ModelAdmin):
+            radio_fields = {"opening_band": admin.HORIZONTAL}
+
+        ma = MyAdmin(Concert, admin.AdminSite())
+        ff = ma.formfield_for_foreignkey(
+            Concert._meta.get_field("opening_band"),
+            request=None,
+            empty_label="Pick nothing",
+        )
+        self.assertEqual(ff.empty_label, "Pick nothing")
+</file>
+
+<file path="tests/modeladmin/test_throng_proof_2.py">
+# R3: the custom label appears as the empty choice of the form field
+from django.contrib import admin
+from django.test import TestCase
+
+from .models import Concert
+
+
+class RadioEmptyChoiceLabelTests(TestCase):
+    def test_first_choice_uses_custom_label(self):
+        class MyAdmin(admin.ModelAdmin):
+            radio_fields = {"opening_band": admin.VERTICAL}
+
+            def formfield_for_foreignkey(self, db_field, request, **kwargs):
+                kwargs["empty_label"] = "Nobody at all"
+                return super().formfield_for_foreignkey(db_field, request, **kwargs)
+
+        ma = MyAdmin(Concert, admin.AdminSite())
+        ff = ma.formfield_for_dbfield(
+            Concert._meta.get_field("opening_band"), request=None
+        )
+        first = next(iter(ff.choices))
+        self.assertEqual(first[0], "")
+        self.assertEqual(str(first[1]), "Nobody at all")
+</file>

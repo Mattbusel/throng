@@ -1148,6 +1148,7 @@ impl Engine {
                     .map(|(u, k)| {
                         (if force.contains(k) { self.inner.cache.get(k) } else { self.cache_get(agent, k) }).map(|r| (*r).clone()).or_else(|| timeouts.get(k).map(|t| t.result())).unwrap_or_else(
                             || UnitResult {
+                                src: String::new(),
                                 unit: u.id.clone(),
                                 key: hex(k),
                                 ok: false,
@@ -1829,6 +1830,7 @@ impl Engine {
                     };
                     let (u, k) = &units[0];
                     let res = UnitResult {
+                        src: String::new(),
                         unit: u.id.clone(),
                         key: hex(k),
                         ok: code == 0,
@@ -1860,6 +1862,8 @@ impl Engine {
         let build_units: Vec<&(UnitSpec, Hash)> = units.iter().filter(|u| u.0.kind != UnitKind::Doc).collect();
         let doc_unit: Option<&(UnitSpec, Hash)> = units.iter().find(|u| u.0.kind == UnitKind::Doc);
         let mut exes: HashMap<String, String> = HashMap::new();
+        // Each unit's source file as this build resolved it (the proof gate checks it).
+        let mut srcs: HashMap<String, String> = HashMap::new();
         let t_build = Instant::now();
         if !build_units.is_empty() {
             self.emit(EngineEvent::JobPhase { job: id, phase: format!("build {} unit(s)", build_units.len()) });
@@ -1918,6 +1922,7 @@ impl Engine {
                 }
                 for (u, k) in &build_units {
                     let r = UnitResult {
+                        src: String::new(),
                         unit: u.id.clone(),
                         key: hex(k),
                         ok: false,
@@ -1943,6 +1948,7 @@ impl Engine {
                 if let Some((u, k)) = doc_unit {
                     if cap.timed_out {
                         let r = UnitResult {
+                            src: String::new(),
                             unit: u.id.clone(),
                             key: hex(k),
                             ok: false,
@@ -1960,6 +1966,7 @@ impl Engine {
                         self.store(
                             *k,
                             UnitResult {
+                                src: String::new(),
                                 unit: u.id.clone(),
                                 key: hex(k),
                                 ok: false,
@@ -1985,6 +1992,9 @@ impl Engine {
             let multi = _job.project.model().map(|m| m.multi).unwrap_or_else(|| rust::is_multi_package(&all_arts));
             for a in all_arts {
                 if let (Some((uid, _, _)), Some(exe)) = (rust::unit_id_for(&a, multi), a.executable.clone()) {
+                    if let Some(t) = &a.target {
+                        srcs.insert(uid.clone(), rust::rel_of(&t.src_path, &slot.src));
+                    }
                     exes.insert(uid, exe);
                 }
             }
@@ -2000,6 +2010,7 @@ impl Engine {
                 (exe.clone(), vec![])
             } else {
                 let r = UnitResult {
+                    src: String::new(),
                     unit: u.id.clone(),
                     key: hex(k),
                     ok: false,
@@ -2118,6 +2129,7 @@ impl Engine {
             let ok = code == 0;
             all_ok &= ok;
             let res = UnitResult {
+                src: srcs.get(&u.id).cloned().unwrap_or_default(),
                 unit: u.id.clone(),
                 key: hex(&k),
                 ok,

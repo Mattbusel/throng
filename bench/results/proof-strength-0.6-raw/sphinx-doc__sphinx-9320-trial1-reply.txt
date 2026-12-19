@@ -1,0 +1,81 @@
+<requirements>
+R1: When sphinx-quickstart finds an existing conf.py in the selected root path and prompts for a new root path (or just Enter to exit), pressing Enter (empty input) makes it exit.
+R2: Pressing Enter at that prompt must not produce the error "Please enter a valid path name".
+R3: The Enter-to-exit behaviour also applies when the existing conf.py is in the `source` subdirectory of the root path.
+</requirements>
+
+<file path="tests/test_throng_proof_0.py">
+# R1: empty input at the "new root path (or just Enter to exit)" prompt exits
+import pytest
+
+from sphinx.cmd import quickstart as qs
+
+
+def test_enter_at_new_root_path_prompt_exits(tmp_path, monkeypatch):
+    (tmp_path / 'conf.py').write_text('')
+    calls = []
+
+    def fake_input(prompt=''):
+        calls.append(prompt)
+        if len(calls) > 1:
+            pytest.fail('prompted again instead of exiting on empty input')
+        return ''
+
+    monkeypatch.setattr(qs, 'term_input', fake_input)
+    d = {'path': str(tmp_path)}
+    with pytest.raises(SystemExit):
+        qs.ask_user(d)
+</file>
+
+<file path="tests/test_throng_proof_1.py">
+# R2: empty input at the new root path prompt does not yield "Please enter a valid path name"
+import pytest
+
+from sphinx.cmd import quickstart as qs
+
+
+def test_enter_does_not_report_invalid_path(tmp_path, monkeypatch, capsys):
+    (tmp_path / 'conf.py').write_text('')
+    calls = []
+
+    def fake_input(prompt=''):
+        calls.append(prompt)
+        if len(calls) > 1:
+            return str(tmp_path / 'nonexistent-dir-for-test')
+        return ''
+
+    monkeypatch.setattr(qs, 'term_input', fake_input)
+    d = {'path': str(tmp_path)}
+    try:
+        qs.ask_user(d)
+    except SystemExit:
+        pass
+    except BaseException:
+        pass
+    out = capsys.readouterr()
+    assert 'Please enter a valid path name' not in out.out + out.err
+</file>
+
+<file path="tests/test_throng_proof_2.py">
+# R3: Enter-to-exit also works when conf.py exists in the source subdirectory
+import pytest
+
+from sphinx.cmd import quickstart as qs
+
+
+def test_enter_exits_when_conf_in_source_subdir(tmp_path, monkeypatch):
+    (tmp_path / 'source').mkdir()
+    (tmp_path / 'source' / 'conf.py').write_text('')
+    calls = []
+
+    def fake_input(prompt=''):
+        calls.append(prompt)
+        if len(calls) > 1:
+            pytest.fail('prompted again instead of exiting on empty input')
+        return ''
+
+    monkeypatch.setattr(qs, 'term_input', fake_input)
+    d = {'path': str(tmp_path)}
+    with pytest.raises(SystemExit):
+        qs.ask_user(d)
+</file>

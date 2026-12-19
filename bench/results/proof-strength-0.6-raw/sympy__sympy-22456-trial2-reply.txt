@@ -1,0 +1,37 @@
+<requirements>
+R1. For a `String` instance `s`, `s.func(*s.args) == s` holds (argument invariance).
+R2. `String.args` contains the string text so that it can be used to reconstruct the object via `func(*args)`; for `String('foo')`, reconstructing from `args` gives a String with `.text == 'foo'`.
+R3. Argument invariance holds for a `String` subclass that is a `Basic` (e.g. `QuotedString`), i.e. `expr.func(*expr.args) == expr`.
+</requirements>
+
+<file path="sympy/codegen/tests/test_throng_proof_0.py">
+# R1: String.func(*String.args) == String
+from sympy.codegen.ast import String
+
+
+def test_string_argument_invariance():
+    s = String('foo')
+    assert s.func(*s.args) == s
+</file>
+
+<file path="sympy/codegen/tests/test_throng_proof_1.py">
+# R2: args of String allow reconstruction preserving the text
+from sympy.codegen.ast import String
+
+
+def test_string_reconstruct_text_from_args():
+    s = String('hello')
+    t = s.func(*s.args)
+    assert isinstance(t, String)
+    assert t.text == 'hello'
+</file>
+
+<file path="sympy/codegen/tests/test_throng_proof_2.py">
+# R3: argument invariance for String subclass QuotedString
+from sympy.codegen.ast import QuotedString
+
+
+def test_quoted_string_argument_invariance():
+    q = QuotedString('bar')
+    assert q.func(*q.args) == q
+</file>

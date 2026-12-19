@@ -1,0 +1,33 @@
+<requirements>
+R1. Rational('0.5', '100') must equal 1/200 (the true value), not 1/100100.
+R2. Rational(0.5, 100) equals 1/200 (the float-argument form is the correct reference behaviour).
+R3. Rational with string arguments must agree with the numeric-argument form, i.e. Rational('0.5', '100') == Rational(0.5, 100).
+</requirements>
+
+<file path="sympy/core/tests/test_throng_proof_0.py">
+# R1: Rational('0.5', '100') equals 1/200
+from sympy.core.numbers import Rational
+
+
+def test_rational_string_args_value():
+    assert Rational('0.5', '100') == Rational(1, 200)
+</file>
+
+<file path="sympy/core/tests/test_throng_proof_1.py">
+# R3: string-argument Rational agrees with float-argument Rational
+from sympy.core.numbers import Rational
+
+
+def test_rational_string_matches_float_args():
+    assert Rational('0.5', '100') == Rational(0.5, 100)
+</file>
+
+<file path="sympy/core/tests/test_throng_proof_2.py">
+# R1: string args, numerator decimal and denominator integer, numerically correct
+from sympy.core.numbers import Rational
+
+
+def test_rational_string_args_p_q():
+    r = Rational('0.5', '100')
+    assert r.p == 1 and r.q == 200
+</file>

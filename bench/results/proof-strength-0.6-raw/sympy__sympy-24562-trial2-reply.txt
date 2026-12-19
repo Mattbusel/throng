@@ -1,0 +1,32 @@
+<requirements>
+R1: Rational('0.5', '100') (both arguments strings) equals 1/200, not 1/100100.
+R2: Rational(0.5, 100) (float numerator) equals 1/200 (the correct value, consistent with the string case).
+R3: Rational with string arguments gives the same result as with the corresponding numeric arguments (e.g. Rational('0.5','100') == Rational(0.5,100)).
+</requirements>
+
+<file path="sympy/core/tests/test_throng_proof_0.py">
+# R1: Rational('0.5', '100') == 1/200
+from sympy.core.numbers import Rational
+
+
+def test_rational_string_decimal_numerator_string_denominator():
+    assert Rational('0.5', '100') == Rational(1, 200)
+</file>
+
+<file path="sympy/core/tests/test_throng_proof_1.py">
+# R2: Rational(0.5, 100) == 1/200
+from sympy.core.numbers import Rational
+
+
+def test_rational_float_numerator_int_denominator():
+    assert Rational(0.5, 100) == Rational(1, 200)
+</file>
+
+<file path="sympy/core/tests/test_throng_proof_2.py">
+# R3: string args agree with numeric args
+from sympy.core.numbers import Rational
+
+
+def test_rational_string_matches_numeric():
+    assert Rational('0.5', '100') == Rational(0.5, 100)
+</file>

@@ -101,7 +101,9 @@ struct Cli {
     /// change and pass after it.
     #[arg(long)]
     no_proof: bool,
-    /// The proof gate's examiner model as provider/model (default: the session's model).
+    /// The proof gate's examiner model as provider/model (default: one rung above
+    /// the session's model where the provider has one: claude-code/haiku gives
+    /// claude-code/sonnet).
     #[arg(long, value_name = "PROVIDER/MODEL")]
     examiner: Option<String>,
     /// Add the kept proof tests to the change (default: they stay in throng's build slots).
