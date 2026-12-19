@@ -1,6 +1,9 @@
 //! The hand-back gate judges against a baseline of the untouched workspace:
-//! a repo whose suite already fails is still verifiable when the change
-//! breaks nothing that passed before. `strict_verify` keeps the old rule.
+//! in a repo whose suite already fails, the gate accepts a change that breaks
+//! nothing that passed before (no fix rounds are spent on the old failure).
+//! The turn's verdict still counts the old failure, and since 0.6 the legacy
+//! `verified` flag says what the verdict says. `strict_verify` makes the gate
+//! reject it too.
 
 use serde_json::json;
 use std::path::Path;
@@ -56,11 +59,17 @@ async fn run(kind: &str, extra: &str, new_value: &str) -> throng_harness::sessio
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn fixing_the_target_without_breaking_others_is_verified() {
+async fn fixing_the_target_without_breaking_others_passes_the_gate_but_is_not_a_verified_change() {
     let out = run("mock-bg-ok", "", "2").await;
-    assert_eq!(out.verified, Some(true), "{out:?}");
-    let note = out.verify_note.unwrap_or_default();
+    // The gate accepted it: only the pre-existing failure is left.
+    assert!(out.check.as_ref().is_some_and(|c| c.ok), "{out:?}");
+    let note = out.verify_note.clone().unwrap_or_default();
     assert!(note.contains("verified (1 pre-existing failure unchanged)"), "{note}");
+    // The verdict counts the failure that is still there, and the flag follows it.
+    let v = out.verdict.as_ref().expect("verdict");
+    assert_eq!(v.outcome, throng_harness::session::verdict::Outcome::NotVerified, "{out:?}");
+    assert_eq!((v.checks.passed, v.checks.failed), (3, 1));
+    assert_eq!(out.verified, Some(false), "{out:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
