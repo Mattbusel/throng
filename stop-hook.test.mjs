@@ -19,6 +19,7 @@ const out = (v, code) => { process.stdout.write(JSON.stringify(v) + '\\n'); proc
 const pytestTail = '=== short test summary info ===\\nFAILED tests/test_calc.py::test_add - assert -1 == 5\\nFAILED tests/test_calc.py::test_neg - assert 1 == -1\\n2 failed, 1 passed in 0.21s'
 if (mode === 'pass') out({profile: 'test', ok: true, outcome: 'ran', summary: 'ok test', units: [unit({})], gates: []}, 0)
 if (mode === 'fail') out({profile: 'test', ok: false, outcome: 'ran', summary: 'FAIL test, 1 passed, 2 failed', units: [unit({ok: false, exit_code: 1, passed: 1, failed: 2, output_tail: pytestTail})], gates: []}, 2)
+if (mode === 'fail-exit3') out({profile: 'test', ok: false, outcome: 'ran', summary: 'FAIL test', units: [unit({ok: false, exit_code: 1, failing: ['calc::adds_negatives']})], gates: []}, 3)
 if (mode === 'fail-rust') out({profile: 'test', ok: false, outcome: 'ran', summary: 'FAIL test', units: [unit({ok: false, exit_code: 101, failing: ['calc::adds_negatives'], output_tail: 'test calc::adds_negatives ... FAILED'})], gates: []}, 2)
 if (mode === 'disagree') out({profile: 'test', ok: true, outcome: 'ran', summary: 'ok', units: [unit({})], gates: []}, 2)
 if (mode === 'garbage') { process.stdout.write('this is not json\\n'); process.exit(2) }
@@ -95,6 +96,9 @@ test('engine-recorded failing names are used when present', t => {
   const r = f.hook('stop', {}, {FAKE_THRONG_MODE: 'fail-rust'})
   assert.equal(r.decision, 'block')
   assert.match(r.reason, /Failing: calc::adds_negatives\./)
+  // A failing result blocks whatever non-zero exit code a later CLI uses for it.
+  f.edit()
+  assert.equal(f.hook('stop', {}, {FAKE_THRONG_MODE: 'fail-exit3'}).decision, 'block')
 })
 
 test('no changed files allow without running throng', t => {

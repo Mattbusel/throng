@@ -248,7 +248,7 @@ async function verify(root) {
     const passed = v.units.reduce((n, u) => n + (Number(u.passed) || 0), 0)
     return {kind: 'pass', passed, profile: v.profile, summary: v.summary}
   }
-  if (!v.ok && r.code === 2) {
+  if (!v.ok && r.code !== 0 && r.code !== null) {
     const bad = v.units.filter(u => !u.ok)
     let names = bad.flatMap(u => (Array.isArray(u.failing) ? u.failing : []))
     if (!names.length) names = bad.flatMap(u => namesFromOutput(u.output_tail))
