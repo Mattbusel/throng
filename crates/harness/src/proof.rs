@@ -327,7 +327,18 @@ pub fn runner_for_profile(project: &Project, name: &str) -> Option<Runner> {
         return Some(Runner { lang: Lang::Rust, profile: profile.name.clone(), python: vec![], kind: RunnerKind::Cargo, command: String::new() });
     }
     let cmd = std::iter::once(profile.program.as_str()).chain(profile.args.iter().map(String::as_str)).collect::<Vec<_>>().join(" ");
-    runner_for_command(&cmd, &profile.name)
+    runner_for_command(&cmd, &profile.name).or_else(|| wrapped_pytest(&cmd, &profile.name))
+}
+
+/// A configured pytest check behind a wrapper [`runner_of`] does not know
+/// (`xvfb-run -a pytest`): the pytest runner such a check had before runner
+/// kinds existed, so configured checks keep their proof gate.
+fn wrapped_pytest(cmd: &str, profile: &str) -> Option<Runner> {
+    if runner_of(cmd) != RunnerKind::Other {
+        return None;
+    }
+    let python = python_command(cmd)?;
+    Some(Runner { lang: Lang::Python, profile: profile.to_string(), python, kind: RunnerKind::Pytest, command: cmd.trim().to_string() })
 }
 
 /// The proof runner for a test command line (a configured check, or a test
@@ -1931,6 +1942,13 @@ mod tests {
 
     #[test]
     fn runners_from_check_commands() {
+        // A pytest check behind a wrapper runner_of does not know still gets
+        // the pytest runner it had before runner kinds existed.
+        assert_eq!(runner_for_command("xvfb-run -a pytest -q", "test"), None);
+        let r = wrapped_pytest("xvfb-run -a pytest -q", "test").expect("a configured xvfb-run pytest check keeps its pytest proof runner");
+        assert_eq!((r.kind, r.python.clone()), (RunnerKind::Pytest, vec!["xvfb-run".to_string(), "-a".into(), "python".into()]));
+        assert_eq!(wrapped_pytest("npm test", "t"), None);
+        assert_eq!(wrapped_pytest("python -m unittest", "t"), None, "a runner kind the gate knows is never re-read as pytest");
         let r = runner_for_command("python tests/runtests.py", "test").unwrap();
         assert_eq!((r.kind, r.python.clone(), r.script()), (RunnerKind::DjangoRuntests, vec!["python".to_string()], Some("tests/runtests.py".to_string())));
         let r = runner_for_command("./tests/runtests.py --verbosity 2 --settings=test_sqlite --parallel 1 aggregation", "test").unwrap();

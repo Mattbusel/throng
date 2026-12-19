@@ -646,3 +646,27 @@ async fn django_keep_rule_on_the_base() {
     assert!(proof_files_on_disk(e.repo.path()).is_empty());
     let _ = &e.data;
 }
+
+/// Configured checks keep the proof runner they had before runner kinds: a
+/// pytest check behind a wrapper the runner table does not know still gets
+/// the pytest template, and the unittest-style kinds come from their checks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn configured_checks_pick_their_proof_runner() {
+    use throng_harness::runner::RunnerKind;
+    for (check, want) in [
+        ("xvfb-run -a pytest -q", Some(RunnerKind::Pytest)),
+        ("python -m pytest -q", Some(RunnerKind::Pytest)),
+        ("python -m unittest discover -s tests", Some(RunnerKind::Unittest)),
+        ("python tests/runtests.py --parallel 1", Some(RunnerKind::DjangoRuntests)),
+        ("python bin/test", Some(RunnerKind::SympyBinTest)),
+        ("npm test", None),
+    ] {
+        let repo = tempfile::tempdir().unwrap();
+        write(repo.path(), "throng.toml", &format!("[check.test]\nrun = \"{check}\"\n"));
+        write(repo.path(), "calc.py", "def add(a, b):\n    return a + b\n");
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::new(EngineConfig::default_in(data.path().to_path_buf()));
+        let project = engine.open_project(repo.path(), "runner-pick").unwrap();
+        assert_eq!(throng_harness::proof::runner(&project).map(|r| r.kind), want, "{check}");
+    }
+}
