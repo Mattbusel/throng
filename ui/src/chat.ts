@@ -399,7 +399,7 @@ export class Chat {
     const paths = new Map<string, FileChange[]>();
     for (const f of it.files) paths.set(f.path, [...(paths.get(f.path) ?? []), f]);
     const checking = it.state === "editing" && session.running;
-    const b = changesBadge(it.verified, it.outcome, it.check, checking);
+    const b = changesBadge(it.verified, it.outcome, it.check, checking, it.checkSource ?? null);
     const icon = b.cls === "ok" ? ICONS.check : b.cls === "bad" ? ICONS.x : b.cls === "wait" ? `<i class="spin"></i>` : "";
     const badge = `<span class="vbadge ${b.cls}"${it.note ? ` title="${esc(it.note)}"` : ""}>${icon}${esc(b.text)}</span>`;
     const state = it.state === "applied" ? `<span class="cstate ok">${ICONS.check}Applied</span>` : it.state === "discarded" ? `<span class="cstate">Discarded</span>` : it.state === "carried" ? `<span class="cstate">Still unapplied: included in the newer changes below</span>` : "";

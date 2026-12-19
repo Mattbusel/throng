@@ -5,9 +5,12 @@
 //! `--json`, errors included.
 //!
 //! Exit codes follow the verdict (`throng_harness::session::verdict`):
-//! 0 verified change, or an answer in ask/plan mode; 3 not verified, changed
-//! without a check, or no change (verified mode asks for a change); 1 error
-//! (no model, provider failure, bad arguments); 2 usage error.
+//! 0 verified change (written to the files), or an answer in ask/plan mode;
+//! 3 not verified, not applied, changed without a check, or no change
+//! (verified mode asks for a change); 1 error (no model, provider failure,
+//! bad arguments); 2 usage error. A change that exits 3 is never in the
+//! files: it stays pending in the session, and [`apply_hint`] says how to
+//! write it anyway.
 
 use crate::core::Core;
 use serde_json::json;
@@ -66,6 +69,28 @@ pub fn exit_code(o: &TurnOutcome) -> i32 {
     } else {
         verdict::EXIT_NOT_DONE
     }
+}
+
+/// How to write a turn's pending change to the files anyway: resume its
+/// session, then `/apply` (the session's own apply, which refuses files
+/// that changed on disk since).
+pub fn apply_hint(session: &str, repo: Option<&std::path::Path>) -> String {
+    let repo = repo.map(|r| format!(" --repo \"{}\"", r.display())).unwrap_or_default();
+    format!("throng --resume {session}{repo}, then type /apply")
+}
+
+/// "NOT applied: 1 file(s) stay pending in session s1 (README.md). To apply
+/// anyway: throng --resume s1, then type /apply". None when nothing is pending.
+pub fn not_applied_line(o: &TurnOutcome, session: &str, repo: Option<&std::path::Path>) -> Option<String> {
+    if o.pending.is_empty() {
+        return None;
+    }
+    // "anyway" when the change did not pass its checks; ask mode's passing change only waits for you.
+    let passed = o.verdict.as_deref().is_some_and(|v| v.outcome == verdict::Outcome::VerifiedChange || v.note.as_deref() == Some(verdict::NOTE_ASK_PENDING));
+    let anyway = if passed { "" } else { " anyway" };
+    let shown: Vec<&str> = o.pending.iter().take(5).map(String::as_str).collect();
+    let more = if o.pending.len() > shown.len() { format!(" and {} more", o.pending.len() - shown.len()) } else { String::new() };
+    Some(format!("NOT applied: {} file(s) stay pending in session {session} ({}{more}). To apply{anyway}: {}", o.pending.len(), shown.join(", "), apply_hint(session, repo)))
 }
 
 /// The `--json` result line of a run that ended without a turn (no model, bad
@@ -164,8 +189,14 @@ pub async fn run(data_dir: Option<PathBuf>, a: PrintArgs) -> anyhow::Result<i32>
             if let Some(hint) = v.as_deref().and_then(verdict::unchecked_hint) {
                 eprintln!("throng: {hint}");
             }
+            let not_applied = not_applied_line(&outcome, &session.id(), a.repo.as_deref());
             if a.json {
-                println!("{}", json!({"type": "result", "exit_code": code, "session": session.id(), "outcome": outcome, "cost": session.ledger(), "verdict": v}));
+                let mut r = json!({"type": "result", "exit_code": code, "session": session.id(), "outcome": outcome, "cost": session.ledger(), "verdict": v});
+                if let Some(l) = &not_applied {
+                    r["not_applied"] = json!({"files": outcome.pending, "apply": apply_hint(&session.id(), a.repo.as_deref()), "message": l});
+                    eprintln!("throng: {l}");
+                }
+                println!("{r}");
             } else {
                 println!("{}", outcome.text.trim());
                 let line = match &v {
@@ -173,11 +204,7 @@ pub async fn run(data_dir: Option<PathBuf>, a: PrintArgs) -> anyhow::Result<i32>
                     None => format!("{} · ${:.4}", if outcome.verified == Some(true) { "verified" } else { "NOT verified" }, outcome.cost_usd),
                 };
                 let applied = if outcome.applied.is_empty() { String::new() } else { format!(" · applied {}", outcome.applied.join(", ")) };
-                let pending = if outcome.pending.is_empty() {
-                    String::new()
-                } else {
-                    format!(" · {} file(s) not applied (session {}; throng --resume {} to continue)", outcome.pending.len(), session.id(), session.id())
-                };
+                let pending = not_applied.map(|l| format!(" · {l}")).unwrap_or_default();
                 eprintln!("throng: {line}{applied}{pending}");
             }
             Ok(code)
@@ -209,5 +236,19 @@ mod tests {
         }
         let r = error_result("no model found", 1, None);
         assert_eq!((r["type"].as_str(), r["exit_code"].as_i64(), r["verdict"]["outcome"].as_str()), (Some("result"), Some(1), Some("error")));
+    }
+
+    /// FV-4: a change that is not applied says so, and names the way to apply it anyway.
+    #[test]
+    fn a_pending_change_says_it_was_not_applied_and_how_to_apply_it() {
+        let mut o = TurnOutcome { verdict: Some(Box::new(Verdict::new(Outcome::NotVerified))), pending: vec!["README.md".into()], ..Default::default() };
+        let l = not_applied_line(&o, "s1", None).unwrap();
+        assert_eq!(l, "NOT applied: 1 file(s) stay pending in session s1 (README.md). To apply anyway: throng --resume s1, then type /apply");
+        let l = not_applied_line(&o, "s1", Some(std::path::Path::new("repo"))).unwrap();
+        assert!(l.ends_with("throng --resume s1 --repo \"repo\", then type /apply"), "{l}");
+        o.verdict.as_mut().unwrap().note = Some(verdict::NOTE_ASK_PENDING.into());
+        assert!(not_applied_line(&o, "s1", None).unwrap().contains(". To apply: throng --resume s1"));
+        o.pending.clear();
+        assert!(not_applied_line(&o, "s1", None).is_none());
     }
 }

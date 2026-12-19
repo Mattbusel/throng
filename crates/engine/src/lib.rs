@@ -356,8 +356,37 @@ impl Project {
         self.profiles.iter().find(|p| p.name == name)
     }
 
+    /// The main check: the profile every hand-back, swarm result, `throng
+    /// check` and `throng_verify` runs by default ([`main_profile`]: one
+    /// named "test", configured or detected, else the first that runs tests).
+    /// "test" when there is none, which is no profile at all: a repository
+    /// whose only checks are lint, build or typecheck has no main check, so
+    /// a lint pass never stands in for tests.
     pub fn default_profile(&self) -> &str {
-        self.profiles.first().map(|p| p.name.as_str()).unwrap_or("test")
+        main_profile(&self.profiles).unwrap_or("test")
+    }
+
+    /// Does the repository have a main check ([`Project::default_profile`])?
+    pub fn has_main_check(&self) -> bool {
+        main_profile(&self.profiles).is_some()
+    }
+
+    /// Why the repository has no main check, in the words every surface
+    /// prints (`throng ci`, swarms, `throng check`, `throng_verify`), or None
+    /// when it has one: "no check: the suite is too large to run on every
+    /// change; set [check.test] in throng.toml".
+    pub fn no_check_reason(&self) -> Option<String> {
+        if self.has_main_check() {
+            return None;
+        }
+        let why = if detect::large_suite(&self.base.root).is_some() {
+            "the suite is too large to run on every change".to_string()
+        } else if !self.profiles.is_empty() {
+            format!("this repository's checks ({}) run no tests", self.profiles.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", "))
+        } else {
+            "no test command is configured or detected for this repository".to_string()
+        };
+        Some(format!("no check: {why}; set [check.test] in throng.toml"))
     }
 
     /// Does the profile come from the repository's `throng.toml` (a
@@ -2598,8 +2627,20 @@ fn read_custom_profiles(root: &Path) -> Vec<Profile> {
     let Ok(txt) = std::fs::read_to_string(root.join("throng.toml")) else { return vec![] };
     let Ok(t) = toml::from_str::<ThrongToml>(&txt) else { return vec![] };
     let mut v: Vec<Profile> = t.check.into_iter().map(|(name, c)| Profile { name, program: c.run, args: vec![], inputs: c.inputs, rust_test: false }).collect();
-    v.sort_by(|a, b| a.name.cmp(&b.name));
+    // "test" first, as detection orders them; by name otherwise.
+    v.sort_by(|a, b| (a.name != "test").cmp(&(b.name != "test")).then_with(|| a.name.cmp(&b.name)));
     v
+}
+
+/// Profile names that never run tests: a lint, build, format or type check
+/// (or a security scan) is never the main check.
+pub const NON_TEST_PROFILES: &[&str] =
+    &["lint", "build", "typecheck", "type-check", "types", "tsc", "fmt", "format", "style", "clippy", "vet", "compile", "docs", "doc", "audit", "deny", "secrets", "semgrep", "mutation"];
+
+/// The main check among `profiles`: the one named "test", else the first
+/// whose name is not a [`NON_TEST_PROFILES`] entry, else none.
+pub fn main_profile(profiles: &[Profile]) -> Option<&str> {
+    profiles.iter().find(|p| p.name == "test").or_else(|| profiles.iter().find(|p| !NON_TEST_PROFILES.contains(&p.name.to_ascii_lowercase().as_str()))).map(|p| p.name.as_str())
 }
 
 #[cfg(test)]

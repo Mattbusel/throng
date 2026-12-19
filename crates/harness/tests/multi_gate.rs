@@ -13,6 +13,12 @@ use throng_harness::session::{Mode, Session, SessionOptions};
 
 const LEAD: &str = "You are throng";
 
+/// The change passed its checks: a verified change, or in ask mode (which
+/// applies nothing, so never a verified change) one left pending with that note.
+fn passed(out: &throng_harness::session::TurnOutcome) -> bool {
+    out.verified == Some(true) || out.verdict.as_ref().is_some_and(|v| v.note.as_deref() == Some(throng_harness::session::verdict::NOTE_ASK_PENDING))
+}
+
 fn write(root: &Path, rel: &str, s: &str) {
     let p = root.join(rel);
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -62,7 +68,7 @@ fn default_gate_is_test_plus_secrets() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn clean_change_passes_default_gate() {
     let out = run("mock-mg-clean", "", CLEAN).await;
-    assert_eq!(out.verified, Some(true), "{out:?}");
+    assert!(passed(&out), "{out:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -76,7 +82,7 @@ async fn added_key_makes_a_passing_change_not_verified() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn key_passes_when_secrets_is_not_in_the_gate() {
     let out = run("mock-mg-nosecrets", "gate = [\"test\"]\n", KEYED).await;
-    assert_eq!(out.verified, Some(true), "{out:?}");
+    assert!(passed(&out), "{out:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -8,10 +8,10 @@
 //!
 //! | outcome | exit | meaning |
 //! | --- | --- | --- |
-//! | `verified_change` | 0 | files changed and the checks pass on the result |
+//! | `verified_change` | 0 | files changed, the checks pass on the result, and (in a session) the change was applied |
 //! | `answered` | 0 | an ask or plan turn answered without changing files |
-//! | `not_verified` | 3 | files changed but a check failed or did not finish, or nothing changed while the last check failed |
-//! | `unchecked_change` | 3 | files changed and the repository has no check to run |
+//! | `not_verified` | 3 | files changed but a check failed or did not finish, the change was not applied (ask mode, or verified mode could not write it), or nothing changed while the last check failed |
+//! | `unchecked_change` | 3 | files changed and no check could vouch for them: the repository has no check to run, or the only check was the agent's replayed test run of tests that are new in the change |
 //! | `no_change` | 3 | a change was asked for (verified mode) and no file changed |
 //! | `error` | 1 | no model, a provider failure, bad arguments (2: usage errors) |
 
@@ -45,6 +45,19 @@ pub const SOURCE_DETECTED: &str = "detected";
 /// `checks.source`: no configured check and the detected one could not run
 /// (or there was none), so the engine re-ran the agent's own test commands.
 pub const SOURCE_REPLAY: &str = "agent_replay";
+
+/// The note of an ask-mode change whose checks pass: it stays pending (ask
+/// mode never applies), so it is not a verified change.
+pub const NOTE_ASK_PENDING: &str = "the change passed its checks and is pending: ask mode does not apply changes";
+
+/// The note of a verified-mode change whose checks pass but that could not
+/// be written to the files.
+pub const NOTE_NOT_APPLIED: &str = "the change passed its checks but was not applied";
+
+/// The note of a change whose only check was the agent's replayed test run
+/// of tests the change itself added, with no independent proof test passed.
+pub const NOTE_NEW_TESTS_ONLY: &str =
+    "the replayed test run ran only tests that are new in this change (none of them ran on the untouched repository), and no independent proof test passed, so no existing test checked the change";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Hash)]
 #[serde(rename_all = "snake_case")]
@@ -129,10 +142,16 @@ pub struct ReplayRun {
     pub runner: String,
     /// On the change: decides the verdict.
     pub candidate: RunCounts,
-    /// On the untouched repository: recorded, never required to fail (the
-    /// goal may be a refactor).
+    /// On the untouched repository: never required to fail (the goal may be
+    /// a refactor).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<RunCounts>,
+    /// The run on the untouched repository ran at least one test that exists
+    /// there (`replay::ran_existing_tests`). When no replayed command did,
+    /// every test the replay ran is new in the change, and the replay alone
+    /// does not verify it.
+    #[serde(skip)]
+    pub base_tests: bool,
 }
 
 /// A command's exit code and the tests its runner reported.
@@ -442,8 +461,10 @@ pub fn decide(f: &TurnFacts) -> (Outcome, Option<String>) {
     if !passes(c) {
         return (Outcome::NotVerified, Some(not_passing(c)));
     }
-    if f.mode == Mode::Verified && !f.applied {
-        return (Outcome::NotVerified, Some("the change passed its checks but was not applied".into()));
+    if !f.applied {
+        // Exit 0 means the change is in the files: a change that passed and
+        // stayed pending is not verified (ask mode never applies one).
+        return (Outcome::NotVerified, Some(if f.mode == Mode::Ask { NOTE_ASK_PENDING } else { NOTE_NOT_APPLIED }.into()));
     }
     (Outcome::VerifiedChange, None)
 }
@@ -626,7 +647,12 @@ mod tests {
         assert_eq!(decide(&f).0, Outcome::UncheckedChange);
         let mut f = facts(Mode::Verified, &["a"], Some(&pass), None);
         f.applied = false;
-        assert_eq!(decide(&f).0, Outcome::NotVerified);
+        assert_eq!(decide(&f), (Outcome::NotVerified, Some(NOTE_NOT_APPLIED.into())));
+        // Ask mode never gives a verified change: a passing change stays pending.
+        let mut f = facts(Mode::Ask, &["a"], Some(&pass), None);
+        f.applied = false;
+        assert_eq!(decide(&f), (Outcome::NotVerified, Some(NOTE_ASK_PENDING.into())));
+        assert_eq!(decide(&f).0.exit_code(), 3);
         let mut f = facts(Mode::Verified, &["a"], Some(&pass), None);
         f.final_stale = true;
         assert_eq!(decide(&f).0, Outcome::NotVerified);

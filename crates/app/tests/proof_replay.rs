@@ -578,3 +578,53 @@ fn subfolder_replay_says_why_the_proof_gate_did_not_run() {
     assert!(why.contains("from a subfolder") && why.contains(run) && !why.contains("no test template"), "{v}");
     assert_eq!(f.disk("sub/calc.py"), "def add(a, b):\n    return a + b\n");
 }
+
+// ------------------------------------------- tests that exist only in the change
+
+/// The agent's own test app, added by the change: its test passes whatever
+/// `add` does, and the untouched repository has no such tests.
+fn mine_tests() -> Vec<Value> {
+    vec![
+        json!({"text": "", "calls": [{"name": "write_file", "args": {"path": "tests/mine_tests/__init__.py", "content": "# the agent's own tests\n"}}]}),
+        json!({"text": "", "calls": [{"name": "write_file", "args": {"path": "tests/mine_tests/tests.py", "content": "import unittest\n\n\nclass Mine(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n"}}]}),
+    ]
+}
+
+/// FV-2: the only replayed run is of tests the change itself added (none of
+/// them ran on the untouched repository), and no proof test is kept (the
+/// examiner's test passes before the change, so it is discarded). The replay
+/// alone does not verify the change: unchecked_change, exit 3, not applied,
+/// and the note says why.
+#[test]
+fn django_replay_of_tests_new_in_the_change_does_not_verify_alone() {
+    need_python!();
+    let f = Fixture::django();
+    let mut lead = vec![edit("djlike/calc.py", "return a - b", "return abs(a - b)")];
+    lead.extend(mine_tests());
+    lead.extend([run_cmd("python tests/runtests.py mine_tests"), say("Fixed add, and my tests pass.")]);
+    // The examiner's test passes on the untouched code: discarded, none kept.
+    let passes_before = "import unittest\n\nfrom djlike.calc import add\n\n\nclass AddTests(unittest.TestCase):\n    def test_zero(self):\n        self.assertEqual(add(2, 0), 2)\n";
+    let (code, v, stderr) = f.print_json(DJ_GOAL, vec![exam(DJ_PROOF, passes_before)], Value::Array(lead));
+    assert_eq!((code, v["outcome"].as_str()), (3, Some("unchecked_change")), "{v}\n{stderr}");
+    assert_eq!(v["checks"]["source"], "agent_replay", "{v}");
+    assert_eq!(v["checks"]["replay"][0]["candidate"]["passed"], 1, "the agent's own test passes on the change: {v}");
+    assert!(v["note"].as_str().unwrap_or("").contains("only tests that are new in this change"), "{v}");
+    assert_ne!(gate(&v, "proof"), Some("pass"), "{v}");
+    assert_eq!(f.disk("djlike/calc.py"), "def add(a, b):\n    return a - b\n", "nothing is applied");
+    assert!(!f.repo.join("tests").join("mine_tests").exists(), "nothing is applied");
+}
+
+/// FV-2, the other side: the same replay of new tests, with a kept proof
+/// test that passes on the right fix, is a verified change (evidence proof).
+#[test]
+fn django_replay_of_new_tests_with_a_passing_proof_test_is_verified() {
+    need_python!();
+    let f = Fixture::django();
+    let mut lead = vec![edit("djlike/calc.py", "return a - b", "return a + b")];
+    lead.extend(mine_tests());
+    lead.extend([run_cmd("python tests/runtests.py mine_tests"), say("Fixed add.")]);
+    let (code, v, stderr) = f.print_json(DJ_GOAL, vec![exam(DJ_PROOF, DJ_TEST)], Value::Array(lead));
+    assert_eq!((code, v["outcome"].as_str(), v["evidence"].as_str()), (0, Some("verified_change"), Some("proof")), "{v}\n{stderr}");
+    assert_eq!(gate(&v, "proof"), Some("pass"), "{v}");
+    assert_eq!(f.disk("djlike/calc.py"), "def add(a, b):\n    return a + b\n", "applied");
+}

@@ -230,9 +230,26 @@ pub async fn run(mut a: RunArgs, data_dir: Option<PathBuf>) -> anyhow::Result<i3
     Ok(if r.status == "verified" { 0 } else { 2 })
 }
 
+/// Exit code of `throng check` when the repository has no check to run.
+pub const CHECK_EXIT_NO_CHECK: i32 = 3;
+
 pub async fn check(repo: PathBuf, profile: Option<String>, json_out: bool, data_dir: Option<PathBuf>) -> anyhow::Result<i32> {
     let core = Core::new(data_dir);
-    let (r, origin) = core.engine_check_sourced(&repo, profile.as_deref(), "cli").await?;
+    let (r, origin) = match core.engine_check_sourced(&repo, profile.as_deref(), "cli").await {
+        Ok(x) => x,
+        Err(e) => match e.downcast_ref::<crate::core::NoCheck>() {
+            Some(nc) => {
+                // Nothing ran: say why, never a bare "not verified". Stop hooks
+                // read "unknown check profile" on stderr as "no checks here".
+                if json_out {
+                    println!("{}", json!({"ok": false, "outcome": "unchecked", "ran": false, "note": nc.0, "summary": nc.0, "units": []}));
+                }
+                eprintln!("throng: {} (unknown check profile 'test')", nc.0);
+                return Ok(CHECK_EXIT_NO_CHECK);
+            }
+            None => return Err(e),
+        },
+    };
     if json_out {
         // The check brief, plus where the check came from and, when its runner
         // could not start, the missing tool.

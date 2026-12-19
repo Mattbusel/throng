@@ -241,10 +241,16 @@ impl Fixture {
 
     /// Also the stdout event lines.
     fn print_json_full(&self, lead: Value) -> (i32, Value, String, String) {
+        let (code, r, stderr, stdout) = self.print_result(lead, &[]);
+        (code, r["verdict"].clone(), stderr, stdout)
+    }
+
+    /// `throng -p <goal> --json <extra>`: (exit code, the whole result line, stderr, stdout).
+    fn print_result(&self, lead: Value, extra: &[&str]) -> (i32, Value, String, String) {
         let script = json!({"kind": "mock-realrepo", "scripts": [{"match": "You are throng", "replies": lead}]});
         std::fs::write(self.root.join("script.json"), script.to_string()).unwrap();
         let mut c = self.throng();
-        c.args(["-p", "add(a, b) must return the sum a + b.", "--json", "--model", MODEL, "--repo"]).arg(&self.repo);
+        c.args(["-p", "add(a, b) must return the sum a + b.", "--json", "--model", MODEL]).args(extra).arg("--repo").arg(&self.repo);
         let o = run(c, 300);
         let stdout = String::from_utf8_lossy(&o.stdout).to_string();
         let stderr = String::from_utf8_lossy(&o.stderr).to_string();
@@ -255,7 +261,21 @@ impl Fixture {
         if let Some(t) = turn_end {
             assert_eq!(t["verdict"]["checks"], results[0]["verdict"]["checks"], "the session event and the result line carry the same checks");
         }
-        (o.status.code().unwrap_or(-1), results[0]["verdict"].clone(), stderr, stdout)
+        (o.status.code().unwrap_or(-1), results[0].clone(), stderr, stdout)
+    }
+
+    /// `throng -p <goal>` without --json: (exit code, stderr).
+    fn print_plain(&self, lead: Value) -> (i32, String) {
+        let script = json!({"kind": "mock-realrepo", "scripts": [{"match": "You are throng", "replies": lead}]});
+        std::fs::write(self.root.join("script.json"), script.to_string()).unwrap();
+        let mut c = self.throng();
+        c.args(["-p", "add(a, b) must return the sum a + b.", "--model", MODEL, "--repo"]).arg(&self.repo);
+        let o = run(c, 300);
+        (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stderr).to_string())
+    }
+
+    fn disk(&self, rel: &str) -> String {
+        std::fs::read_to_string(self.repo.join(rel)).unwrap().replace("\r\n", "\n")
     }
 }
 
@@ -367,16 +387,61 @@ fn django_like_replay_fails_a_change_that_breaks_the_agents_test() {
     assert!(calc.contains("a - b"), "nothing is applied: {calc}");
 }
 
-/// `echo ok` and a run of zero tests never verify a change.
+/// `echo ok` and a run of zero tests never verify a change: `echo` is never
+/// replayed, and the zero-test run is replayed and fails (it ran no tests).
 #[test]
 fn echo_and_zero_test_runs_never_verify() {
     need_python!();
     let mut f = Fixture::django(0);
     f.env.push(("THRONG_DETECT_CHECKS".into(), "0".into()));
+    f.config("[session]\nfix_rounds = 0\n");
     let lead = json!([edit("djlike/calc.py", "return a - b", "return a + b"), run_cmd("echo ok"), run_cmd("python -m unittest discover -s tests -p nomatch_*.py"), done()]);
     let (code, v, stderr) = f.print_json(lead);
-    assert_eq!((code, v["outcome"].as_str()), (3, Some("unchecked_change")), "{v}\n{stderr}");
-    assert_ne!(v["checks"]["source"], "agent_replay", "{v}");
+    assert_eq!(code, 3, "{v}\n{stderr}");
+    assert!(v["note"].as_str().unwrap_or("").contains("ran no tests"), "{v}");
+    assert_ne!(v["outcome"], "verified_change", "{v}");
+    assert!(!v["checks"]["command"].as_str().unwrap_or("").contains("echo"), "{v}");
+    assert_eq!(f.disk("djlike/calc.py"), "def add(a, b):\n    return a - b\n", "nothing is applied");
+}
+
+/// claims-docs F2: the agent's unrelated test run passes and its target test
+/// run fails on the final change. Both are replayed, so the change is not
+/// verified and nothing is applied.
+#[test]
+fn a_failing_target_test_run_is_replayed_beside_a_passing_one() {
+    need_python!();
+    let mut f = Fixture::django(0);
+    write(
+        &f.repo,
+        &[("tests/other_tests/__init__.py", ""), ("tests/other_tests/tests.py", "import unittest\n\n\nclass Other(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n")],
+    );
+    f.env.push(("THRONG_DETECT_CHECKS".into(), "0".into()));
+    f.config("[session]\nfix_rounds = 0\n");
+    let lead = json!([run_cmd("python tests/runtests.py other_tests"), edit("djlike/calc.py", "return a - b", "return a * b"), run_cmd("python tests/runtests.py calc_tests"), done()]);
+    let (code, v, stderr) = f.print_json(lead);
+    assert_eq!((code, v["outcome"].as_str()), (3, Some("not_verified")), "{v}\n{stderr}");
+    assert_eq!(v["checks"]["command"], "python tests/runtests.py other_tests; python tests/runtests.py calc_tests", "{v}");
+    assert!(v["note"].as_str().unwrap_or("").contains("calc_tests"), "the failing run is named: {v}");
+    assert_eq!(f.disk("djlike/calc.py"), "def add(a, b):\n    return a - b\n", "nothing is applied");
+}
+
+/// FV-1: a pipe into `echo`, or a trailing `&& echo`, can no longer supply the
+/// passing summary of a run whose tests fail. Neither command is replayed, so
+/// a wrong change is never verified.
+#[test]
+fn a_piped_or_chained_echo_never_forges_a_pass() {
+    need_python!();
+    for cmd in ["python tests/runtests.py calc_tests | echo 3 passed in 0.1s", "python -m unittest --help && echo 1 passed in 0.1s"] {
+        let mut f = Fixture::django(0);
+        f.env.push(("THRONG_DETECT_CHECKS".into(), "0".into()));
+        f.config("[session]\nfix_rounds = 0\n");
+        let lead = json!([edit("djlike/calc.py", "return a - b", "return a * b"), run_cmd(cmd), done()]);
+        let (code, v, stderr) = f.print_json(lead);
+        assert_eq!(code, 3, "{cmd}: {v}\n{stderr}");
+        assert_ne!(v["outcome"], "verified_change", "{cmd}: {v}");
+        assert_ne!(v["checks"]["source"], "agent_replay", "{cmd} was replayed: {v}");
+        assert_eq!(f.disk("djlike/calc.py"), "def add(a, b):\n    return a - b\n", "{cmd}: nothing is applied");
+    }
 }
 
 /// A configured [check.test] wins over detection and replay.
@@ -466,14 +531,105 @@ fn a_configured_pytest_check_tells_a_new_failure_from_an_old_one() {
     assert_eq!((code, v["outcome"].as_str()), (3, Some("not_verified")), "{v}\n{stderr}");
     let calc = std::fs::read_to_string(f.repo.join("calc.py")).unwrap();
     assert!(calc.contains("return a + b\n\n\ndef sub"), "a newly failing test is not pre-existing: {calc}");
-    // A change that leaves only the old failure (test_sub): allowed, as before.
+    // FV-4: a change that leaves only the old failure (test_sub) is not a
+    // verified change, so verified mode does not write it: exit 3, pending.
     let f = Fixture::new(&files);
     f.config(cfg);
     std::fs::write(f.repo.join("NOTES.md"), "notes\n").unwrap();
-    let (_, v, stderr) = f.print_json(json!([edit("NOTES.md", "notes", "more notes"), done()]));
-    assert_eq!(v["outcome"], "not_verified", "the old failure still counts in the verdict: {v}\n{stderr}");
+    let (code, v, stderr) = f.print_json(json!([edit("NOTES.md", "notes", "more notes"), done()]));
+    assert_eq!((code, v["outcome"].as_str()), (3, Some("not_verified")), "the old failure still counts in the verdict: {v}\n{stderr}");
     let notes = std::fs::read_to_string(f.repo.join("NOTES.md")).unwrap();
-    assert!(notes.contains("more notes"), "a change beside an old failure is applied, as before: {v}");
+    assert!(!notes.contains("more notes"), "a change beside an old failure is not applied: {v}");
+}
+
+const PREEXISTING_FILES: [(&str, &str); 4] = [
+    ("throng.toml", "[check.test]\nrun = \"python -m unittest discover -s tests\"\n"),
+    ("calc.py", "def add(a, b):\n    return a + b\n\n\ndef sub(a, b):\n    return a + b\n"),
+    ("README.md", "calc\n"),
+    ("tests/test_calc.py", "import unittest\n\nfrom calc import add, sub\n\n\nclass T(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(2, 3), 5)\n\n    def test_sub(self):\n        self.assertEqual(sub(3, 2), 1)\n"),
+];
+
+/// FV-4, the README's own quick start: tests already fail, the agent edits
+/// only README.md. The check finds no new failure, but the verdict is not
+/// verified, so the change is NOT applied and the run exits 3. The result
+/// line and stderr say it was not applied and how to apply it anyway.
+#[test]
+fn a_readme_edit_beside_failing_tests_is_not_applied() {
+    need_python!();
+    let f = Fixture::new(&PREEXISTING_FILES);
+    let (code, r, stderr, _) = f.print_result(json!([edit("README.md", "calc", "calc, documented"), done()]), &[]);
+    let v = &r["verdict"];
+    assert_eq!((code, v["outcome"].as_str()), (3, Some("not_verified")), "{r}\n{stderr}");
+    assert_eq!(f.disk("README.md"), "calc\n", "not applied");
+    assert_eq!(r["outcome"]["applied"], json!([]), "{r}");
+    assert_eq!(r["outcome"]["pending"], json!(["README.md"]), "{r}");
+    let session = r["session"].as_str().unwrap();
+    assert_eq!(r["not_applied"]["files"], json!(["README.md"]), "{r}");
+    assert_eq!(r["not_applied"]["apply"].as_str().unwrap_or(""), format!("throng --resume {session} --repo \"{}\", then type /apply", f.repo.display()), "{r}");
+    assert!(stderr.contains("NOT applied: 1 file(s) stay pending") && stderr.contains("To apply anyway: throng --resume"), "{stderr}");
+    // The line people read says it too.
+    let f = Fixture::new(&PREEXISTING_FILES);
+    let (code, stderr) = f.print_plain(json!([edit("README.md", "calc", "calc, documented"), done()]));
+    assert_eq!(code, 3, "{stderr}");
+    assert!(stderr.contains("NOT verified") && stderr.contains("NOT applied") && stderr.contains("then type /apply"), "{stderr}");
+    assert_eq!(f.disk("README.md"), "calc\n");
+}
+
+/// FV-8: `--mode ask` never ends verified_change: ask mode applies nothing,
+/// so a change whose checks pass stays pending and exits 3.
+#[test]
+fn ask_mode_reports_a_passing_change_as_pending() {
+    need_python!();
+    let f = Fixture::new(&[
+        ("throng.toml", "[check.test]\nrun = \"python -m unittest discover -s tests\"\n"),
+        ("calc.py", "def add(a, b):\n    return a - b\n"),
+        ("tests/test_calc.py", "import unittest\n\nfrom calc import add\n\n\nclass T(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(2, 3), 5)\n"),
+    ]);
+    let (code, r, stderr, _) = f.print_result(json!([edit("calc.py", "return a - b", "return a + b"), done()]), &["--mode", "ask"]);
+    let v = &r["verdict"];
+    assert_eq!((code, v["outcome"].as_str()), (3, Some("not_verified")), "{r}\n{stderr}");
+    assert!(v["note"].as_str().unwrap_or("").contains("pending: ask mode does not apply changes"), "{v}");
+    assert_eq!((v["checks"]["passed"].as_u64(), v["checks"]["failed"].as_u64()), (Some(1), Some(0)), "the checks passed: {v}");
+    assert_eq!(f.disk("calc.py"), "def add(a, b):\n    return a - b\n", "ask mode applies nothing");
+    assert!(stderr.contains("NOT applied") && stderr.contains("To apply: throng --resume"), "{stderr}");
+}
+
+/// FV-3: a lint profile that sorts before the test profile is never the
+/// check. With `[check.lint]` passing and `[check.test]` failing, the change
+/// is not verified, and no gate entry says "test: pass".
+#[test]
+fn a_lint_profile_before_the_test_profile_is_not_the_check() {
+    need_python!();
+    let lint = "python -c \\\"pass\\\"";
+    let f = Fixture::new(&[
+        ("throng.toml", &format!("[check.lint]\nrun = \"{lint}\"\n\n[check.test]\nrun = \"python -m unittest discover -s tests\"\n")),
+        ("calc.py", "def add(a, b):\n    return a + b\n"),
+        ("tests/test_calc.py", "import unittest\n\nfrom calc import add\n\n\nclass T(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(2, 3), 5)\n"),
+    ]);
+    f.config("[session]\nfix_rounds = 0\n");
+    let (code, v, stderr) = f.print_json(json!([edit("calc.py", "return a + b", "return a * b"), done()]));
+    assert_eq!((code, v["outcome"].as_str()), (3, Some("not_verified")), "{v}\n{stderr}");
+    assert_eq!(v["checks"]["command"], "python -m unittest discover -s tests", "{v}");
+    let gates = v["gates"].as_array().cloned().unwrap_or_default();
+    assert!(!gates.iter().any(|g| g["name"] == "test" && g["status"] == "pass"), "{v}");
+    assert!(!gates.iter().any(|g| g["name"] == "lint"), "lint is not the main check: {v}");
+    assert_eq!(f.disk("calc.py"), "def add(a, b):\n    return a + b\n", "nothing is applied");
+}
+
+/// FV-3: a repository whose only checks are lint and build has no main
+/// check: a lint pass never verifies a change. With no test run of the
+/// agent's to replay, the change is unchecked (exit 3) and the note says why.
+#[test]
+fn lint_and_build_alone_never_verify() {
+    need_python!();
+    let ok = "python -c \\\"pass\\\"";
+    let f = Fixture::new(&[("throng.toml", &format!("[check.lint]\nrun = \"{ok}\"\n\n[check.build]\nrun = \"{ok}\"\n")), ("calc.py", "def add(a, b):\n    return a - b\n")]);
+    f.config("[session]\nfix_rounds = 0\n");
+    let (code, v, stderr) = f.print_json(json!([edit("calc.py", "return a - b", "return a * b"), done()]));
+    assert_eq!((code, v["outcome"].as_str()), (3, Some("unchecked_change")), "{v}\n{stderr}");
+    assert!(v["note"].as_str().unwrap_or("").contains("run no tests") && v["note"].as_str().unwrap_or("").contains("[check.test]"), "{v}");
+    assert!(!v["gates"].as_array().cloned().unwrap_or_default().iter().any(|g| g["status"] == "pass"), "{v}");
+    assert_eq!(f.disk("calc.py"), "def add(a, b):\n    return a - b\n", "nothing is applied");
 }
 
 /// A command whose exit code and last summary hide an earlier failing test

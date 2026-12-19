@@ -81,7 +81,7 @@ struct Cli {
     /// Resume the latest session on this repo, or the session with this id.
     #[arg(long, num_args = 0..=1, default_missing_value = "", value_name = "ID")]
     resume: Option<String>,
-    /// Apply mode: ask (you apply edits), verified (edits apply once the check passes) or plan (read-only).
+    /// Apply mode: ask (you apply edits), verified (edits apply once the change is verified) or plan (read-only).
     #[arg(long)]
     mode: Option<String>,
     /// Lead model as provider/model, e.g. anthropic/claude-opus-5 or ollama/qwen3.5:9b.
@@ -206,7 +206,7 @@ enum Cmd {
     Mcp,
     /// Agent Client Protocol agent on stdio, for Zed, JetBrains IDEs and other
     /// ACP editors (docs/acp.md). Sessions start in verified mode: edits reach
-    /// your files only after the tests pass.
+    /// your files only when the change is verified.
     Acp {
         /// Lead model as provider/model (default: your config, then what is detected).
         #[arg(long)]
@@ -239,7 +239,7 @@ enum Cmd {
         profile: Option<String>,
     },
     /// Run a verified check of a repo through the engine (cached by content).
-    /// Exit 0 when the check passed, 2 when not, 1 on error.
+    /// Exit 0 when the check passed, 2 when not, 3 when the repo has no check to run, 1 on error.
     Check {
         #[arg(long, default_value = ".")]
         repo: PathBuf,

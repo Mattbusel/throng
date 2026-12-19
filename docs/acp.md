@@ -6,17 +6,17 @@ Status: **Experimental** in 0.6.0. The protocol flow (initialize, new session, p
 
 ## What you get
 
-- **Verified mode by default.** Each editor thread is a throng session on the folder you opened. Edits reach your files only after your tests pass on them.
+- **Verified mode by default.** Each editor thread is a throng session on the folder you opened. Edits reach your files only when the turn's verdict is verified: the checks pass on them.
 - **What the editor shows.** The answer streams in as text. Every tool call (read, edit, check, run) appears as an entry, and edits carry their diffs. The todo list appears as the plan, and the hand-back check appears as its own entry.
 - **One outcome line at the end of every turn:**
   - `throng: verified. Applied calc.py. Check: PASS test ...` The tests passed on the change, and the change is in your files.
-  - `throng: not verified. ...` The check failed. Your files were not changed, and the edits stay in throng's workspace for the next turn. In `ask` mode you can still choose **Apply anyway**; the line then names the files that were applied. In a project whose tests already failed before the change, verified mode applies a change that adds no new failure; the outcome is still `not verified` (those tests fail), and the line names the files it applied.
+  - `throng: not verified. ...` The check failed. Your files were not changed, and the edits stay in throng's workspace for the next turn. In `ask` mode you can still choose **Apply anyway**; the line then names the files that were applied. In a project whose tests already failed before the change, a change that adds no new failure is still `not verified` (those tests fail), so verified mode does not apply it either; the edits stay in throng's workspace.
   - `throng: no change. No files were edited.` If a check ran, its result follows.
 
   Clients can also read the outcome from the prompt response, in `_meta.throng.outcome` (`verified`, `not_verified` or `no_change`). It comes from the turn's verdict: `verified` only for a `verified_change`. `_meta.throng.verdict` carries the whole verdict (schema `throng.verdict/1`, see [DETAILS.md](DETAILS.md#exit-codes-and-the-verdict)).
 - **Modes.** Pick one in the editor's mode menu:
   - `verified` (the default).
-  - `ask`: edits wait until you approve applying them, and commands that are not on the read-only list ask first.
+  - `ask`: edits wait until you approve applying them, and commands that are not on the read-only list ask first. A change whose checks pass is offered as **Apply** (checks pass); it is `verified` once you apply it, and stays `not verified` (pending) if you keep it unapplied.
   - `plan`: read-only.
 - **Permission prompts.** When throng would ask you something, the editor shows a permission prompt: running a command in ask mode, applying edits in ask mode, or a question with choices.
 - **Stop.** Stopping the turn in the editor interrupts throng at once.

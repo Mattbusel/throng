@@ -12,6 +12,12 @@ use throng_harness::session::{Mode, Session, SessionOptions};
 
 const LEAD: &str = "You are throng";
 
+/// The change passed its checks: a verified change, or in ask mode (which
+/// applies nothing, so never a verified change) one left pending with that note.
+fn passed(out: &throng_harness::session::TurnOutcome) -> bool {
+    out.verified == Some(true) || out.verdict.as_ref().is_some_and(|v| v.note.as_deref() == Some(throng_harness::session::verdict::NOTE_ASK_PENDING))
+}
+
 fn write(root: &Path, rel: &str, s: &str) {
     let p = root.join(rel);
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -64,5 +70,5 @@ async fn weak_test_is_not_verified_under_a_strict_gate() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn without_the_gate_the_same_change_is_verified() {
     let out = run("mock-mg-off", "").await;
-    assert_eq!(out.verified, Some(true), "{out:?}");
+    assert!(passed(&out), "{out:?}");
 }

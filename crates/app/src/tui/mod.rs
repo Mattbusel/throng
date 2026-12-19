@@ -713,8 +713,11 @@ impl Tui {
             println!("{}", verdict_row(v));
         }
         if !o.pending.is_empty() && self.session.mode() != Mode::Plan {
+            let ask_pending = o.verdict.as_deref().is_some_and(|v| v.note.as_deref() == Some(verdict::NOTE_ASK_PENDING));
             let v = match o.verified {
                 Some(true) => format!("{GREEN}verified{RESET}"),
+                // Ask mode applies nothing itself: the checks passed, and it waits for you.
+                Some(false) if ask_pending => format!("{GREEN}checks pass{RESET}, not applied"),
                 Some(false) => format!("{RED}not verified{RESET}"),
                 None => "unchecked".to_string(),
             };

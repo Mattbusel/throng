@@ -334,9 +334,12 @@ async fn ask_mode_requests_permission() {
     let run = &asks[0];
     assert!(run.tool_call.fields.title.as_deref().unwrap_or("").starts_with("run: echo hi > out.txt"), "{run:?}");
     assert!(run.options.iter().any(|o| o.kind == PermissionOptionKind::AllowOnce) && run.options.iter().any(|o| o.kind == PermissionOptionKind::RejectOnce));
-    assert!(asks[1].tool_call.fields.title.as_deref().unwrap_or("").contains("(verified): calc.py"), "{:?}", asks[1]);
+    // Ask mode applies nothing itself: the passing change waits for the user's choice.
+    assert!(asks[1].tool_call.fields.title.as_deref().unwrap_or("").contains("(checks pass): calc.py"), "{:?}", asks[1]);
     let resp = meta.lock().unwrap().clone().unwrap();
+    // Applied by the user's choice, with its checks passing: verified.
     assert_eq!(resp["_meta"]["throng"]["outcome"], "verified", "{resp}");
+    assert_eq!(resp["_meta"]["throng"]["verdict"]["outcome"], "verified_change", "{resp}");
     assert_eq!(resp["_meta"]["throng"]["applied"], json!(["calc.py"]), "{resp}");
     assert!(!e.repo.join("out.txt").exists(), "the denied command did not run");
     assert!(tests_pass(&e.repo));

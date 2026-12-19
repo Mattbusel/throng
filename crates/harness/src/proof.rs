@@ -310,13 +310,16 @@ fn interpreter(cmd: &str) -> Option<Vec<String>> {
     None
 }
 
-/// The proof runner for a project: from its main check (the first profile).
-/// Python when that check runs pytest, unittest, Django's `tests/runtests.py`
-/// or sympy's `bin/test`; Rust when it is a cargo project checked with
-/// `cargo test`. Other languages (JS, Go, ...) have no proof template yet: None.
+/// The proof runner for a project: from its main check
+/// (`Project::default_profile`, None when it has none). Python when that
+/// check runs pytest, unittest, Django's `tests/runtests.py` or sympy's
+/// `bin/test`; Rust when it is a cargo project checked with `cargo test`.
+/// Other languages (JS, Go, ...) have no proof template yet: None.
 pub fn runner(project: &Project) -> Option<Runner> {
-    let profile = project.profiles.first()?;
-    runner_for_profile(project, &profile.name)
+    if !project.has_main_check() {
+        return None;
+    }
+    runner_for_profile(project, project.default_profile())
 }
 
 /// The proof runner for one of the project's check profiles (the check a

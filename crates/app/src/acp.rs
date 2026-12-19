@@ -29,7 +29,7 @@ use std::sync::Arc;
 use throng_engine::tree::WorkspaceState;
 use throng_harness::session::config::{LocalProviders, ModelSpec};
 use throng_harness::session::markup::MarkupFilter;
-use throng_harness::session::verdict::{Outcome, Verdict};
+use throng_harness::session::verdict::{self, Outcome, Verdict};
 use throng_harness::session::{visible_text, Mode, Session, SessionEvent, SessionOptions, Todo, TurnOutcome};
 
 /// The auth method id: a terminal run of `throng --setup` (doctor plus first-run model setup).
@@ -289,6 +289,7 @@ impl Agentd {
             if let Some(files) = ask_apply(&cx, &sid, &session, &outcome, &self.seq).await {
                 verdict.applied = files;
                 verdict.pending = session.pending();
+                verdict.applied_by_user();
             }
         }
         fwd.say(&format!("\n\n{}", verdict.line()));
@@ -384,6 +385,22 @@ impl TurnVerdict {
         }
     }
 
+    /// Ask mode: the user chose to apply. A change whose checks passed and
+    /// that only waited for the user (the verdict's pending note) is now in
+    /// the files, so it is a verified change; anything else stays what it was.
+    pub fn applied_by_user(&mut self) {
+        if self.applied.is_empty() || !self.pending.is_empty() {
+            return;
+        }
+        if let Some(v) = self.verdict.as_mut().filter(|v| v.outcome == Outcome::NotVerified && v.note.as_deref() == Some(verdict::NOTE_ASK_PENDING)) {
+            v.outcome = Outcome::VerifiedChange;
+            v.exit_code = v.outcome.exit_code();
+            v.note = None;
+            self.outcome = "verified";
+            self.note = None;
+        }
+    }
+
     /// One plain line: what happened to the user's files and why.
     pub fn line(&self) -> String {
         let check = self.check.as_deref().map(|c| format!(" Check: {c}.")).unwrap_or_default();
@@ -434,8 +451,9 @@ impl TurnVerdict {
 
 /// Ask mode: offer to write the turn's edits to the files. Returns the files applied.
 async fn ask_apply(cx: &ConnectionTo<Client>, sid: &acp::SessionId, session: &Session, o: &TurnOutcome, seq: &AtomicU64) -> Option<Vec<String>> {
-    let verified = o.verified == Some(true);
-    let title = format!("Apply {} edited file(s){}: {}", o.pending.len(), if verified { " (verified)" } else { " (NOT verified)" }, o.pending.join(", "));
+    // Ask mode applies nothing itself: a change whose checks pass waits for this choice.
+    let verified = o.verified == Some(true) || o.verdict.as_deref().is_some_and(|v| v.note.as_deref() == Some(verdict::NOTE_ASK_PENDING));
+    let title = format!("Apply {} edited file(s){}: {}", o.pending.len(), if verified { " (checks pass)" } else { " (NOT verified)" }, o.pending.join(", "));
     let call = acp::ToolCallUpdate::new(
         format!("apply-{}", seq.fetch_add(1, Ordering::Relaxed) + 1),
         acp::ToolCallUpdateFields::new().title(title).kind(acp::ToolKind::Edit).locations(o.pending.iter().map(|p| acp::ToolCallLocation::new(session.repo().join(p))).collect::<Vec<_>>()),
@@ -825,6 +843,24 @@ mod tests {
         assert!(line.starts_with("throng: not verified. test_add fails."), "{line}");
         assert!(line.contains("Applied anyway, as you chose: calc.py."), "{line}");
         assert!(!line.contains("not changed"), "{line}");
+        // FV-8: ask mode's passing change is pending, not verified, until the user applies it.
+        o.verify_note = None;
+        with_verdict(&mut o, Outcome::NotVerified, Some(verdict::NOTE_ASK_PENDING));
+        let mut v = TurnVerdict::of(&o, Mode::Ask);
+        assert_eq!(v.outcome, "not_verified");
+        assert!(v.line().contains("ask mode does not apply changes") && v.line().contains("Your files were not changed"), "{}", v.line());
+        v.applied = vec!["calc.py".into()];
+        v.pending.clear();
+        v.applied_by_user();
+        assert_eq!((v.outcome, v.verdict.as_ref().map(|x| x.outcome)), ("verified", Some(Outcome::VerifiedChange)));
+        assert_eq!(v.line(), "throng: verified. Applied calc.py.");
+        // A change that failed its checks stays not verified when applied anyway.
+        with_verdict(&mut o, Outcome::NotVerified, Some("the check fails on the change: 1 test failing"));
+        let mut v = TurnVerdict::of(&o, Mode::Ask);
+        v.applied = vec!["calc.py".into()];
+        v.pending.clear();
+        v.applied_by_user();
+        assert_eq!(v.outcome, "not_verified");
     }
 
     #[test]

@@ -148,7 +148,9 @@ async fn swarm_tool_merges_verified_diff_into_session_workspace() {
     assert_eq!(ws_text(&s, "value.txt"), "fixed\n", "{out:?}");
     assert_eq!(disk(&e, "value.txt"), "broken\n", "ask mode does not touch the repo");
     assert_eq!(out.pending, vec!["value.txt".to_string()]);
-    assert_eq!(out.verified, Some(true));
+    // Ask mode applies nothing, so its passing change is pending, not a verified change.
+    assert_eq!(out.verified, Some(false));
+    assert_eq!(out.verdict.as_ref().and_then(|v| v.note.as_deref()), Some(throng_harness::session::verdict::NOTE_ASK_PENDING), "{out:?}");
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     let ev = ev.lock();
     assert!(ev.iter().any(|x| matches!(x, SessionEvent::Swarm { event: throng_harness::events::SwarmEvent::SwarmDone { status, .. }, .. } if status == "verified")));

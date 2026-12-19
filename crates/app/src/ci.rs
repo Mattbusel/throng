@@ -876,7 +876,13 @@ impl Outcome {
             usd_list_equivalent: self.cost_usd,
             billed_to: billed_to(&p.kind).to_string(),
         };
-        let v = verdict::for_swarm(self.verified, self.check_brief.as_ref(), files, cost, &format!("{}/{}", p.kind, p.model), self.wall_ms);
+        let mut v = verdict::for_swarm(self.verified, self.check_brief.as_ref(), files, cost, &format!("{}/{}", p.kind, p.model), self.wall_ms);
+        if self.status == throng_harness::swarm::STATUS_UNCHECKED {
+            // No check to run, so no agent started: unchecked, with the reason.
+            v.outcome = verdict::Outcome::UncheckedChange;
+            v.exit_code = v.outcome.exit_code();
+            v.note = Some(self.summary.lines().next().unwrap_or("no check").to_string());
+        }
         match &self.proof {
             Some((status, report)) => v.with_proof(*status, report.clone()),
             None => v,
@@ -1059,6 +1065,10 @@ fn quote(t: &str) -> String {
 }
 
 fn not_verified_text(out: &Outcome, stats: &str, run_line: &str) -> String {
+    if out.status == throng_harness::swarm::STATUS_UNCHECKED {
+        let why = out.summary.lines().next().unwrap_or("no check");
+        return format!("throng started no agents: {why}. Nothing was pushed (status: {}).\n\n{stats}{run_line}", out.status);
+    }
     let last = if out.check.is_empty() { "no change reached a full check".to_string() } else { out.check.clone() };
     if let Some((throng_harness::proof::Status::Fail, r)) = &out.proof {
         return format!(
@@ -1353,10 +1363,16 @@ async fn execute(ctx: &Ctx, gh: &Gh, mut task: Task, branch: &str, data_dir: Opt
 /// is not called: the proof gate reads `none_kept`.
 async fn prove(ws: &Path, goal: &str, prov: &ProviderPick, budget_usd: Option<f64>, data_dir: Option<PathBuf>, out: &mut Outcome) {
     use throng_harness::proof::{self, Status};
+    let examiner_model = format!("{}/{}", prov.kind, prov.model);
     if !out.verified {
+        let why = if out.status == throng_harness::swarm::STATUS_UNCHECKED { "the repository has no check to run" } else { "no change passed the check" };
+        out.proof = Some(proof_not_run(&examiner_model, format!("not run: {why}")));
         return;
     }
-    let Some(branch) = out.local_branch.clone() else { return };
+    let Some(branch) = out.local_branch.clone() else {
+        out.proof = Some(proof_not_run(&examiner_model, "not run: the verified change has no local branch to test".into()));
+        return;
+    };
     let core: Arc<Core> = Core::new(data_dir);
     let ws = std::fs::canonicalize(ws).unwrap_or_else(|_| ws.to_path_buf());
     let r: Result<Option<(Status, proof::ProofReport)>> = async {
@@ -1388,7 +1404,7 @@ async fn prove(ws: &Path, goal: &str, prov: &ProviderPick, budget_usd: Option<f6
         };
         let pc =
             throng_harness::llm::ProviderConfig { kind: prov.kind.clone(), base_url: None, api_key: None, model: prov.model.clone(), concurrency: None, rpm: None, price_in: None, price_out: None };
-        let mut exam = proof::Exam { examiner_model: format!("{}/{}", prov.kind, prov.model), ..Default::default() };
+        let mut exam = proof::Exam { examiner_model: examiner_model.clone(), ..Default::default() };
         eprintln!("throng ci: proof: {} is writing {} acceptance test(s) from the goal", exam.examiner_model, paths.len());
         match throng_harness::llm::build_provider(&pc)?.chat(&req, &|_| {}).await {
             Ok(resp) => {
@@ -1430,9 +1446,29 @@ async fn prove(ws: &Path, goal: &str, prov: &ProviderPick, budget_usd: Option<f6
             eprintln!("throng ci: proof: {} ({n} kept, {} discarded)", status.as_str(), report.discarded.len());
             out.proof = Some((status, report));
         }
-        Ok(None) => eprintln!("throng ci: proof: no proof template for this repository's language (Python with pytest and Rust only)"),
-        Err(e) => eprintln!("throng ci: proof gate could not run: {e:#}"),
+        Ok(None) => {
+            let why = format!("not run: {PROOF_NO_TEMPLATE}");
+            eprintln!("throng ci: proof: {why}");
+            out.check = format!("{} [proof: not run]", out.check);
+            out.proof = Some(proof_not_run(&examiner_model, why));
+        }
+        Err(e) => {
+            let why = format!("not run: the proof gate could not run: {}", clip(&format!("{e:#}"), 300));
+            eprintln!("throng ci: proof: {why}");
+            out.check = format!("{} [proof: not run]", out.check);
+            out.proof = Some(proof_not_run(&examiner_model, why));
+        }
     }
+}
+
+/// Why `--proof` did not run on a repository whose main check has no proof template.
+pub const PROOF_NO_TEMPLATE: &str = "no proof template for this repository's check (the gate covers pytest, unittest, Django's tests/runtests.py, sympy's bin/test and cargo test)";
+
+/// The proof gate's entry when it did not run, with the reason (the verdict
+/// carries it as `gates: proof: not_run` and in `proof.discarded`).
+fn proof_not_run(examiner_model: &str, why: String) -> (throng_harness::proof::Status, throng_harness::proof::ProofReport) {
+    let discarded = vec![throng_harness::proof::Discarded { name: "examiner".into(), reason: why }];
+    (throng_harness::proof::Status::NotRun, throng_harness::proof::ProofReport { examiner_model: examiner_model.to_string(), discarded, ..Default::default() })
 }
 
 /// Run the swarm on the workspace and wait for its result. Progress goes to stderr.
@@ -1846,6 +1882,50 @@ mod tests {
         let v = o.verdict(&prov());
         assert_eq!((v.outcome, v.evidence.as_str()), (verdict::Outcome::VerifiedChange, "proof"));
         assert_ne!(outcome(true).verdict(&prov()).evidence, "proof", "without --proof there is no proof claim");
+    }
+
+    /// FV-10, claims F12: `--proof` always leaves a proof entry with a reason,
+    /// also when the gate has no template or could not run, and its message
+    /// names every runner the gate covers.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn proof_always_records_an_entry_with_a_reason() {
+        use throng_harness::proof::Status;
+        // Nothing verified: not_run, and why.
+        let mut o = outcome(false);
+        prove(Path::new("."), "goal", &prov(), None, None, &mut o).await;
+        let (st, r) = o.proof.clone().expect("a proof entry");
+        assert_eq!(st, Status::NotRun);
+        assert!(r.discarded[0].reason.contains("no change passed the check"), "{r:?}");
+        let v = o.verdict(&prov());
+        assert!(v.gates.iter().any(|g| g.name == "proof" && g.status == "not_run"), "{:?}", v.gates);
+        // A verified change in a repository with no proof template (a node project).
+        let repo = tempfile::tempdir().unwrap();
+        std::fs::write(repo.path().join("package.json"), r#"{"name": "x", "scripts": {"test": "node t.js"}}"#).unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let mut o = outcome(true);
+        prove(repo.path(), "goal", &prov(), None, Some(data.path().to_path_buf()), &mut o).await;
+        let (st, r) = o.proof.clone().expect("a proof entry");
+        assert_eq!(st, Status::NotRun, "{r:?}");
+        assert!(r.discarded[0].reason.contains("pytest, unittest, Django's tests/runtests.py, sympy's bin/test and cargo test"), "{r:?}");
+        assert!(!r.discarded[0].reason.contains("Python with pytest and Rust only"));
+        let v = o.verdict(&prov());
+        assert_eq!(v.outcome, verdict::Outcome::VerifiedChange, "no template: the proof gate does not fail the change");
+        assert!(v.gates.iter().any(|g| g.name == "proof" && g.status == "not_run"), "{:?}", v.gates);
+        assert!(o.check.ends_with("[proof: not run]"), "{}", o.check);
+    }
+
+    /// upgrade F3: a repository with no check makes an "unchecked" run that
+    /// says why, never "no change passed your build and tests".
+    #[test]
+    fn a_run_with_no_check_says_so() {
+        let mut o = outcome(false);
+        o.status = throng_harness::swarm::STATUS_UNCHECKED.into();
+        o.summary = "no check: the suite is too large to run on every change; set [check.test] in throng.toml".into();
+        let v = o.verdict(&prov());
+        assert_eq!((v.outcome, v.exit_code), (verdict::Outcome::UncheckedChange, 3));
+        assert_eq!(v.note.as_deref(), Some(o.summary.as_str()));
+        let t = not_verified_text(&o, "", "");
+        assert!(t.contains("no check: the suite is too large to run on every change; set [check.test] in throng.toml") && !t.contains("No change passed"), "{t}");
     }
 
     fn prov() -> ProviderPick {

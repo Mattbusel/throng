@@ -177,3 +177,26 @@ async fn cancelled_requests_never_answer() {
     }
     assert!(served, "server/discover after the cancel got no reply");
 }
+
+/// upgrade F3: `throng_verify` on a repository with no check (a Python suite
+/// of more than 50 test files) reports why, with an unchecked verdict, never
+/// a failing check.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn verify_with_no_check_is_unchecked_and_says_why() {
+    let repo = tempfile::tempdir().unwrap();
+    std::fs::write(repo.path().join("setup.py"), "from setuptools import setup\nsetup(name='big')\n").unwrap();
+    std::fs::create_dir_all(repo.path().join("tests")).unwrap();
+    for i in 0..51 {
+        std::fs::write(repo.path().join("tests").join(format!("test_{i}.py")), "def test_ok():\n    assert True\n").unwrap();
+    }
+    let mut s = Server::start();
+    let r = s.call(1, "tools/call", modern(json!({"name": "throng_verify", "arguments": {"repo": repo.path().display().to_string()}}))).await;
+    let res = &r["result"];
+    assert_ne!(res["isError"], true, "{r}");
+    let text = res["content"][0]["text"].as_str().unwrap_or("");
+    assert!(text.contains("no check: the suite is too large to run on every change; set [check.test] in throng.toml"), "{r}");
+    let v = &res["structuredContent"]["verdict"];
+    assert_eq!(v["outcome"], "no_change", "a clean tree: {v}");
+    assert_eq!(v["checks"]["ran"], false, "{v}");
+    assert!(v["note"].as_str().unwrap_or("").starts_with("no check: the suite is too large"), "{v}");
+}

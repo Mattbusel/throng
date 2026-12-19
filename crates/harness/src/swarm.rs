@@ -376,6 +376,10 @@ pub struct SwarmSnapshot {
     pub started_ms: u64,
 }
 
+/// A swarm's status when the repository has no main check: no agent
+/// started, and the summary says why (`Project::no_check_reason`).
+pub const STATUS_UNCHECKED: &str = "unchecked";
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SwarmResult {
     pub id: String,
@@ -840,32 +844,7 @@ impl Swarm {
         let explorer = *self.explorer_usage.lock();
         let result = match res {
             Ok(r) => r,
-            Err(e) => SwarmResult {
-                id: self.id.clone(),
-                status: format!("error: {e:#}"),
-                winner: None,
-                branch: None,
-                patch: None,
-                applied: false,
-                verified: None,
-                agents: self.spec.agents,
-                verified_agents: 0,
-                wall_ms: t0.elapsed().as_millis() as u64,
-                tokens: self.budget.tokens(),
-                cost_usd: self.budget.cost_usd(),
-                input_tokens: self.budget.prompt_usage().0,
-                cache_read_tokens: self.budget.prompt_usage().1,
-                prefix_cache_hit_ratio: crate::llm::prefix_cache_hit_ratio(self.budget.prompt_usage().0, self.budget.prompt_usage().1),
-                summary: String::new(),
-                run_dir: self.run_dir.display().to_string(),
-                waves: self.waves.lock().clone(),
-                explorer_tokens: explorer.0,
-                explorer_cost_usd: explorer.1,
-                brief_cached: explorer.2,
-                solve: self.solve_report.lock().clone(),
-                done_claims: done_counts(&self.snapshot.lock().agents).0,
-                false_done_caught: done_counts(&self.snapshot.lock().agents).1,
-            },
+            Err(e) => self.bare_result(t0, format!("error: {e:#}"), String::new(), explorer),
         };
         self.emit(SwarmEvent::Metrics {
             swarm: self.id.clone(),
@@ -887,6 +866,42 @@ impl Swarm {
         Ok(result)
     }
 
+    /// A result with no change: an error, or a run that started no agent.
+    fn bare_result(&self, t0: Instant, status: String, summary: String, explorer: (u64, f64, bool)) -> SwarmResult {
+        // One read each: a `.lock()` inside the struct literal would live to
+        // the end of the statement, and a second one on the same lock deadlocks.
+        let (done_claims, false_done_caught) = done_counts(&self.snapshot.lock().agents);
+        let (input, cache_read) = self.budget.prompt_usage();
+        let waves = self.waves.lock().clone();
+        let solve = self.solve_report.lock().clone();
+        SwarmResult {
+            id: self.id.clone(),
+            status,
+            winner: None,
+            branch: None,
+            patch: None,
+            applied: false,
+            verified: None,
+            agents: self.spec.agents,
+            verified_agents: 0,
+            wall_ms: t0.elapsed().as_millis() as u64,
+            tokens: self.budget.tokens(),
+            cost_usd: self.budget.cost_usd(),
+            input_tokens: input,
+            cache_read_tokens: cache_read,
+            prefix_cache_hit_ratio: crate::llm::prefix_cache_hit_ratio(input, cache_read),
+            summary,
+            run_dir: self.run_dir.display().to_string(),
+            waves,
+            explorer_tokens: explorer.0,
+            explorer_cost_usd: explorer.1,
+            brief_cached: explorer.2,
+            solve,
+            done_claims,
+            false_done_caught,
+        }
+    }
+
     async fn run_inner(self: &Arc<Self>, t0: Instant) -> Result<SwarmResult> {
         let external = self.start_from.lock().clone();
         let (project, base) = match external.clone() {
@@ -904,6 +919,14 @@ impl Swarm {
                 (project, base)
             }
         };
+        // No main check (a Python suite too large to run on every change, or
+        // only lint/build checks): no agent's work could be verified, so none
+        // starts, and the result says why ("unchecked"), never a silent
+        // "no change passed".
+        if let Some(why) = project.no_check_reason() {
+            self.log(why.clone());
+            return Ok(self.bare_result(t0, STATUS_UNCHECKED.into(), why, *self.explorer_usage.lock()));
+        }
         let tree = repo::tree_summary(&base, 80);
         if self.spec.shared_brief && matches!(self.spec.pattern, Pattern::FanOut | Pattern::Solve) {
             self.localize(&project, &base).await;
