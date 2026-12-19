@@ -81,7 +81,7 @@ Cursor, Windsurf, VSCodium: install **throng** from [Open VSX](https://open-vsx.
 
 Claude Code: `/plugin install throng --marketplace Mattbusel/throng` adds `/verify`, `/swarm`, `/improve` and the throng tools (needs the throng binary above).
 
-GitHub: add [throng agent swarm](https://github.com/marketplace/actions/throng-agent-swarm) to a workflow, or install the [throng-agent](https://github.com/apps/throng-agent) app.
+GitHub: add [throng agent swarm](https://github.com/marketplace/actions/throng-agent-swarm) to a workflow, or install the [throng-agent](https://github.com/apps/throng-agent) app. From 0.6.0, `throng ci` sends a run summary to throng cloud only when you set a run key, and never sends your GitHub token there ([what is sent](docs/DETAILS.md#run-history-from-throng-ci-opt-in)).
 
 ## Use
 
