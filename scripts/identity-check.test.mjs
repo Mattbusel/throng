@@ -1,19 +1,28 @@
 // node --test scripts/identity-check.test.mjs
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { SENTENCE, bannedIn, cargoDescription, checkCommitLinks, checkHelp, checkSurface, commitLinks, valuesAt } from "./identity-check.mjs";
+
+// The environment for fixture git commands: no inherited GIT_* variables. Run
+// from a git hook, GIT_DIR or GIT_INDEX_FILE would point these commands at the
+// caller's repository and commit or check out there.
+function fixtureEnv() {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.toUpperCase().startsWith("GIT_")));
+  return { ...env, GIT_AUTHOR_NAME: "fixture", GIT_AUTHOR_EMAIL: "fixture@example.invalid", GIT_COMMITTER_NAME: "fixture", GIT_COMMITTER_EMAIL: "fixture@example.invalid" };
+}
 
 // A throwaway repository: main with one commit, and a side branch with a
 // commit main never merged (like a README linking an unmerged branch).
 function fixtureRepo() {
   const dir = mkdtempSync(join(tmpdir(), "identity-check-"));
-  const env = { ...process.env, GIT_AUTHOR_NAME: "fixture", GIT_AUTHOR_EMAIL: "fixture@example.invalid", GIT_COMMITTER_NAME: "fixture", GIT_COMMITTER_EMAIL: "fixture@example.invalid" };
+  const env = fixtureEnv();
   const git = (...args) => {
-    const r = spawnSync("git", args, { cwd: dir, env, encoding: "utf8" });
+    const r = spawnSync("git", ["-c", "commit.gpgsign=false", "-c", "core.autocrlf=false", ...args], { cwd: dir, env, encoding: "utf8" });
     assert.equal(r.status, 0, `git ${args.join(" ")}: ${r.stderr}`);
     return r.stdout.trim();
   };
@@ -104,4 +113,43 @@ test("throng --help: the sentence first, at most 12 commands", () => {
   assert.equal(checkHelp(help(SENTENCE, 13)).length, 1);
   assert.match(checkHelp(help("A Rust agent harness for swarm scale.", 3))[0], /first line/);
   assert.deepEqual(checkHelp(help(SENTENCE, 2).replace("\n\nUsage", "\nOwn the swarm.\n\nUsage")), ['throng --help: superseded identity "Own the swarm"']);
+  // No "Commands:" section: the cap cannot pass on an empty count.
+  assert.match(checkHelp(`${SENTENCE}\n\nUsage: throng [OPTIONS]\n\nSubcommands:\n${rows(40)}\n`).join("\n"), /no "Commands:" section/);
+});
+
+test("cli: --help-only or --bin without a path fails instead of skipping the --help check", () => {
+  const script = fileURLToPath(new URL("./identity-check.mjs", import.meta.url));
+  for (const args of [["--help-only"], ["--bin"], ["--help-only", "--bin"]]) {
+    const r = spawnSync(process.execPath, [script, ...args], { encoding: "utf8" });
+    assert.notEqual(r.status, 0, `${args.join(" ")}: ${r.stdout}${r.stderr}`);
+    assert.match(r.stderr, /needs the path of the throng binary/);
+  }
+});
+
+test("fixture repositories ignore GIT_DIR and GIT_INDEX_FILE from a calling git hook", () => {
+  const decoy = fixtureRepo();
+  const saved = { GIT_DIR: process.env.GIT_DIR, GIT_INDEX_FILE: process.env.GIT_INDEX_FILE };
+  const state = () => {
+    const run = (...args) => spawnSync("git", args, { cwd: decoy.dir, env: fixtureEnv(), encoding: "utf8" }).stdout.trim();
+    return { head: run("rev-parse", "HEAD"), branch: run("branch", "--show-current"), status: run("status", "--porcelain"), commits: run("rev-list", "--all", "--count") };
+  };
+  let inner;
+  try {
+    const before = state();
+    try {
+      process.env.GIT_DIR = join(decoy.dir, ".git");
+      process.env.GIT_INDEX_FILE = join(decoy.dir, ".git", "index");
+      inner = fixtureRepo();
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+    assert.deepEqual(state(), before, "the caller's repository must be untouched");
+    assert.ok(existsSync(join(inner.dir, ".git")), "the fixture is a repository of its own");
+  } finally {
+    inner?.cleanup();
+    decoy.cleanup();
+  }
 });

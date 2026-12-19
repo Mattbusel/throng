@@ -117,7 +117,9 @@ export function checkCommitLinks(root, files) {
   const out = [];
   const links = files.flatMap((f) => commitLinks(readFileSync(join(root, f), "utf8")).map((sha) => [f, sha]));
   if (!links.length) return out;
-  if (git(root, ["rev-parse", "--is-shallow-repository"]).stdout.trim() === "true") {
+  const shallow = git(root, ["rev-parse", "--is-shallow-repository"]);
+  if (shallow.error) return [`commit links: cannot run git (${shallow.error.message}) to check ${links.length} link(s)`];
+  if (shallow.stdout.trim() === "true") {
     return [`commit links: this checkout is shallow; fetch full history (actions/checkout fetch-depth: 0) to check ${links.length} link(s)`];
   }
   for (const [f, sha] of links) {
@@ -135,6 +137,8 @@ export function checkHelp(help, max = 12) {
   if (first !== SENTENCE) out.push(`throng --help: first line is ${JSON.stringify(first)}, not the product sentence`);
   const lines = String(help).split(/\r?\n/);
   const start = lines.findIndex((l) => l.trim() === "Commands:");
+  // Without the section the command cap would pass on nothing.
+  if (start < 0) out.push(`throng --help: no "Commands:" section, so the ${max}-command cap cannot be checked`);
   const cmds = [];
   for (const l of start < 0 ? [] : lines.slice(start + 1)) {
     if (!l.trim()) break;
@@ -183,10 +187,20 @@ function main(argv) {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const flag = (name) => {
     const i = argv.indexOf(name);
-    return i >= 0 ? argv[i + 1] : undefined;
+    if (i < 0) return undefined;
+    const value = argv[i + 1];
+    // A missing path (an empty CI variable) must fail, not skip the --help check.
+    if (!value || value.startsWith("--")) throw new Error(`${name} needs the path of the throng binary`);
+    return value;
   };
-  const helpOnly = flag("--help-only");
-  const bin = helpOnly ?? flag("--bin");
+  let helpOnly, bin;
+  try {
+    helpOnly = flag("--help-only");
+    bin = helpOnly ?? flag("--bin");
+  } catch (e) {
+    console.error(`identity: ${e.message}`);
+    return 2;
+  }
   const problems = helpOnly ? [] : checkRepo(root);
   if (bin) problems.push(...checkHelp(helpOf(bin)));
   if (problems.length) {
