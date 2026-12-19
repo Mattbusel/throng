@@ -1884,7 +1884,7 @@ mod tests {
         assert_ne!(outcome(true).verdict(&prov()).evidence, "proof", "without --proof there is no proof claim");
     }
 
-    /// FV-10, claims F12: `--proof` always leaves a proof entry with a reason,
+    /// `--proof` always leaves a proof entry with a reason,
     /// also when the gate has no template or could not run, and its message
     /// names every runner the gate covers.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1914,7 +1914,7 @@ mod tests {
         assert!(o.check.ends_with("[proof: not run]"), "{}", o.check);
     }
 
-    /// upgrade F3: a repository with no check makes an "unchecked" run that
+    /// A repository with no check makes an "unchecked" run that
     /// says why, never "no change passed your build and tests".
     #[test]
     fn a_run_with_no_check_says_so() {

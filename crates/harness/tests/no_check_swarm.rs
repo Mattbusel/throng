@@ -1,4 +1,4 @@
-//! upgrade F3: a swarm on a repository with no main check (a Python suite of
+//! A swarm on a repository with no main check (a Python suite of
 //! more than 50 test files, or only lint and build checks) starts no agent,
 //! since none of their work could be verified, and its result says why:
 //! status "unchecked" and "no check: ... set [check.test] in throng.toml",

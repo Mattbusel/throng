@@ -404,7 +404,7 @@ fn echo_and_zero_test_runs_never_verify() {
     assert_eq!(f.disk("djlike/calc.py"), "def add(a, b):\n    return a - b\n", "nothing is applied");
 }
 
-/// claims-docs F2: the agent's unrelated test run passes and its target test
+/// The agent's unrelated test run passes and its target test
 /// run fails on the final change. Both are replayed, so the change is not
 /// verified and nothing is applied.
 #[test]
@@ -425,7 +425,7 @@ fn a_failing_target_test_run_is_replayed_beside_a_passing_one() {
     assert_eq!(f.disk("djlike/calc.py"), "def add(a, b):\n    return a - b\n", "nothing is applied");
 }
 
-/// FV-1: a pipe into `echo`, or a trailing `&& echo`, can no longer supply the
+/// A pipe into `echo`, or a trailing `&& echo`, can no longer supply the
 /// passing summary of a run whose tests fail. Neither command is replayed, so
 /// a wrong change is never verified.
 #[test]
@@ -531,7 +531,7 @@ fn a_configured_pytest_check_tells_a_new_failure_from_an_old_one() {
     assert_eq!((code, v["outcome"].as_str()), (3, Some("not_verified")), "{v}\n{stderr}");
     let calc = std::fs::read_to_string(f.repo.join("calc.py")).unwrap();
     assert!(calc.contains("return a + b\n\n\ndef sub"), "a newly failing test is not pre-existing: {calc}");
-    // FV-4: a change that leaves only the old failure (test_sub) is not a
+    // A change that leaves only the old failure (test_sub) is not a
     // verified change, so verified mode does not write it: exit 3, pending.
     let f = Fixture::new(&files);
     f.config(cfg);
@@ -549,7 +549,7 @@ const PREEXISTING_FILES: [(&str, &str); 4] = [
     ("tests/test_calc.py", "import unittest\n\nfrom calc import add, sub\n\n\nclass T(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(2, 3), 5)\n\n    def test_sub(self):\n        self.assertEqual(sub(3, 2), 1)\n"),
 ];
 
-/// FV-4, the README's own quick start: tests already fail, the agent edits
+/// The README's own quick start: tests already fail, the agent edits
 /// only README.md. The check finds no new failure, but the verdict is not
 /// verified, so the change is NOT applied and the run exits 3. The result
 /// line and stderr say it was not applied and how to apply it anyway.
@@ -575,7 +575,7 @@ fn a_readme_edit_beside_failing_tests_is_not_applied() {
     assert_eq!(f.disk("README.md"), "calc\n");
 }
 
-/// FV-8: `--mode ask` never ends verified_change: ask mode applies nothing,
+/// `--mode ask` never ends verified_change: ask mode applies nothing,
 /// so a change whose checks pass stays pending and exits 3.
 #[test]
 fn ask_mode_reports_a_passing_change_as_pending() {
@@ -594,7 +594,7 @@ fn ask_mode_reports_a_passing_change_as_pending() {
     assert!(stderr.contains("NOT applied") && stderr.contains("To apply: throng --resume"), "{stderr}");
 }
 
-/// FV-3: a lint profile that sorts before the test profile is never the
+/// A lint profile that sorts before the test profile is never the
 /// check. With `[check.lint]` passing and `[check.test]` failing, the change
 /// is not verified, and no gate entry says "test: pass".
 #[test]
@@ -616,7 +616,7 @@ fn a_lint_profile_before_the_test_profile_is_not_the_check() {
     assert_eq!(f.disk("calc.py"), "def add(a, b):\n    return a + b\n", "nothing is applied");
 }
 
-/// FV-3: a repository whose only checks are lint and build has no main
+/// A repository whose only checks are lint and build has no main
 /// check: a lint pass never verifies a change. With no test run of the
 /// agent's to replay, the change is unchecked (exit 3) and the note says why.
 #[test]

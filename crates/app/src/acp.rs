@@ -843,7 +843,7 @@ mod tests {
         assert!(line.starts_with("throng: not verified. test_add fails."), "{line}");
         assert!(line.contains("Applied anyway, as you chose: calc.py."), "{line}");
         assert!(!line.contains("not changed"), "{line}");
-        // FV-8: ask mode's passing change is pending, not verified, until the user applies it.
+        // Ask mode's passing change is pending, not verified, until the user applies it.
         o.verify_note = None;
         with_verdict(&mut o, Outcome::NotVerified, Some(verdict::NOTE_ASK_PENDING));
         let mut v = TurnVerdict::of(&o, Mode::Ask);

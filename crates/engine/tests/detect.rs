@@ -216,7 +216,7 @@ fn parses_unittest_and_sympy() {
     assert_eq!((c.passed, c.failed), (3, 2));
 }
 
-/// FV-3: the main check is the profile named "test", configured or detected,
+/// The main check is the profile named "test", configured or detected,
 /// never the alphabetically first one; lint, build and typecheck never are.
 #[test]
 fn the_main_check_is_the_test_profile_never_lint() {

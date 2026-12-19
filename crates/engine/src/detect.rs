@@ -389,7 +389,7 @@ fn python(root: &Path) -> Vec<Profile> {
 mod probe_tests {
     use super::*;
 
-    /// cross-platform F1: the pytest probe runs nothing from the repository
+    /// The pytest probe runs nothing from the repository
     /// and sees no credentials: isolated mode, a fresh empty folder, secret
     /// variables removed. A repository's own `pytest.py` is never imported.
     #[test]

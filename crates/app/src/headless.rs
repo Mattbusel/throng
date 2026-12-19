@@ -238,7 +238,7 @@ mod tests {
         assert_eq!((r["type"].as_str(), r["exit_code"].as_i64(), r["verdict"]["outcome"].as_str()), (Some("result"), Some(1), Some("error")));
     }
 
-    /// FV-4: a change that is not applied says so, and names the way to apply it anyway.
+    /// A change that is not applied says so, and names the way to apply it anyway.
     #[test]
     fn a_pending_change_says_it_was_not_applied_and_how_to_apply_it() {
         let mut o = TurnOutcome { verdict: Some(Box::new(Verdict::new(Outcome::NotVerified))), pending: vec!["README.md".into()], ..Default::default() };

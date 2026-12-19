@@ -589,7 +589,7 @@ mod tests {
         assert_eq!(record("cd tests\npython runtests.py a", ok).unwrap().command, "cd tests\npython runtests.py a");
     }
 
-    /// FV-1: a pipe or a trailing `&&` must never supply the passing summary.
+    /// A pipe or a trailing `&&` must never supply the passing summary.
     /// After the last test run a pipe may only feed a pass-through filter that
     /// reads no file, and `&&` only quiet commands; before the first test run
     /// only setup that prints nothing.
@@ -660,7 +660,7 @@ mod tests {
         assert_eq!(replay_form("python tests/runtests.py a & echo %ERRORLEVEL%"), "python tests/runtests.py a");
     }
 
-    /// claims-docs F2: every distinct test command the agent ran is replayed,
+    /// Every distinct test command the agent ran is replayed,
     /// passing or failing, so a failing target test is never left out for an
     /// unrelated passing one.
     #[test]
@@ -683,7 +683,7 @@ mod tests {
         assert_eq!(pick(&[p("python -m unittest a | tail -5"), p("python -m unittest a")]), vec!["python -m unittest a"]);
     }
 
-    /// FV-2: the base run must have run a test that exists there.
+    /// The base run must have run a test that exists there.
     #[test]
     fn only_tests_that_exist_on_the_base_count() {
         // Passed or failed by an assertion: the test exists.

@@ -1,4 +1,4 @@
-//! cross-platform F6: detected Python checks run the interpreter the machine
+//! Detected Python checks run the interpreter the machine
 //! has. With only `python3` on PATH (stock macOS, Debian without
 //! python-is-python3), detection uses `python3`, not a `python` that is not
 //! there. Its own test binary: it replaces PATH for the whole process.

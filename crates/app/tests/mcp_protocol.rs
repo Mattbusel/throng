@@ -178,7 +178,7 @@ async fn cancelled_requests_never_answer() {
     assert!(served, "server/discover after the cancel got no reply");
 }
 
-/// upgrade F3: `throng_verify` on a repository with no check (a Python suite
+/// `throng_verify` on a repository with no check (a Python suite
 /// of more than 50 test files) reports why, with an unchecked verdict, never
 /// a failing check.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

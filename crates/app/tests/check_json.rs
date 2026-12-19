@@ -55,7 +55,7 @@ fn large_suite(root: &Path) {
     }
 }
 
-/// upgrade F3: `throng check` on a repository with no check says why and
+/// `throng check` on a repository with no check says why and
 /// exits 3, never a bare "not verified" or "unknown check profile" error.
 /// Stop hooks still read "unknown check profile" on stderr as "no checks".
 #[test]
@@ -76,7 +76,7 @@ fn no_check_says_why_and_exits_3() {
             assert!(v["units"].as_array().is_some_and(|u| u.is_empty()), "{v}");
         }
     }
-    // FV-3: only lint, build and typecheck checks: no main check either.
+    // Only lint, build and typecheck checks: no main check either.
     let repo = tempfile::tempdir().unwrap();
     let ok = if cfg!(windows) { "cmd /C exit 0" } else { "true" };
     fs::write(repo.path().join("throng.toml"), format!("[check.lint]\nrun = \"{ok}\"\n\n[check.build]\nrun = \"{ok}\"\n")).unwrap();

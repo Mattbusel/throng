@@ -590,7 +590,7 @@ fn mine_tests() -> Vec<Value> {
     ]
 }
 
-/// FV-2: the only replayed run is of tests the change itself added (none of
+/// The only replayed run is of tests the change itself added (none of
 /// them ran on the untouched repository), and no proof test is kept (the
 /// examiner's test passes before the change, so it is discarded). The replay
 /// alone does not verify the change: unchecked_change, exit 3, not applied,
@@ -614,7 +614,7 @@ fn django_replay_of_tests_new_in_the_change_does_not_verify_alone() {
     assert!(!f.repo.join("tests").join("mine_tests").exists(), "nothing is applied");
 }
 
-/// FV-2, the other side: the same replay of new tests, with a kept proof
+/// The other side: the same replay of new tests, with a kept proof
 /// test that passes on the right fix, is a verified change (evidence proof).
 #[test]
 fn django_replay_of_new_tests_with_a_passing_proof_test_is_verified() {
