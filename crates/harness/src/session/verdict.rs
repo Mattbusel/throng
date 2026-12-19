@@ -1,0 +1,483 @@
+//! The verdict a turn, a swarm or a check ends with: one honest outcome, the
+//! exit code that goes with it, and the evidence behind it (which checks ran
+//! and what they found, which gates passed, which files changed, what it
+//! cost). Schema `throng.verdict/1`. Every surface emits the same object:
+//! `throng -p --json` (the `result` line), the `throng ci` summary and
+//! receipt, the MCP tools `throng_result` and `throng_verify`, and the
+//! `session.turn` end event of the `throng serve` bridge.
+//!
+//! | outcome | exit | meaning |
+//! | --- | --- | --- |
+//! | `verified_change` | 0 | files changed and the checks pass on the result |
+//! | `answered` | 0 | an ask or plan turn answered without changing files |
+//! | `not_verified` | 3 | files changed but a check failed or did not finish, or nothing changed while the last check failed |
+//! | `unchecked_change` | 3 | files changed and the repository has no check to run |
+//! | `no_change` | 3 | a change was asked for (verified mode) and no file changed |
+//! | `error` | 1 | no model, a provider failure, bad arguments (2: usage errors) |
+
+use super::cost::{self, Tally};
+use super::Mode;
+use crate::events::CheckBrief;
+use serde::{Deserialize, Serialize};
+
+pub const SCHEMA: &str = "throng.verdict/1";
+
+/// Verified change, or an answer.
+pub const EXIT_OK: i32 = 0;
+/// No model, a provider failure, bad arguments.
+pub const EXIT_ERROR: i32 = 1;
+/// The command line itself is wrong (missing prompt, no terminal for a session).
+pub const EXIT_USAGE: i32 = 2;
+/// Not verified, unchecked, or no change.
+pub const EXIT_NOT_DONE: i32 = 3;
+
+/// The one line that tells people how to give a repository a check.
+pub const ADD_CHECK_HINT: &str = "no check is configured for this repository, so the change could not be verified. Add one to throng.toml: [check.test] then run = \"<your test command>\"";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    VerifiedChange,
+    NotVerified,
+    UncheckedChange,
+    NoChange,
+    Answered,
+    Error,
+}
+
+impl Outcome {
+    pub fn exit_code(self) -> i32 {
+        match self {
+            Outcome::VerifiedChange | Outcome::Answered => EXIT_OK,
+            Outcome::NotVerified | Outcome::UncheckedChange | Outcome::NoChange => EXIT_NOT_DONE,
+            Outcome::Error => EXIT_ERROR,
+        }
+    }
+
+    /// The schema name, e.g. `not_verified`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Outcome::VerifiedChange => "verified_change",
+            Outcome::NotVerified => "not_verified",
+            Outcome::UncheckedChange => "unchecked_change",
+            Outcome::NoChange => "no_change",
+            Outcome::Answered => "answered",
+            Outcome::Error => "error",
+        }
+    }
+
+    /// Words for people, e.g. "not verified".
+    pub fn words(self) -> &'static str {
+        match self {
+            Outcome::VerifiedChange => "verified",
+            Outcome::NotVerified => "NOT verified",
+            Outcome::UncheckedChange => "changed, not checked",
+            Outcome::NoChange => "no change",
+            Outcome::Answered => "answered",
+            Outcome::Error => "error",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Gate {
+    pub name: String,
+    /// pass | fail | not_installed
+    pub status: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Checks {
+    /// The check's command (or profile name when the command is not known).
+    pub command: String,
+    pub ran: bool,
+    /// Tests passed and failed, summed over the check's units. A unit whose
+    /// output has no test counts counts as one test.
+    pub passed: u64,
+    pub failed: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Cost {
+    pub tokens_in: u64,
+    pub tokens_out: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    /// What the calls cost at API list prices. On a plan lane (Claude Code on
+    /// your Claude login) the plan pays, and this is the list-price equivalent.
+    pub usd_list_equivalent: f64,
+    /// claude-plan | chatgpt-plan | api | local
+    pub billed_to: String,
+}
+
+impl Cost {
+    pub fn from_tally(t: &Tally, billed_to: &str) -> Cost {
+        Cost {
+            tokens_in: t.input_tokens,
+            tokens_out: t.output_tokens,
+            cache_read: t.cache_read_tokens,
+            cache_write: t.cache_write_tokens,
+            usd_list_equivalent: t.usd,
+            billed_to: billed_to.to_string(),
+        }
+    }
+
+    pub fn tokens(&self) -> u64 {
+        self.tokens_in + self.tokens_out + self.cache_read + self.cache_write
+    }
+
+    /// "$0.0012 list-price equivalent, billed to your Claude plan · 6,951 tokens".
+    pub fn label(&self) -> String {
+        format!("{} · {} tokens", cost::usd_label(self.usd_list_equivalent, &self.billed_to), cost::thousands(self.tokens()))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Verdict {
+    pub schema: String,
+    pub outcome: Outcome,
+    pub exit_code: i32,
+    /// existing_tests | proof | none. `proof` is reserved for examiner-written
+    /// tests that fail before the change and pass after it.
+    pub evidence: String,
+    pub gates: Vec<Gate>,
+    pub checks: Checks,
+    pub files_changed: Vec<String>,
+    pub cost: Cost,
+    pub model: String,
+    pub duration_ms: u64,
+    /// Why, in one line, when the outcome needs explaining.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+impl Verdict {
+    pub fn new(outcome: Outcome) -> Verdict {
+        Verdict {
+            schema: SCHEMA.into(),
+            outcome,
+            exit_code: outcome.exit_code(),
+            evidence: "none".into(),
+            gates: vec![],
+            checks: Checks::default(),
+            files_changed: vec![],
+            cost: Cost::default(),
+            model: String::new(),
+            duration_ms: 0,
+            note: None,
+        }
+    }
+
+    /// An error verdict: no model, a provider failure, bad arguments (exit 1),
+    /// or a usage error (exit 2).
+    pub fn error(message: impl Into<String>, exit_code: i32) -> Verdict {
+        let mut v = Verdict::new(Outcome::Error);
+        v.exit_code = exit_code;
+        let m: String = message.into();
+        v.note = Some(m.lines().next().unwrap_or("").chars().take(400).collect());
+        v
+    }
+
+    /// Fill checks, gates and evidence from a check result. `command` is the
+    /// check's command line (or its profile name).
+    pub fn with_check(mut self, c: &CheckBrief, command: &str) -> Verdict {
+        self.checks = checks_of(c, command);
+        self.gates = gates_of(c);
+        self.evidence = "existing_tests".into();
+        self
+    }
+
+    pub fn with_note(mut self, note: impl Into<String>) -> Verdict {
+        let n: String = note.into();
+        if !n.trim().is_empty() {
+            self.note = Some(n);
+        }
+        self
+    }
+
+    /// One line for people: "NOT verified (1 test still failing) · README.md · $0.0012 ...".
+    pub fn line(&self) -> String {
+        let mut s = self.outcome.words().to_string();
+        if let Some(n) = &self.note {
+            s.push_str(&format!(" ({n})"));
+        }
+        if self.checks.ran {
+            s.push_str(&format!(" · check: {} passed, {} failed", self.checks.passed, self.checks.failed));
+        }
+        s.push_str(&format!(" · {}", self.cost.label()));
+        s
+    }
+}
+
+/// Tests passed and failed in a check; a unit without test counts is one test.
+pub fn checks_of(c: &CheckBrief, command: &str) -> Checks {
+    let mut passed = 0u64;
+    let mut failed = 0u64;
+    for u in &c.units {
+        let (p, f) = (u.passed as u64, u.failed as u64);
+        if p + f == 0 {
+            if u.ok {
+                passed += 1;
+            } else {
+                failed += 1;
+            }
+        } else {
+            passed += p;
+            failed += if u.ok { f } else { f.max(1) };
+        }
+    }
+    Checks { command: if command.is_empty() { c.profile.clone() } else { command.to_string() }, ran: true, passed, failed }
+}
+
+/// The main check and each gate profile with its status.
+pub fn gates_of(c: &CheckBrief) -> Vec<Gate> {
+    let main_ok = !c.units.is_empty() && c.units.iter().all(|u| u.ok);
+    let mut g = vec![Gate { name: c.profile.clone(), status: if main_ok { "pass" } else { "fail" }.into() }];
+    for r in &c.gates {
+        if r.profile == c.profile {
+            continue;
+        }
+        g.push(Gate {
+            name: r.profile.clone(),
+            status: if !r.installed {
+                "not_installed"
+            } else if r.ok {
+                "pass"
+            } else {
+                "fail"
+            }
+            .into(),
+        });
+    }
+    g
+}
+
+/// Did the check pass outright: every unit of the main check and every gate?
+/// Pre-existing failures still count as failures: a change is verified only
+/// when the checks pass on the result.
+pub fn passes(c: &CheckBrief) -> bool {
+    c.ok && !c.units.is_empty() && c.units.iter().all(|u| u.ok) && c.gates.iter().all(|g| g.ok)
+}
+
+/// What a session turn did, as far as its verdict goes.
+#[derive(Clone, Debug)]
+pub struct TurnFacts<'a> {
+    pub mode: Mode,
+    /// The turn stopped with an error (model call failed).
+    pub error: bool,
+    /// Files the turn changed, applied or not.
+    pub files: Vec<String>,
+    /// Files were written to the user's repository.
+    pub applied: bool,
+    /// The repository has a check profile.
+    pub has_check: bool,
+    /// The hand-back check of the final state, if it ran.
+    pub final_check: Option<&'a CheckBrief>,
+    /// The final check belongs to an earlier state (the turn stopped early).
+    pub final_stale: bool,
+    /// The last check the lead ran itself during the turn.
+    pub lead_check: Option<&'a CheckBrief>,
+    /// Why the turn stopped early, if it did.
+    pub stopped: Option<&'a str>,
+}
+
+/// The outcome of a session turn and a one-line reason.
+pub fn decide(f: &TurnFacts) -> (Outcome, Option<String>) {
+    if f.error {
+        return (Outcome::Error, f.stopped.map(String::from));
+    }
+    if f.mode == Mode::Plan || (f.mode == Mode::Ask && f.files.is_empty()) {
+        return (Outcome::Answered, None);
+    }
+    if f.files.is_empty() {
+        let last = f.final_check.or(f.lead_check);
+        return match last {
+            Some(c) if !passes(c) => (Outcome::NotVerified, Some(format!("the check fails ({}) and no file was changed", failing_words(c)))),
+            _ => (Outcome::NoChange, Some(stopped_or("no file was changed", f.stopped))),
+        };
+    }
+    if !f.has_check {
+        return (Outcome::UncheckedChange, Some("no check is configured for this repository".into()));
+    }
+    let Some(c) = f.final_check else {
+        return (Outcome::NotVerified, Some(stopped_or("the check did not run on the change", f.stopped)));
+    };
+    if f.final_stale {
+        return (Outcome::NotVerified, Some(stopped_or("the check did not finish on the final change", f.stopped)));
+    }
+    if !passes(c) {
+        return (Outcome::NotVerified, Some(format!("the check fails on the change: {}", failing_words(c))));
+    }
+    if f.mode == Mode::Verified && !f.applied {
+        return (Outcome::NotVerified, Some("the change passed its checks but was not applied".into()));
+    }
+    (Outcome::VerifiedChange, None)
+}
+
+fn stopped_or(what: &str, stopped: Option<&str>) -> String {
+    match stopped {
+        Some(s) => format!("{what}; stopped: {s}"),
+        None => what.to_string(),
+    }
+}
+
+/// "1 test failing" / "gate secrets failed" / "the suite did not run".
+fn failing_words(c: &CheckBrief) -> String {
+    let ch = checks_of(c, "");
+    let mut parts = vec![];
+    if ch.failed > 0 {
+        parts.push(format!("{} test{} failing", ch.failed, if ch.failed == 1 { "" } else { "s" }));
+    }
+    for g in c.gates.iter().filter(|g| !g.ok) {
+        parts.push(format!("gate {} failed", g.profile));
+    }
+    if parts.is_empty() {
+        parts.push(if c.units.is_empty() { "nothing ran".into() } else { "not accepted".into() });
+    }
+    parts.join(", ")
+}
+
+/// The verdict of a swarm's result (`throng ci`, MCP `throng_result`).
+/// `verified`: the swarm handed back a change its final check passed (a
+/// swarm's check has no pre-existing-failure allowance).
+pub fn for_swarm(verified: bool, check: Option<&CheckBrief>, files: Vec<String>, cost: Cost, model: &str, duration_ms: u64) -> Verdict {
+    let outcome = if verified {
+        Outcome::VerifiedChange
+    } else if files.is_empty() {
+        Outcome::NoChange
+    } else {
+        Outcome::NotVerified
+    };
+    let mut v = Verdict::new(outcome);
+    if let Some(c) = check {
+        v = v.with_check(c, &c.profile.clone());
+    }
+    v.files_changed = files;
+    v.cost = cost;
+    v.model = model.to_string();
+    v.duration_ms = duration_ms;
+    if outcome == Outcome::NotVerified {
+        v.note = check.map(|c| format!("the check fails on the change: {}", failing_words(c))).or(Some("no change passed the check".into()));
+    }
+    v
+}
+
+/// Paths a unified diff touches (`+++ b/<path>`, or `--- a/<path>` for deletions).
+pub fn files_in_patch(patch: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let mut minus: Option<String> = None;
+    for l in patch.lines() {
+        if let Some(p) = l.strip_prefix("--- a/") {
+            minus = Some(p.trim().to_string());
+        } else if let Some(p) = l.strip_prefix("+++ ") {
+            let p = p.trim();
+            let path = if p == "/dev/null" { minus.take() } else { Some(p.strip_prefix("b/").unwrap_or(p).to_string()) };
+            if let Some(p) = path {
+                if !out.contains(&p) {
+                    out.push(p);
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events::UnitBrief;
+
+    fn unit(ok: bool, passed: u32, failed: u32) -> UnitBrief {
+        UnitBrief {
+            unit: "u".into(),
+            ok,
+            exit_code: if ok { 0 } else { 1 },
+            passed,
+            failed,
+            cached: false,
+            ran_for: "x".into(),
+            ran_at_ms: 0,
+            failing: vec![],
+            flaky: vec![],
+            output_tail: String::new(),
+        }
+    }
+
+    fn check(ok: bool, units: Vec<UnitBrief>) -> CheckBrief {
+        CheckBrief { profile: "test".into(), ok, outcome: "ran".into(), summary: String::new(), wait_ms: 0, state_id: String::new(), units, gates: vec![] }
+    }
+
+    fn facts<'a>(mode: Mode, files: &[&str], fc: Option<&'a CheckBrief>, lc: Option<&'a CheckBrief>) -> TurnFacts<'a> {
+        TurnFacts {
+            mode,
+            error: false,
+            files: files.iter().map(|s| s.to_string()).collect(),
+            applied: !files.is_empty(),
+            has_check: true,
+            final_check: fc,
+            final_stale: false,
+            lead_check: lc,
+            stopped: None,
+        }
+    }
+
+    #[test]
+    fn outcomes_and_exit_codes() {
+        let pass = check(true, vec![unit(true, 2, 0)]);
+        let fail = check(false, vec![unit(false, 1, 1)]);
+        // A gate-accepted check with pre-existing failures is not verified.
+        let preexisting = check(true, vec![unit(false, 1, 1)]);
+        assert_eq!(decide(&facts(Mode::Verified, &[], None, None)).0, Outcome::NoChange);
+        assert_eq!(decide(&facts(Mode::Verified, &[], None, Some(&fail))).0, Outcome::NotVerified);
+        assert_eq!(decide(&facts(Mode::Verified, &[], None, Some(&pass))).0, Outcome::NoChange);
+        assert_eq!(decide(&facts(Mode::Verified, &["a"], Some(&pass), None)).0, Outcome::VerifiedChange);
+        assert_eq!(decide(&facts(Mode::Verified, &["a"], Some(&fail), None)).0, Outcome::NotVerified);
+        assert_eq!(decide(&facts(Mode::Verified, &["README.md"], Some(&preexisting), None)).0, Outcome::NotVerified);
+        assert_eq!(decide(&facts(Mode::Verified, &["a"], None, None)).0, Outcome::NotVerified);
+        assert_eq!(decide(&facts(Mode::Ask, &[], None, None)).0, Outcome::Answered);
+        assert_eq!(decide(&facts(Mode::Plan, &[], None, Some(&fail))).0, Outcome::Answered);
+        let mut f = facts(Mode::Verified, &["a"], Some(&pass), None);
+        f.has_check = false;
+        assert_eq!(decide(&f).0, Outcome::UncheckedChange);
+        let mut f = facts(Mode::Verified, &["a"], Some(&pass), None);
+        f.applied = false;
+        assert_eq!(decide(&f).0, Outcome::NotVerified);
+        let mut f = facts(Mode::Verified, &["a"], Some(&pass), None);
+        f.final_stale = true;
+        assert_eq!(decide(&f).0, Outcome::NotVerified);
+        let mut f = facts(Mode::Verified, &[], None, None);
+        f.error = true;
+        assert_eq!(decide(&f).0, Outcome::Error);
+        for (o, c) in [(Outcome::VerifiedChange, 0), (Outcome::Answered, 0), (Outcome::NotVerified, 3), (Outcome::UncheckedChange, 3), (Outcome::NoChange, 3), (Outcome::Error, 1)] {
+            assert_eq!(o.exit_code(), c, "{o:?}");
+            assert_eq!(serde_json::to_value(o).unwrap(), serde_json::json!(o.as_str()));
+        }
+    }
+
+    #[test]
+    fn verdict_json_shape() {
+        let c = check(false, vec![unit(false, 3, 1), unit(true, 0, 0)]);
+        let v = Verdict::new(Outcome::NotVerified).with_check(&c, "pytest -q");
+        let j = serde_json::to_value(&v).unwrap();
+        assert_eq!(j["schema"], "throng.verdict/1");
+        assert_eq!(j["outcome"], "not_verified");
+        assert_eq!(j["exit_code"], 3);
+        assert_eq!(j["evidence"], "existing_tests");
+        assert_eq!(j["checks"], serde_json::json!({"command": "pytest -q", "ran": true, "passed": 4, "failed": 1}));
+        assert_eq!(j["gates"][0], serde_json::json!({"name": "test", "status": "fail"}));
+        for k in ["tokens_in", "tokens_out", "cache_read", "cache_write", "usd_list_equivalent", "billed_to"] {
+            assert!(j["cost"].get(k).is_some(), "cost.{k}");
+        }
+        for k in ["files_changed", "model", "duration_ms"] {
+            assert!(j.get(k).is_some(), "{k}");
+        }
+        let e = Verdict::error("no model found. Use one of:\n  - ...", EXIT_ERROR);
+        assert_eq!((e.outcome, e.exit_code, e.note.as_deref()), (Outcome::Error, 1, Some("no model found. Use one of:")));
+    }
+
+    #[test]
+    fn patch_files() {
+        let p = "--- a/src/x.rs\n+++ b/src/x.rs\n@@ -1 +1 @@\n-a\n+b\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+n\n--- a/gone.txt\n+++ /dev/null\n";
+        assert_eq!(files_in_patch(p), vec!["src/x.rs", "new.txt", "gone.txt"]);
+    }
+}
