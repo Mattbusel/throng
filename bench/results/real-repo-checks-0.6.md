@@ -51,7 +51,9 @@ Before this change, `throng -p` on two SWE-bench Verified checkouts (SymPy, Djan
 
 ## Open issues (not fixed here)
 
-- **A Windows sandbox hang.** Django's migration tests call `black`, which starts worker processes. Inside throng's standard Windows sandbox that run hangs until the 300 s command limit: two migration tests (`test_makemigrations_check`, `test_makemigrations_conflict_exit`) run in 0.07 s natively and in 1.85 s through throng's `run` with `THRONG_SANDBOX=off`, and time out with the default sandbox. A stack dump puts the wait in Django's `run_formatters` (`subprocess.run([black, ...])`). This caused the long Django-16116 runs and the base replay that timed out.
+Both were fixed after these runs; root cause, fix and measurements: [sandbox-hang-0.6.md](sandbox-hang-0.6.md).
+
+- **A Windows sandbox hang.** Django's migration tests call `black` through `subprocess.run`. Inside throng's standard Windows sandbox that run hangs until the 300 s command limit: two migration tests (`test_makemigrations_check`, `test_makemigrations_conflict_exit`) run in 0.07 s natively and in 1.85 s through throng's `run` with `THRONG_SANDBOX=off`, and time out with the default sandbox. A stack dump puts the wait in Django's `run_formatters` (`subprocess.run([black, ...])`). This caused the long Django-16116 runs and the base replay that timed out. (Later found: black was not starting worker processes; it was retrying a write to its per-user cache that the low-integrity job is denied.)
 - **A timed-out check unit is retried.** The engine does not cache a timed-out unit and retries it up to 4 times, so a check that times out can take 4 x 20 minutes.
 
 ## Caveats

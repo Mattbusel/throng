@@ -209,7 +209,8 @@ async fn run_one(engine: &Engine, project: &Arc<Project>, state: &WorkspaceState
     let _ = std::fs::remove_dir_all(&cache);
     let ms = t0.elapsed().as_millis() as u64;
     match r {
-        Ok(o) if o.timed_out => (-2, format!("{}\n[throng: timed out after {} s]", o.output, TIMEOUT.as_secs()), ms),
+        // The engine's output already ends with "[throng: timed out after N s]".
+        Ok(o) if o.timed_out => (-2, o.output, ms),
         Ok(o) => (o.exit_code, o.output, ms),
         Err(e) => (-1, format!("{e:#}"), ms),
     }
@@ -249,6 +250,7 @@ pub async fn replay(engine: &Engine, project: &Arc<Project>, candidate: &Workspa
     let ok = !units.is_empty() && units.iter().all(|u| u.ok);
     let summary = summary(ok, &runs);
     let n = units.len();
+    let timed_out = units.iter().filter(|u| u.exit_code == -2).map(|u| u.unit.clone()).collect();
     let r = CheckResult {
         profile: "test".into(),
         agent: agent.to_string(),
@@ -264,6 +266,7 @@ pub async fn replay(engine: &Engine, project: &Arc<Project>, candidate: &Workspa
         cache_integrity_misses: 0,
         reverified: 0,
         evicted: 0,
+        timed_out,
     };
     (r, runs)
 }

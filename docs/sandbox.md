@@ -30,7 +30,7 @@ Removed from the environment: names ending in `_TOKEN`, `_KEY`, `_API_KEY`, `_SE
 
 ## Writes
 
-A job may write its slot's source copy and target dir, `<slot>/scratch`, and temp (`/tmp`, `/var/tmp`, `/dev/shm`, `$TMPDIR`; on Windows `<slot>/scratch/tmp`). Tool caches point into the scratch dir (`XDG_CACHE_HOME`, `GOCACHE`, `npm_config_cache`), so a job cannot poison caches other projects use.
+A job may write its slot's source copy and target dir, `<slot>/scratch`, and temp (`/tmp`, `/var/tmp`, `/dev/shm`, `$TMPDIR`; on Windows `<slot>/scratch/tmp`). Tool caches point into the scratch dir (`XDG_CACHE_HOME` on Linux and macOS, `GOCACHE`, `npm_config_cache`, and on Windows `BLACK_CACHE_DIR` and `PIP_CACHE_DIR`), so a job cannot poison caches other projects use.
 
 The cargo home stays read-only, so a build script cannot change crate sources every other project builds from. Warm-up first runs `cargo fetch` (writes the cargo home, runs no project code), then builds with the cargo home read-only. A `run` command granted the network may write the cargo home.
 
@@ -77,6 +77,7 @@ Offline jobs (the default) reach loopback only. A job granted the network (warm-
 - Shared folders are never labelled low (that would let every low-integrity process write them). Jobs that must write the cargo home (the warm-up `cargo fetch`, commands granted the network) run at normal integrity, with secret variables still removed.
 - Not isolated on Windows: network (only the offline environment: dead proxy, `CARGO_NET_OFFLINE`, no-index pip and npm), reads outside the secret paths (strict behaves like standard), secret files created after a job first labelled them, and the jobs' temp dir is `<slot>/scratch/tmp`, not `%TEMP%`.
 - Jobs still run in a job object on a hidden desktop.
+- A tool that writes into a folder outside the job that already exists, such as a per-user cache folder under `%LOCALAPPDATA%` made by an earlier normal run, gets Access denied there. Python's `tempfile` reads Access denied in an existing folder as a name clash and tries the next name, up to `os.TMP_MAX` (2^31) times, so such a tool hangs until the job's time limit instead of failing. Windows tools find these folders through the known-folder API, which no environment variable redirects, so throng points the caches it knows into the scratch dir: black's (`BLACK_CACHE_DIR`; Django's migration tests run black) and pip's (`PIP_CACHE_DIR`). For another tool, set its cache folder to one inside the repository in your check command. A job that times out says so, and on Windows names this cause; if the command finishes with `THRONG_SANDBOX=off`, this is the likely reason.
 
 ## Not covered anywhere
 

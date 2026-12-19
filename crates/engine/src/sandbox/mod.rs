@@ -276,6 +276,17 @@ impl Policy {
                 let _ = std::fs::create_dir_all(&tmp);
                 env.push(("TEMP".into(), path(tmp.clone())));
                 env.push(("TMP".into(), path(tmp)));
+                // Python tools find their per-user cache through the Windows
+                // known-folder API, which no variable redirects (Unix jobs get
+                // XDG_CACHE_HOME above). Once a normal run has created that
+                // folder, a low-integrity job gets Access denied in it, and
+                // CPython's tempfile takes Access denied in an existing folder
+                // for a name clash and tries the next name, up to os.TMP_MAX
+                // (2^31) times: black (Django's migration tests run it) and
+                // pip's cache writes spun until the job's time limit. Their
+                // caches live with the slot instead.
+                env.push(("BLACK_CACHE_DIR".into(), path(cache.join("black"))));
+                env.push(("PIP_CACHE_DIR".into(), path(cache.join("pip"))));
             }
         }
         write.extend(temp_dirs());
@@ -307,6 +318,16 @@ impl Policy {
         #[cfg(windows)]
         windows::prepare(self);
         Ok(())
+    }
+
+    /// Do this policy's jobs run at low integrity (the Windows sandbox)?
+    /// False on other systems, and on Windows for jobs that must write a
+    /// shared folder (they run at normal integrity).
+    pub fn low_integrity(&self) -> bool {
+        #[cfg(windows)]
+        return windows::low_ok(self) && windows::low_token().is_some();
+        #[cfg(not(windows))]
+        false
     }
 
     /// Set the policy's variables on a job and drop secret ones the job

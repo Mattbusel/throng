@@ -502,7 +502,7 @@ pub async fn run_files(engine: &Engine, project: &Arc<Project>, state: &Workspac
         return Ok(report);
     }
     // The unmutated state must pass, or every mutant would look killed.
-    let r0 = engine.check_inner(project, state, &profile, agent, Priority::Speculative, false, &Default::default()).await?;
+    let r0 = engine.check_inner(project, state, &profile, agent, Priority::Speculative, false, &Default::default(), &mut Default::default()).await?;
     if !r0.ok {
         report.note = Some("tests do not pass before mutation".into());
         return Ok(report);
@@ -510,7 +510,7 @@ pub async fn run_files(engine: &Engine, project: &Arc<Project>, state: &Workspac
     let mut set = tokio::task::JoinSet::new();
     for (idx, (_, st)) in mutants.iter().enumerate() {
         let (e, p, st, prof, ag) = (engine.clone(), project.clone(), st.clone(), profile.clone(), agent.to_string());
-        set.spawn(async move { (idx, e.check_inner(&p, &st, &prof, &ag, Priority::Speculative, false, &Default::default()).await) });
+        set.spawn(async move { (idx, e.check_inner(&p, &st, &prof, &ag, Priority::Speculative, false, &Default::default(), &mut Default::default()).await) });
     }
     let mut outcomes: Vec<Option<MutantOutcome>> = vec![None; mutants.len()];
     while let Some(j) = set.join_next().await {
@@ -569,6 +569,7 @@ pub(crate) async fn profile_check(engine: &Engine, project: &Arc<Project>, state
         cache_integrity_misses: 0,
         reverified: 0,
         evicted: 0,
+        timed_out: vec![],
     })
 }
 
@@ -590,6 +591,7 @@ pub(crate) fn skipped_result(state: &WorkspaceState, agent: &str) -> CheckResult
         cache_integrity_misses: 0,
         reverified: 0,
         evicted: 0,
+        timed_out: vec![],
     }
 }
 

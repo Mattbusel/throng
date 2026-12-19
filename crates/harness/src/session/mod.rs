@@ -1873,8 +1873,10 @@ impl Session {
         if self.strict_verify() {
             return (false, None, String::new());
         }
-        // A unit that failed without running any tests (build error, lint) is a real failure.
-        if r.units.iter().any(|u| !u.ok && u.counts.is_none()) {
+        // A unit that failed without running any tests (build error, lint),
+        // or that hit the time limit, is a real failure: a timeout is never
+        // compared with the baseline as if it were a test outcome.
+        if r.units.iter().any(|u| !u.ok && (u.counts.is_none() || r.timed_out.contains(&u.unit))) {
             return (false, None, String::new());
         }
         let after = crate::agent::Grade::of(r);
