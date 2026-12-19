@@ -76,6 +76,16 @@ interface ChatStatus {
   agents_running: number;
   pending_files: number;
   turn_running: boolean;
+  /** Who pays: claude-plan | chatgpt-plan | api | local (CLI 0.6+). */
+  billed_to?: string;
+}
+
+/** A turn's verdict (schema throng.verdict/1, CLI 0.6+). */
+interface Verdict {
+  outcome: "verified_change" | "not_verified" | "unchecked_change" | "no_change" | "answered" | "error";
+  exit_code: number;
+  note?: string;
+  files_changed: string[];
 }
 
 /** The parts of a `{"t":"session"}` push's event the extension reads. */
@@ -86,6 +96,28 @@ interface ChatEvent {
   budget_usd?: number | null;
   phase?: string;
   outcome?: { pending: string[]; verified: boolean | null; applied: string[] } | null;
+  verdict?: Verdict;
+}
+
+/** A verdict in words, e.g. "not verified: the check fails on the change: 1 test failing". */
+function verdictText(v: Verdict): string {
+  const words: Record<Verdict["outcome"], string> = {
+    verified_change: "verified by your tests",
+    not_verified: "NOT verified",
+    unchecked_change: "changed, but no check ran",
+    no_change: "no change",
+    answered: "answered",
+    error: "error",
+  };
+  // A newer CLI may add outcomes: show their name as it is.
+  return `${words[v.outcome] ?? v.outcome}${v.note ? `: ${v.note}` : ""}`;
+}
+
+/** What a plan-billed cost is, for labels. */
+function planNote(billedTo: string | undefined): string {
+  if (billedTo === "claude-plan") return " (list-price equivalent, billed to your Claude plan)";
+  if (billedTo === "chatgpt-plan") return " (list-price equivalent, billed to your ChatGPT plan)";
+  return "";
 }
 
 const CHAT_MODES = [
@@ -299,13 +331,19 @@ function onChatEvent(e: ChatEvent) {
     if (proposal?.kind === "session") void closeProposal();
   } else if (e.type === "session.turn" && e.phase === "end") {
     const o = e.outcome;
+    const v = e.verdict;
     // The sidebar is the usual place to see this; tell people who closed it.
     if (o?.pending.length && !sidebar?.visible) {
       const files = o.pending.length;
-      void vscode.window.showInformationMessage(`throng: ${files} file${files === 1 ? "" : "s"} changed${o.verified ? ", verified by your tests" : ""}. Nothing is written until you apply.`, "Review", "Apply", "Open chat").then((pick) => {
+      const how = v ? `, ${verdictText(v)}` : o.verified ? ", verified by your tests" : "";
+      void vscode.window.showInformationMessage(`throng: ${files} file${files === 1 ? "" : "s"} changed${how}. Nothing is written until you apply.`, "Review", "Apply", "Open chat").then((pick) => {
         if (pick === "Review" && chat) void showSessionDiff(chat.id, o.verified ?? null);
         else if (pick === "Apply") void applyChange();
         else if (pick === "Open chat") void vscode.commands.executeCommand("throng.sidebar.focus");
+      });
+    } else if (v && !sidebar?.visible && (v.outcome === "not_verified" || v.outcome === "unchecked_change" || v.outcome === "error")) {
+      void vscode.window.showWarningMessage(`throng: ${verdictText(v)}`, "Open chat").then((pick) => {
+        if (pick === "Open chat") void vscode.commands.executeCommand("throng.sidebar.focus");
       });
     }
   }
@@ -321,7 +359,7 @@ function setChatStatus() {
   const cost = s.cost_usd > 0 ? `$${s.cost_usd < 0.01 ? s.cost_usd.toFixed(4) : s.cost_usd.toFixed(2)}` : "$0";
   chatBar.text = `${s.turn_running ? "$(loading~spin)" : "$(comment-discussion)"} ${s.mode} · ${pct}% · ${cost}`;
   chatBar.tooltip = new vscode.MarkdownString(
-    `**throng chat** on \`${s.model}\`\n\n- Apply mode: **${s.mode}** (Shift+Tab in the chat, or click here)\n- Context: ${s.context_tokens.toLocaleString()} of ${s.context_window.toLocaleString()} tokens (${pct}%)\n- Spent: ${cost}${s.budget_usd ? ` of $${s.budget_usd}` : ""}\n${s.pending_files ? `- ${s.pending_files} file(s) waiting for Apply\n` : ""}`,
+    `**throng chat** on \`${s.model}\`\n\n- Apply mode: **${s.mode}** (Shift+Tab in the chat, or click here)\n- Context: ${s.context_tokens.toLocaleString()} of ${s.context_window.toLocaleString()} tokens (${pct}%)\n- Spent: ${cost}${planNote(s.billed_to)}${s.budget_usd ? ` of $${s.budget_usd}` : ""}\n${s.pending_files ? `- ${s.pending_files} file(s) waiting for Apply\n` : ""}`,
   );
   chatBar.backgroundColor = pct >= 85 ? new vscode.ThemeColor("statusBarItem.warningBackground") : undefined;
   chatBar.show();
