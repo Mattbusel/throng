@@ -15,6 +15,7 @@ checkout is downloaded from codeload.github.com (no API token), or taken from
 """
 
 import argparse
+import hashlib
 import io
 import json
 import os
@@ -67,8 +68,9 @@ def get(url: str) -> bytes:
 
 
 def check_release(agent: dict, write: bool) -> list[str]:
-    """Each archive's published .sha256 matches agent.json (or is written into it)."""
+    """Each archive hashes to its published .sha256, which matches agent.json (or is written into it)."""
     errors = []
+    archive_digests: dict[str, str] = {}
     want = agent["version"]
     have = workspace_version()
     if have != want:
@@ -82,6 +84,16 @@ def check_release(agent: dict, write: bool) -> list[str]:
             continue
         if not re.fullmatch(r"[0-9a-f]{64}", digest):
             errors.append(f"{platform}: {t['archive']}.sha256 holds no sha256")
+            continue
+        # The archive itself must hash to the published value (what the registry pins).
+        if t["archive"] not in archive_digests:
+            try:
+                archive_digests[t["archive"]] = hashlib.sha256(get(t["archive"])).hexdigest()
+            except Exception as e:  # noqa: BLE001
+                errors.append(f"{platform}: cannot fetch {t['archive']}: {e}")
+                continue
+        if archive_digests[t["archive"]] != digest:
+            errors.append(f"{platform}: {t['archive']} hashes to {archive_digests[t['archive']]}, not the published {digest}")
             continue
         if write:
             t["sha256"] = digest

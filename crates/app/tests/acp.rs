@@ -37,9 +37,13 @@ fn fixture(root: &Path) {
     let _ = Command::new("git").args(["init", "-q"]).current_dir(root).status();
 }
 
-/// The fixture's own tests, run directly: true when they pass.
+/// The fixture's own tests, run directly: true when they pass. `-B`: no
+/// `__pycache__` in the repository. Bytecode compiled from the original
+/// calc.py would be snapshotted into throng's build slots, and when the fix
+/// lands within the same second at the same size Python trusts that stale
+/// bytecode and the check grades the old code (a flaky test).
 fn tests_pass(root: &Path) -> bool {
-    Command::new(python()).args(["-m", "unittest", "-q", "test_calc"]).current_dir(root).output().map(|o| o.status.success()).unwrap()
+    Command::new(python()).args(["-B", "-m", "unittest", "-q", "test_calc"]).current_dir(root).output().map(|o| o.status.success()).unwrap()
 }
 
 struct Env {
@@ -143,6 +147,57 @@ fn prompt(sid: &agent_client_protocol::v1::schema::SessionId, text: &str) -> Pro
     PromptRequest::new(sid.clone(), vec![ContentBlock::Text(TextContent::new(text))])
 }
 
+/// ACP: a toolCallId is unique within the session, and every update names an announced call.
+fn ids_are_unique(updates: &[SessionUpdate]) -> usize {
+    let mut announced: Vec<String> = Vec::new();
+    for u in updates {
+        match u {
+            SessionUpdate::ToolCall(t) => {
+                let id = t.tool_call_id.0.to_string();
+                assert!(!announced.contains(&id), "tool call id {id} announced twice: {updates:?}");
+                announced.push(id);
+            }
+            SessionUpdate::ToolCallUpdate(t) => assert!(announced.contains(&t.tool_call_id.0.to_string()), "update for an unannounced call {:?}", t.tool_call_id),
+            _ => {}
+        }
+    }
+    announced.len()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tool_call_ids_stay_unique_across_turns() {
+    // A model that writes its calls as text gets session ids t10, t11, ... in
+    // every turn (the Ollama lane numbers each reply's calls from 1): two turns
+    // in one editor thread must still announce distinct tool calls.
+    let e = env();
+    let script = json!({"kind": "mock-acp-turns", "scripts": [{"match": "You are throng", "replies": [
+        {"text": "Reading.\n<tool name=\"read_file\">{\"path\": \"calc.py\"}</tool>"},
+        {"text": "calc.py subtracts."},
+        {"text": "Reading the test.\n<tool name=\"read_file\">{\"path\": \"test_calc.py\"}</tool>"},
+        {"text": "The test expects 5."}
+    ]}]});
+    let repo = e.repo.clone();
+    let stops: Arc<Mutex<Vec<StopReason>>> = Default::default();
+    let s2 = stops.clone();
+    let (updates, _asks) = run_client(
+        agent(&e, script, &["--model", "mock-acp-turns/test"]),
+        |_| None,
+        async move |cx, _u| {
+            cx.send_request(InitializeRequest::new(ProtocolVersion::V1)).block_task().await?;
+            let new = cx.send_request(NewSessionRequest::new(repo)).block_task().await?;
+            for goal in ["what does calc.py do?", "and the test?"] {
+                let r = cx.send_request(prompt(&new.session_id, goal)).block_task().await?;
+                s2.lock().unwrap().push(r.stop_reason);
+            }
+            Ok(())
+        },
+    )
+    .await;
+    assert_eq!(*stops.lock().unwrap(), vec![StopReason::EndTurn, StopReason::EndTurn]);
+    let updates = updates.lock().unwrap().clone();
+    assert_eq!(ids_are_unique(&updates), 2, "one read_file call per turn: {updates:?}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn prompt_fixes_a_failing_test_and_streams_tool_calls() {
     let e = env();
@@ -178,6 +233,7 @@ async fn prompt_fixes_a_failing_test_and_streams_tool_calls() {
     let updates = updates.lock().unwrap().clone();
     let calls = updates.iter().filter(|u| matches!(u, SessionUpdate::ToolCall(_))).count();
     assert!(calls >= 3, "expected tool_call updates for read, edit and check: {updates:?}");
+    ids_are_unique(&updates);
     let diff = updates.iter().find_map(|u| match u {
         SessionUpdate::ToolCallUpdate(t) => t.fields.content.as_ref().and_then(|c| {
             c.iter().find_map(|x| match x {

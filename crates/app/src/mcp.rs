@@ -77,11 +77,13 @@ fn era_of(params: &Value) -> std::result::Result<Era, Value> {
     Ok(Era::Modern)
 }
 
-/// The `initialize` result (handshake era). A known revision is echoed; any
-/// other gets the newest handshake revision, which the client may accept or not.
+/// The `initialize` result (handshake era). A known handshake revision is
+/// echoed; any other gets the newest handshake revision, which the client may
+/// accept or not. A stateless revision is never negotiated here: 2026-07-28
+/// has no `initialize`, and an `initialize` selects handshake semantics.
 fn initialize(params: &Value) -> Value {
     let asked = params["protocolVersion"].as_str().unwrap_or(LEGACY[0]);
-    let v = if supported_versions().contains(&asked) { asked } else { LEGACY[0] };
+    let v = if LEGACY.contains(&asked) { asked } else { LEGACY[0] };
     json!({"protocolVersion": v, "capabilities": capabilities(), "serverInfo": server_info(), "instructions": INSTRUCTIONS})
 }
 
@@ -813,7 +815,8 @@ mod protocol_tests {
         assert_eq!(initialize(&json!({"protocolVersion": "2025-06-18"}))["protocolVersion"], "2025-06-18");
         assert_eq!(initialize(&json!({"protocolVersion": "2024-11-05"}))["protocolVersion"], "2024-11-05");
         assert_eq!(initialize(&json!({"protocolVersion": "2099-01-01"}))["protocolVersion"], "2025-06-18");
-        assert_eq!(initialize(&json!({"protocolVersion": "2026-07-28"}))["protocolVersion"], "2026-07-28");
+        // The stateless revision has no handshake: an `initialize` asking for it gets a handshake revision.
+        assert_eq!(initialize(&json!({"protocolVersion": "2026-07-28"}))["protocolVersion"], "2025-06-18");
     }
 
     #[test]

@@ -146,6 +146,9 @@ async fn handshake_revisions_still_work_and_negotiate() {
     assert_eq!(u["result"]["protocolVersion"], "2025-06-18", "{u}");
     let o = s.call(5, "initialize", json!({"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}})).await;
     assert_eq!(o["result"]["protocolVersion"], "2024-11-05", "{o}");
+    // 2026-07-28 has no handshake: `initialize` selects handshake semantics, so it negotiates a handshake revision.
+    let m = s.call(6, "initialize", json!({"protocolVersion": MODERN, "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}})).await;
+    assert_eq!(m["result"]["protocolVersion"], "2025-06-18", "{m}");
 }
 
 fn slow_repo(root: &Path) {

@@ -380,8 +380,16 @@ impl TurnVerdict {
             "verified" => format!("throng: verified.{check}{stopped}"),
             "not_verified" => {
                 let why = self.note.as_deref().map(|n| format!(" {n}.")).unwrap_or_default();
-                let kept = if self.pending.is_empty() { String::new() } else { format!(" Your files were not changed; the edits to {} stay in throng's workspace.", files(&self.pending)) };
-                format!("throng: not verified.{why}{check}{kept}{stopped}")
+                // Ask mode's "Apply anyway": the unverified edits are in the user's files now; say so.
+                let applied = if self.applied.is_empty() { String::new() } else { format!(" Applied anyway, as you chose: {}.", files(&self.applied)) };
+                let kept = if self.pending.is_empty() {
+                    String::new()
+                } else if self.applied.is_empty() {
+                    format!(" Your files were not changed; the edits to {} stay in throng's workspace.", files(&self.pending))
+                } else {
+                    format!(" The edits to {} stay in throng's workspace.", files(&self.pending))
+                };
+                format!("throng: not verified.{why}{check}{applied}{kept}{stopped}")
             }
             _ => format!("throng: no change. No files were edited.{check}{stopped}"),
         }
@@ -453,8 +461,13 @@ struct Forwarder<'a> {
     sid: acp::SessionId,
     session: Session,
     seq: &'a AtomicU64,
-    /// The tool call running now (permission prompts belong to it).
+    /// The ACP id of the tool call running now (permission prompts belong to it).
     open_tool: Option<String>,
+    /// Session call id -> the ACP id it was announced under. Session ids are
+    /// not unique within an ACP session (the Ollama lane numbers each reply's
+    /// calls from 1, text-format lanes restart every turn), and ACP requires
+    /// `toolCallId` to be unique within the session.
+    ids: HashMap<String, String>,
     /// Diffs of the running tool call.
     diffs: Vec<acp::ToolCallContent>,
     /// What each edited file holds after the edits reported so far.
@@ -472,7 +485,21 @@ struct Forwarder<'a> {
 impl<'a> Forwarder<'a> {
     fn new(cx: ConnectionTo<Client>, sid: acp::SessionId, session: Session, seq: &'a AtomicU64) -> Self {
         let ws0 = session.workspace();
-        Forwarder { cx, sid, session, seq, open_tool: None, diffs: vec![], known: HashMap::new(), ws0, streamed: false, need_sep: false, markup: MarkupFilter::default(), newlines: 0 }
+        Forwarder {
+            cx,
+            sid,
+            session,
+            seq,
+            open_tool: None,
+            ids: HashMap::new(),
+            diffs: vec![],
+            known: HashMap::new(),
+            ws0,
+            streamed: false,
+            need_sep: false,
+            markup: MarkupFilter::default(),
+            newlines: 0,
+        }
     }
 
     fn update(&self, u: acp::SessionUpdate) {
@@ -538,11 +565,14 @@ impl<'a> Forwarder<'a> {
                 if phase == "start" {
                     self.need_sep = true;
                     self.diffs.clear();
-                    self.open_tool = Some(call_id.clone());
-                    let call = acp::ToolCall::new(call_id, label).kind(tool_kind(&name)).status(acp::ToolCallStatus::InProgress);
+                    let id = format!("tool-{}", self.seq.fetch_add(1, Ordering::Relaxed) + 1);
+                    self.ids.insert(call_id, id.clone());
+                    self.open_tool = Some(id.clone());
+                    let call = acp::ToolCall::new(id, label).kind(tool_kind(&name)).status(acp::ToolCallStatus::InProgress);
                     self.update(acp::SessionUpdate::ToolCall(call));
                 } else {
-                    self.open_tool = None;
+                    let open = self.open_tool.take();
+                    let call_id = self.ids.remove(&call_id).or(open).unwrap_or(call_id);
                     let mut content = std::mem::take(&mut self.diffs);
                     if content.is_empty() && !output.trim().is_empty() {
                         content.push(acp::ToolCallContent::Content(acp::Content::new(acp::ContentBlock::Text(acp::TextContent::new(output)))));
@@ -640,7 +670,11 @@ pub struct MarkupFilter {
     buf: String,
 }
 
-const MARKUP_OPEN: [&str; 4] = ["<tool", "<invoke", "<function", "</function_calls>"];
+/// Openings of tool-call markup. `<invoke` and `<function` only with what follows
+/// them in a call (`<invoke name=`, `<function=check>`, `<function_calls>`), so a
+/// placeholder such as `pytest -k <function_name>` stays in the text. `<tool`
+/// matches what the session itself already holds back.
+const MARKUP_OPEN: [&str; 6] = ["<tool", "<invoke ", "<invoke>", "<function=", "<function_calls>", "</function_calls>"];
 const MARKUP_CLOSE: [&str; 5] = ["</tool>", "</tool_call>", "</invoke>", "</function>", "</function_calls>"];
 
 impl MarkupFilter {
@@ -705,7 +739,7 @@ impl MarkupFilter {
 /// those calls as tool entries already.
 pub fn readable(text: &str) -> String {
     let mut s = throng_harness::session::visible_text(text);
-    for (open, close) in [("<invoke", "</invoke>"), ("<function_calls>", "</function_calls>"), ("<function=", "</function>")] {
+    for (open, close) in [("<invoke ", "</invoke>"), ("<invoke>", "</invoke>"), ("<function_calls>", "</function_calls>"), ("<function=", "</function>")] {
         while let Some(i) = s.find(open) {
             let end = s[i..].find(close).map(|j| i + j + close.len()).unwrap_or(s.len());
             s.replace_range(i..end, "");
@@ -828,7 +862,30 @@ mod tests {
         let v = TurnVerdict::of(&o, Mode::Verified);
         assert_eq!(v.outcome, "not_verified");
         assert!(v.line().contains("not verified. test_add fails."), "{}", v.line());
+        assert!(v.line().contains("Your files were not changed"), "{}", v.line());
         assert_eq!(v.json()["outcome"], "not_verified");
+        // Ask mode, "Apply anyway": the line must say the unverified edits are in the files now.
+        let mut v = TurnVerdict::of(&o, Mode::Ask);
+        v.applied = vec!["calc.py".into()];
+        v.pending.clear();
+        let line = v.line();
+        assert!(line.starts_with("throng: not verified. test_add fails."), "{line}");
+        assert!(line.contains("Applied anyway, as you chose: calc.py."), "{line}");
+        assert!(!line.contains("not changed"), "{line}");
+    }
+
+    #[test]
+    fn placeholders_are_not_markup() {
+        // Text that only looks like the start of a tool call stays visible to its end.
+        let t = "Run `pytest -k <function_name>` to check it.\nThe <invoked> flag and <functional> tag stay.\nDone.";
+        for size in [1, 2, 5, 1000] {
+            let mut f = MarkupFilter::default();
+            let chars: Vec<char> = t.chars().collect();
+            let mut out: String = chars.chunks(size).map(|c| f.push(&c.iter().collect::<String>())).collect();
+            out.push_str(&f.flush());
+            assert_eq!(out, t, "size {size}");
+        }
+        assert_eq!(readable(t), t);
     }
 
     #[test]
