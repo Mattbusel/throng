@@ -70,6 +70,22 @@ test("commit links: an unmerged commit and a made-up SHA are rejected, an ancest
   }
 });
 
+test("commit links: without git the check reports a problem instead of crashing", () => {
+  const dir = mkdtempSync(join(tmpdir(), "identity-check-"));
+  const path = { PATH: process.env.PATH, Path: process.env.Path };
+  try {
+    writeFileSync(join(dir, "README.md"), `${link("0123456789abcdef0123456789abcdef01234567")}\n`);
+    process.env.PATH = "";
+    if (path.Path !== undefined) process.env.Path = "";
+    const problems = checkCommitLinks(dir, ["README.md"]);
+    assert.equal(problems.length, 1, problems.join("\n"));
+    assert.match(problems[0], /cannot run git/);
+  } finally {
+    for (const [k, v] of Object.entries(path)) if (v !== undefined) process.env[k] = v;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("banned phrases: superseded identities only; the tagline stays allowed", () => {
   assert.deepEqual(bannedIn("Be a throng of one."), []);
   assert.deepEqual(bannedIn(SENTENCE), []);
