@@ -137,8 +137,10 @@ pub struct Verdict {
     pub schema: String,
     pub outcome: Outcome,
     pub exit_code: i32,
-    /// existing_tests | proof | none. `proof` is reserved for examiner-written
-    /// tests that fail before the change and pass after it.
+    /// existing_tests | proof | none. `proof`: the change passed the existing
+    /// checks AND every kept examiner-written test (tests that failed on the
+    /// untouched code by an assertion). When no examiner test was kept the
+    /// evidence stays `existing_tests` and the proof gate reads `none_kept`.
     pub evidence: String,
     pub gates: Vec<Gate>,
     pub checks: Checks,
@@ -149,6 +151,11 @@ pub struct Verdict {
     /// Why, in one line, when the outcome needs explaining.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// The proof gate's tests, when it ran: the examiner's model, the tests
+    /// kept and discarded (with the reason), and the kept tests that fail on
+    /// the change. Its status is the `proof` entry in `gates`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<crate::proof::ProofReport>,
 }
 
 impl Verdict {
@@ -165,6 +172,7 @@ impl Verdict {
             model: String::new(),
             duration_ms: 0,
             note: None,
+            proof: None,
         }
     }
 
@@ -204,8 +212,44 @@ impl Verdict {
         if self.checks.ran {
             s.push_str(&format!(" · check: {} passed, {} failed", self.checks.passed, self.checks.failed));
         }
+        if let Some(g) = self.gates.iter().find(|g| g.name == "proof") {
+            let kept = self.proof.as_ref().map(|p| p.kept.len()).unwrap_or(0);
+            s.push_str(&match g.status.as_str() {
+                "none_kept" => " · proof: none kept".to_string(),
+                st => format!(" · proof: {st} ({kept} independent test{})", if kept == 1 { "" } else { "s" }),
+            });
+        }
         s.push_str(&format!(" · {}", self.cost.label()));
         s
+    }
+
+    /// Record the proof gate: its `gates` entry, the `proof` field, and
+    /// evidence `proof` when a verified change passed kept examiner tests.
+    pub fn with_proof(mut self, status: crate::proof::Status, report: crate::proof::ProofReport) -> Verdict {
+        use crate::proof::Status;
+        self.gates.retain(|g| g.name != "proof");
+        self.gates.push(Gate { name: "proof".into(), status: status.as_str().into() });
+        if self.outcome == Outcome::VerifiedChange {
+            match status {
+                Status::Pass if !report.kept.is_empty() => self.evidence = "proof".into(),
+                Status::NoneKept => {
+                    let n = report.discarded.len();
+                    let why = if n == 0 { String::new() } else { format!(", {n} discarded") };
+                    self.note = Some(match self.note.take() {
+                        Some(x) => format!("{x}; proof: none kept{why}"),
+                        None => format!("proof: none kept{why}"),
+                    });
+                }
+                _ => {}
+            }
+        }
+        if status == Status::Fail && !report.candidate_failures.is_empty() {
+            let names = report.candidate_failures.iter().map(|n| n.rsplit("::").next().unwrap_or(n)).collect::<Vec<_>>().join(", ");
+            let one = report.candidate_failures.len() == 1;
+            self.note = Some(format!("independent proof test{} {} on the change: {names}", if one { "" } else { "s" }, if one { "fails" } else { "fail" }));
+        }
+        self.proof = Some(report);
+        self
     }
 }
 

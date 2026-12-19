@@ -13,6 +13,8 @@ Draft: other 0.6.0 work adds its lines here before the tag.
 - `throng help experimental` (also `throng experimental`) lists every command `throng --help` no longer shows, with the research commands marked Experimental.
 - `docs/research.md`: the experiments (evolve, eval, objective, decide, discover, gate, scout, arena, the OpenWrt router and workers, powerline, economy, forge, the Converger branch), each labelled Experimental with its docs and published results.
 - `scripts/identity-check.mjs`, run in CI: the product sentence on every listing surface and on the first line of `throng --help`, no superseded identity on those surfaces, and no README link to a commit outside the branch's history.
+- **The proof gate.** In `verified` mode (`throng -p`, and session turns in the terminal and in editors) on Python (pytest) and Rust (cargo test) repositories, a separate examiner model call writes 2 acceptance tests from the goal. It sees the goal, the code's signatures and the existing tests, never the worker's diff. A test is kept only if it fails on the untouched code by an assertion; import, collection, compile and fixture errors are discarded with their reason. After your checks pass, the kept tests must pass on the change, or the worker gets the failing output as one more fix round and the verdict is `not_verified` (exit 3). The verdict gains a `proof` gate entry, a `proof` field (examiner model, kept, discarded, candidate failures) and evidence `proof`. When no test is kept it says `proof: none kept` and stays on `existing_tests`. Flags: `--no-proof`, `--examiner provider/model`, `--keep-proof-tests`; config `[proof] enabled / examiner / tests / keep_tests`. The proof tests stay in the build slots, out of your working tree and diff. JavaScript, TypeScript and Go are not covered yet. See docs/DETAILS.md, "The proof gate".
+- `throng ci --proof` (or `proof = true` in `.github/throng.toml`) runs the proof gate on the swarm's verified change. Off by default.
 
 ### Changed
 
@@ -30,7 +32,8 @@ Draft: other 0.6.0 work adds its lines here before the tag.
 - **Experimental commands are hidden from `--help`.** They still run under the same names and flags; `throng help experimental` lists them.
 - **economy and swarmnet are off in release builds.** Build with their cargo features to get `throng economy` and the swarm network.
 - **`throng ci` run reporting is opt-in.** Runs are reported to the run history only when a run key is set.
-- **Proof gate (wave 2).** Placeholder: the proof-gate work describes what changes for existing users here.
+- **The proof gate is on by default for `throng -p` and verified-mode session turns on Python and Rust repositories.** A change that passes your existing tests now exits 3 when it fails a kept examiner test, and each such turn makes one more model call (the examiner), which shows in the verdict's `cost` and counts against `--budget`. `--no-proof` or `[proof] enabled = false` restores the 0.5 behaviour. `throng ci` is unchanged unless you pass `--proof`.
+- **The verdict's `gates` list can hold a `proof` entry** with the statuses `pass`, `fail`, `none_kept` and `not_run`, and `evidence` can be `proof`. Consumers that match the whole `gates` array must allow the new entry.
 
 ## 0.5.20 (2026-12-18)
 

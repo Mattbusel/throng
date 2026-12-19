@@ -180,6 +180,28 @@ pub struct SessionSection {
     pub escalation: Option<String>,
 }
 
+/// `[proof]`: the independent proof gate (`crate::proof`). On by default for
+/// `throng -p` and session turns in verified mode on Python (pytest) and Rust
+/// (cargo test) repositories.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct ProofSection {
+    /// false turns the proof gate off (also `--no-proof`).
+    pub enabled: Option<bool>,
+    /// The examiner's model as provider/model (also `--examiner`). Default: the session's model.
+    pub examiner: Option<String>,
+    /// Acceptance tests the examiner writes (default 2, at most 5).
+    pub tests: Option<usize>,
+    /// Add the kept proof tests to the change (also `--keep-proof-tests`).
+    /// Default false: they live only in the engine's build slots.
+    pub keep_tests: Option<bool>,
+}
+
+impl ProofSection {
+    pub fn is_empty(&self) -> bool {
+        *self == ProofSection::default()
+    }
+}
+
 /// `[vault]`: Obsidian vaults throng reads (and optionally writes lessons to).
 /// Only the USER config (or THRONG_VAULT) may set it: a repository's own
 /// `.throng/config.toml` must not make throng read arbitrary folders.
@@ -214,6 +236,8 @@ pub struct Config {
     pub session: SessionSection,
     #[serde(default, skip_serializing_if = "VaultSection::is_empty")]
     pub vault: VaultSection,
+    #[serde(default, skip_serializing_if = "ProofSection::is_empty")]
+    pub proof: ProofSection,
     /// Files this config was read from, in order.
     #[serde(skip)]
     pub sources: Vec<PathBuf>,
@@ -341,6 +365,18 @@ impl Config {
             }
             o.session.gate = Some(all);
         }
+        // The proof gate: a repo may turn it on, never off, and the examiner's
+        // model (who gets billed) and writing tests into the change are the person's call.
+        if o.proof.enabled == Some(false) && self.proof.enabled != Some(false) {
+            notes.push("this repo asked for [proof] enabled = false; keeping the proof gate on".into());
+            o.proof.enabled = None;
+        }
+        if o.proof.examiner.take().is_some() {
+            notes.push("ignoring [proof] examiner from this repo's config".into());
+        }
+        if o.proof.keep_tests.take().is_some() {
+            notes.push("ignoring [proof] keep_tests from this repo's config".into());
+        }
         // Auto-approved commands are the person's call, not the repo's.
         if !o.session.safe_commands.is_empty() {
             notes.push("ignoring safe_commands from this repo's config".into());
@@ -394,6 +430,20 @@ impl Config {
         merge_opt(&mut self.vault.write, &o.vault.write);
         merge_opt(&mut self.vault.write_dir, &o.vault.write_dir);
         merge_opt(&mut self.vault.max_context_tokens, &o.vault.max_context_tokens);
+        merge_opt(&mut self.proof.enabled, &o.proof.enabled);
+        merge_opt(&mut self.proof.examiner, &o.proof.examiner);
+        merge_opt(&mut self.proof.tests, &o.proof.tests);
+        merge_opt(&mut self.proof.keep_tests, &o.proof.keep_tests);
+    }
+
+    /// Is the proof gate on (default yes)?
+    pub fn proof_enabled(&self) -> bool {
+        self.proof.enabled.unwrap_or(true)
+    }
+
+    /// Acceptance tests per examination: 1 to 5, default 2.
+    pub fn proof_tests(&self) -> usize {
+        self.proof.tests.unwrap_or(crate::proof::DEFAULT_TESTS).clamp(1, 5)
     }
 
     /// Gate profiles: every one must pass for a change to be verified.

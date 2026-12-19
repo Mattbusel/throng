@@ -375,8 +375,19 @@ enum JobEnd {
 }
 
 enum Payload {
-    Check { units: Vec<(UnitSpec, Hash)> },
-    Command { argv: Vec<String>, timeout: Duration, network: bool, reply: Mutex<Option<tokio::sync::oneshot::Sender<Result<CommandOutput>>>> },
+    Check {
+        units: Vec<(UnitSpec, Hash)>,
+    },
+    /// `env`: extra variables for this command. `link_deps`: link the
+    /// repository's installed dependency folders into the slot first, as a check does.
+    Command {
+        argv: Vec<String>,
+        env: Vec<(String, String)>,
+        link_deps: bool,
+        timeout: Duration,
+        network: bool,
+        reply: Mutex<Option<tokio::sync::oneshot::Sender<Result<CommandOutput>>>>,
+    },
     Warmup,
 }
 
@@ -1206,10 +1217,29 @@ impl Engine {
     /// `network`: let this command reach the network (installs, downloads).
     /// Otherwise it runs with the offline environment when the engine is offline.
     pub async fn run_command(&self, project: &Arc<Project>, state: &WorkspaceState, agent: &str, argv: Vec<String>, timeout: Duration, network: bool) -> Result<CommandOutput> {
+        self.run_command_with(project, state, agent, argv, vec![], false, timeout, network).await
+    }
+
+    /// Like [`Engine::run_command`], with extra environment variables, and
+    /// with the repository's installed dependency folders (node_modules,
+    /// .venv) linked into the slot the way a check links them (`link_deps`).
+    /// Used by the proof gate to run examiner tests in the build slot.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn run_command_with(
+        &self,
+        project: &Arc<Project>,
+        state: &WorkspaceState,
+        agent: &str,
+        argv: Vec<String>,
+        env: Vec<(String, String)>,
+        link_deps: bool,
+        timeout: Duration,
+        network: bool,
+    ) -> Result<CommandOutput> {
         self.inner.counters.commands.fetch_add(1, Ordering::Relaxed);
         self.ensure_ready(project).await?;
         let (tx, rx) = tokio::sync::oneshot::channel();
-        let payload = Payload::Command { argv: argv.clone(), timeout, network, reply: Mutex::new(Some(tx)) };
+        let payload = Payload::Command { argv: argv.clone(), env, link_deps, timeout, network, reply: Mutex::new(Some(tx)) };
         let label = format!("run: {}", argv.join(" ").chars().take(40).collect::<String>());
         self.enqueue(project.clone(), state.clone(), &label, agent, Priority::Blocking, payload, vec![]);
         self.inner.wake.notify_one();
@@ -1626,10 +1656,14 @@ impl Engine {
                 job.project.warmed.store(true, Ordering::SeqCst);
                 (true, 0)
             }
-            Payload::Command { argv, timeout, network, reply } => {
+            Payload::Command { argv, env: extra, link_deps, timeout, network, reply } => {
                 self.emit(EngineEvent::JobPhase { job: id, phase: "command".into() });
                 let offline = self.inner.cfg.offline && !*network;
-                let env = self.job_env(slot, offline, threads);
+                let mut env = self.job_env(slot, offline, threads);
+                env.extend(extra.iter().cloned());
+                if *link_deps {
+                    link_dependency_dirs(&job.project.base.root, &slot.src);
+                }
                 obj.set_sandbox(self.job_sandbox(&job.project, slot, offline, !offline).await);
                 let (prog, args) = shell_argv(argv);
                 let t = Instant::now();

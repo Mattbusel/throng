@@ -145,6 +145,9 @@ pub struct TurnOutcome {
     /// ends read it from the `session.turn` end event's `verdict` field.
     #[serde(skip)]
     pub verdict: Option<Box<verdict::Verdict>>,
+    /// The proof gate on the final change, when it was on for the turn.
+    #[serde(skip)]
+    pub proof: Option<(crate::proof::Status, crate::proof::ProofReport)>,
 }
 
 /// Everything a front end renders. Serialized with a `type` tag.
@@ -228,6 +231,37 @@ struct Applied {
 struct TurnMark {
     msg_index: usize,
     ws: WorkspaceState,
+}
+
+/// The proof gate's state for one turn: the examiner's tests (written and
+/// sorted by the keep rule once, on the base) and the gate's latest run.
+struct ProofTurn {
+    runner: crate::proof::Runner,
+    examiner: ModelSpec,
+    exam: Option<crate::proof::Exam>,
+    /// The latest gate run and the workspace state (hex id) it ran on.
+    last: Option<(String, crate::proof::GateRun)>,
+    /// On the latest hand-back.
+    status: crate::proof::Status,
+}
+
+impl ProofTurn {
+    /// The status and report for the verdict. None when the turn changed
+    /// nothing and the examiner never ran.
+    fn finish(self, changed: bool) -> Option<(crate::proof::Status, crate::proof::ProofReport)> {
+        if self.exam.is_none() && !changed {
+            return None;
+        }
+        let failures = match (self.status, &self.last) {
+            (crate::proof::Status::Fail, Some((_, r))) => r.failures.clone(),
+            _ => vec![],
+        };
+        let report = match &self.exam {
+            Some(e) => e.report(failures),
+            None => crate::proof::ProofReport { examiner_model: self.examiner.label(), ..Default::default() },
+        };
+        Some((self.status, report))
+    }
 }
 
 struct State {
@@ -1144,6 +1178,7 @@ impl Session {
         let mut steps = 0;
         let mut last_check: Option<CheckBrief> = None;
         let mut verify_note: Option<String> = None;
+        let mut proof_turn = self.proof_turn();
         loop {
             if cancel.is_cancelled() {
                 out.stopped = Some("interrupted".into());
@@ -1293,6 +1328,33 @@ impl Session {
                                     detail = gdetail;
                                 }
                             }
+                            // The independent proof gate: the examiner's tests that
+                            // failed on the untouched code must pass on the change.
+                            let mut proof_fb: Option<String> = None;
+                            if let Some(pt) = proof_turn.as_mut() {
+                                pt.status = crate::proof::Status::NotRun;
+                                if good && self.mode() == Mode::Verified {
+                                    self.proof_examine(pt, text, &project, cancel).await;
+                                    if let Some(run) = self.proof_gate(pt, &project, &ws).await {
+                                        let n = pt.exam.as_ref().map(|e| e.kept.len()).unwrap_or(0);
+                                        if run.passed() {
+                                            b.gates.push(throng_engine::gate::GateResult { profile: "proof".into(), ok: true, installed: true, summary: format!("{n} independent test(s) pass") });
+                                            b.summary = format!("{} [proof: {n} independent test(s) pass]", b.summary);
+                                            if self.inner.cfg.proof.keep_tests == Some(true) {
+                                                self.keep_proof_tests(pt);
+                                            }
+                                        } else {
+                                            good = false;
+                                            b.ok = false;
+                                            let names = run.failures.iter().map(|f| f.rsplit("::").next().unwrap_or(f)).collect::<Vec<_>>().join(", ");
+                                            detail = format!("independent proof test(s) fail on the change: {names}");
+                                            b.gates.push(throng_engine::gate::GateResult { profile: "proof".into(), ok: false, installed: true, summary: detail.clone() });
+                                            b.summary = format!("{} [proof: FAIL {}/{n}]", b.summary, run.failures.len());
+                                            proof_fb = Some(crate::proof::feedback(&run));
+                                        }
+                                    }
+                                }
+                            }
                             if !locked_out.is_empty() {
                                 let l = format!("test_edits = locked: discarded changes to {}", locked_out.join(", "));
                                 note = Some(match note.take() {
@@ -1317,7 +1379,9 @@ impl Session {
                                 for u in b.units.iter().filter(|u| !u.ok).take(3) {
                                     fb.push_str(&format!("--- {} (exit {}) failing: {}\n{}\n", u.unit, u.exit_code, u.failing.join(", "), compact::head_tail(&u.output_tail, 3000)));
                                 }
-                                if gate_fail {
+                                if let Some(p) = proof_fb {
+                                    fb = p;
+                                } else if gate_fail {
                                     fb = format!(
                                         "[throng] The tests pass but the verification gate failed: {detail}\nFix it (remove hardcoded secrets, read them from the environment instead) and run check."
                                     );
@@ -1387,6 +1451,7 @@ impl Session {
         out.pending = ws.changed();
         out.check = last_check.clone();
         out.verify_note = verify_note;
+        out.proof = proof_turn.and_then(|pt| pt.finish(!out.changed.is_empty() || !out.pending.is_empty()));
         out.verified = if out.pending.is_empty() && out.changed.is_empty() { None } else { last_check.as_ref().map(|c| c.ok).or(Some(false)) };
         // A stopped turn's last check may be stale.
         if let (Some(c), false) = (&last_check, ws.overlay.is_empty()) {
@@ -1443,7 +1508,100 @@ impl Session {
         v.cost = verdict::Cost::from_tally(&spent, cost::billed_to(&lead.provider));
         v.model = lead.label();
         v.duration_ms = duration_ms;
+        if let Some((status, report)) = &out.proof {
+            v = v.with_proof(*status, report.clone());
+        }
         v
+    }
+
+    /// The proof gate for a turn starting now, when it applies: on in the
+    /// config, verified mode, and a Python (pytest) or Rust (cargo test)
+    /// repository. The examiner is `[proof] examiner`, else the lead's model.
+    fn proof_turn(&self) -> Option<ProofTurn> {
+        if !self.inner.cfg.proof_enabled() || self.mode() != Mode::Verified {
+            return None;
+        }
+        let runner = crate::proof::runner(&self.project())?;
+        let examiner = self.inner.cfg.proof.examiner.as_deref().and_then(ModelSpec::parse).unwrap_or_else(|| self.model("lead"));
+        Some(ProofTurn { runner, examiner, exam: None, last: None, status: crate::proof::Status::NotRun })
+    }
+
+    /// Run the examiner and the keep rule once per turn. The examiner sees the
+    /// goal, the untouched repository's map and its existing tests: never the
+    /// session's workspace, diff or messages. Its cost goes in the ledger
+    /// (agent "examiner"), so it counts in the turn's verdict and the budget.
+    async fn proof_examine(&self, pt: &mut ProofTurn, goal: &str, project: &Arc<Project>, cancel: &Token) {
+        if pt.exam.is_some() {
+            return;
+        }
+        let base = WorkspaceState::new(project.base.clone());
+        let lang = pt.runner.lang;
+        let paths = crate::proof::proof_paths(lang, &base, self.inner.cfg.proof_tests());
+        let mut exam = crate::proof::Exam { examiner_model: pt.examiner.label(), ..Default::default() };
+        if let Some(why) = self.over_budget() {
+            exam.discarded.push(crate::proof::Discarded { name: "examiner".into(), reason: format!("not run: {why}") });
+            pt.exam = Some(exam);
+            return;
+        }
+        self.notice("info", format!("proof: {} is writing {} acceptance test(s) from the goal", pt.examiner.label(), paths.len()));
+        let msgs = crate::proof::examiner_messages(goal, lang, &base, &paths);
+        match self.chat(&pt.examiner, msgs, vec![], false, self.max_tokens_for(&pt.examiner), cancel, false).await {
+            Ok(resp) => {
+                self.record_cost("examiner", &pt.examiner, &resp);
+                let (files, discarded) = crate::proof::parse_reply(&resp.text, lang, &base, &paths);
+                exam.files = files;
+                exam.discarded = discarded;
+                let (kept, d) = crate::proof::keep(&self.inner.engine, project, &base, &pt.runner, &exam.files).await;
+                exam.kept = kept;
+                exam.discarded.extend(d);
+            }
+            Err(e) => exam.discarded.push(crate::proof::Discarded { name: "examiner".into(), reason: format!("the examiner call failed: {}", clip(&e.to_string(), 200)) }),
+        }
+        self.notice(
+            "info",
+            format!(
+                "proof: kept {} test(s) that fail on the untouched code{}",
+                exam.kept.len(),
+                if exam.discarded.is_empty() { String::new() } else { format!("; discarded {}", exam.discarded.iter().map(|d| format!("{} ({})", d.name, d.reason)).collect::<Vec<_>>().join("; ")) }
+            ),
+        );
+        pt.exam = Some(exam);
+    }
+
+    /// Run the kept tests on `ws`. None when no test was kept (status
+    /// none_kept). A state already graded is not run again.
+    async fn proof_gate(&self, pt: &mut ProofTurn, project: &Arc<Project>, ws: &WorkspaceState) -> Option<crate::proof::GateRun> {
+        let exam = pt.exam.as_ref()?;
+        if exam.kept.is_empty() {
+            pt.status = crate::proof::Status::NoneKept;
+            return None;
+        }
+        let id = throng_engine::tree::hex(&ws.id());
+        let run = match &pt.last {
+            Some((sid, r)) if *sid == id => r.clone(),
+            _ => {
+                let r = crate::proof::gate(&self.inner.engine, project, ws, &pt.runner, exam).await;
+                pt.last = Some((id, r.clone()));
+                r
+            }
+        };
+        pt.status = if run.passed() { crate::proof::Status::Pass } else { crate::proof::Status::Fail };
+        Some(run)
+    }
+
+    /// `--keep-proof-tests`: put the kept proof tests into the change.
+    fn keep_proof_tests(&self, pt: &ProofTurn) {
+        let Some(exam) = &pt.exam else { return };
+        let files = exam.kept_files();
+        if files.is_empty() {
+            return;
+        }
+        let mut st = self.inner.st.lock();
+        for f in &files {
+            st.ws = st.ws.with_file(&f.path, f.content.clone());
+        }
+        drop(st);
+        self.notice("info", format!("proof: added {} to the change (keep_tests)", files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>().join(", ")));
     }
 
     /// Locked policy: drop changes to existing test files from the session's
