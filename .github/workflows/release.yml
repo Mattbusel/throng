@@ -2,7 +2,12 @@ name: Release
 
 # A tag `v*` builds every target and publishes a GitHub Release with the
 # archives, one VS Code extension (VSIX) per platform plus a universal one,
-# their sha256 files, SHA256SUMS and the notes from CHANGELOG.md.
+# their sha256 files, SHA256SUMS, build provenance attestations for every
+# file and the notes from CHANGELOG.md, then bumps the Homebrew formula and
+# the Scoop manifest (package-managers.yml).
+# The CLI and desktop builds leave out the coordinator and Economic Node
+# commands; Linux also gets throng-node-<target>.tar.gz, built with the
+# `node` feature (worker, remote, economy) plus the throng-economy binary.
 # Run it by hand (workflow_dispatch) for a dry run: same builds, archives kept
 # as workflow artifacts, no release.
 
@@ -82,11 +87,20 @@ jobs:
           CC_x86_64_unknown_linux_musl: musl-gcc
           CC_aarch64_unknown_linux_musl: musl-gcc
         run: |
+          set -euo pipefail
           flags=(--release --locked --target "${{ matrix.target }}" -p throng --bin throng)
           if [ "${{ matrix.desktop }}" != "true" ]; then flags+=(--no-default-features); fi
+          case "${{ matrix.target }}" in
+            *musl*)
+              # The node build first (throng worker/remote/economy, for routers,
+              # servers and workers), set aside, plus the Economic Node binary.
+              cargo build "${flags[@]}" --features node
+              mkdir -p node-bin
+              cp "target/${{ matrix.target }}/release/throng" node-bin/throng
+              cargo build --release --locked --target "${{ matrix.target }}" -p throng-economy --bin throng-economy ;;
+          esac
+          # The release CLI or desktop build, without the node feature, last.
           cargo build "${flags[@]}"
-          # Linux musl archives also carry the router-side Economic Node binary (throng-economy).
-          case "${{ matrix.target }}" in *musl*) cargo build --release --locked --target "${{ matrix.target }}" -p throng-economy --bin throng-economy ;; esac
       - name: package
         shell: bash
         run: |
@@ -96,8 +110,24 @@ jobs:
           case "${{ matrix.target }}" in *windows*) bin=throng.exe ;; esac
           mkdir -p "dist/$dir"
           cp "target/${{ matrix.target }}/release/$bin" LICENSE README.md CHANGELOG.md "dist/$dir/"
-          case "${{ matrix.target }}" in *musl*) cp "target/${{ matrix.target }}/release/throng-economy" "dist/$dir/"; "dist/$dir/throng-economy" --version ;; esac
-          if [ "${{ matrix.run }}" = "true" ]; then "dist/$dir/$bin" --version; fi
+          if [ "${{ matrix.run }}" = "true" ]; then
+            "dist/$dir/$bin" --version
+            # The release build has no node commands; they say which build does.
+            if "dist/$dir/$bin" worker 2>err.txt; then echo "::error::the release build runs throng worker"; exit 1; fi
+            grep -q "node build" err.txt
+          fi
+          # The Windows executable may not grow past 0.5.20's.
+          if [ "${{ matrix.target }}" = x86_64-pc-windows-msvc ]; then bash scripts/size-guard.sh "dist/$dir/$bin"; fi
+          case "${{ matrix.target }}" in
+            *musl*)
+              node="throng-node-${{ matrix.target }}"
+              mkdir -p "dist/$node"
+              cp node-bin/throng "target/${{ matrix.target }}/release/throng-economy" LICENSE README.md CHANGELOG.md "dist/$node/"
+              "dist/$node/throng" --version
+              "dist/$node/throng" worker --help >/dev/null
+              "dist/$node/throng-economy" --version
+              (cd dist && tar -czf "$node.tar.gz" "$node" && sha256sum "$node.tar.gz" > "$node.tar.gz.sha256" && cat "$node.tar.gz.sha256") ;;
+          esac
           cd dist
           case "${{ matrix.target }}" in
             *windows*) archive="$dir.zip"; 7z a -tzip -bd "$archive" "$dir" >/dev/null ;;
@@ -112,6 +142,14 @@ jobs:
             dist/${{ matrix.asset }}.tar.gz
             dist/${{ matrix.asset }}.zip
             dist/${{ matrix.asset }}.*.sha256
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: contains(matrix.target, 'musl')
+        with:
+          name: throng-node-${{ matrix.target }}
+          path: |
+            dist/throng-node-${{ matrix.target }}.tar.gz
+            dist/throng-node-${{ matrix.target }}.tar.gz.sha256
           if-no-files-found: error
       # Double-click installers of the desktop app: Windows x64 setup.exe (per
       # user, no admin) and .msi, macOS Apple Silicon .dmg (ad-hoc signed).
@@ -269,6 +307,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # Build provenance attestations (Sigstore) for every release file.
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v7
@@ -292,6 +333,12 @@ jobs:
           ' ../CHANGELOG.md > ../notes.md
           if [ ! -s ../notes.md ]; then echo "See CHANGELOG.md." > ../notes.md; fi
           cat ../notes.md
+      # One attestation per archive, installer and VSIX (every file SHA256SUMS
+      # lists). Check one with: gh attestation verify <file> -R Mattbusel/throng
+      - name: provenance attestations
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-checksums: dist/SHA256SUMS
       - name: publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -333,3 +380,16 @@ jobs:
         run: |
           if [ -z "$OVSX_PAT" ]; then echo "no OVSX_PAT secret; skipping"; exit 0; fi
           for f in dist/*.vsix; do npx --yes ovsx publish "$f" || echo "::warning::ovsx publish failed for $f"; done
+
+  # Homebrew formula and Scoop manifest at the new version, from the release's
+  # own sha256 files. Pushed with the PACKAGE_REPOS_TOKEN secret when it
+  # exists; otherwise the files and their diffs are a workflow artifact.
+  package-managers:
+    name: Homebrew and Scoop
+    needs: release
+    if: ${{ !cancelled() && needs.release.result == 'success' && !contains(github.ref_name, '-') }}
+    uses: ./.github/workflows/package-managers.yml
+    with:
+      tag: ${{ github.ref_name }}
+      push: true
+    secrets: inherit
