@@ -7,6 +7,8 @@
 //!   throng doctor                what is installed, which model throng will use, how to fix gaps
 //!   throng app                   open the desktop app (builds with the `desktop` feature)
 //!   throng mcp                   MCP server on stdio (for Claude Code and other agents)
+//!   throng acp                   Agent Client Protocol agent on stdio (Zed, JetBrains, other ACP editors)
+//!   throng --setup               check the setup and pick a model when none is usable
 //!   throng run --repo . --goal "..." --agents 8 --provider ollama
 //!   throng check --repo .        run the repo's tests through the verification engine
 //!   throng serve --port 7878     local bridge: the same UI and API over HTTP (127.0.0.1 only)
@@ -21,6 +23,7 @@
 //!   throng scout discover|import|probe|plan|status   open-source component pipeline (docs/scout.md)
 //!   throng bench-llm | bench-runtime
 
+mod acp;
 #[cfg(feature = "arena")]
 mod arena_cli;
 mod arena_view;
@@ -88,6 +91,11 @@ struct Cli {
     /// Repository folder (default: the git root of the current folder).
     #[arg(long)]
     repo: Option<PathBuf>,
+    /// Check the setup (`throng doctor`) and, when no model is usable, choose one
+    /// in the terminal: your Claude plan, an API key or Ollama. Editors run this
+    /// as the ACP sign-in step.
+    #[arg(long)]
+    setup: bool,
     #[command(subcommand)]
     cmd: Option<Cmd>,
 }
@@ -180,6 +188,20 @@ enum Cmd {
     App(AppArgs),
     /// MCP server on stdio: lets Claude Code run swarms and verified checks as tools.
     Mcp,
+    /// Agent Client Protocol agent on stdio, for Zed, JetBrains IDEs and other
+    /// ACP editors (docs/acp.md). Sessions start in verified mode: edits reach
+    /// your files only after the tests pass.
+    Acp {
+        /// Lead model as provider/model (default: your config, then what is detected).
+        #[arg(long)]
+        model: Option<String>,
+        /// Starting mode of new sessions: verified (default), ask or plan.
+        #[arg(long)]
+        mode: Option<String>,
+        /// Run the interactive setup instead of the agent (the editor's sign-in step).
+        #[arg(long)]
+        setup: bool,
+    },
     /// Run a swarm from the command line, no UI.
     Run(cli::RunArgs),
     /// Inside GitHub Actions: turn the event into a goal, run a swarm and open
@@ -470,7 +492,7 @@ fn main() {
     // No subcommand: a terminal gets the interactive session, a double-click
     // from Explorer (no shared console) gets the desktop app.
     // Without the desktop feature a bare `throng` is always the terminal session.
-    let bare = cli.cmd.is_none() && !cli.selftest && cli.print.is_none();
+    let bare = cli.cmd.is_none() && !cli.selftest && cli.print.is_none() && !cli.setup;
     // Session flags mean the terminal session, even without a shared console.
     let session_flags = cli.resume.is_some() || cli.repo.is_some() || cli.mode.is_some() || cli.model.is_some() || cli.budget.is_some();
     let gui = cfg!(feature = "desktop") && (matches!(cli.cmd, Some(Cmd::App(_))) || (bare && !session_flags && !launched_from_terminal()));
@@ -506,6 +528,9 @@ fn main() {
                 if cli.selftest {
                     return selftest::run(cli.data_dir.clone()).await;
                 }
+                if cli.setup && cli.cmd.is_none() {
+                    return setup::interactive(cli.repo.clone());
+                }
                 let mode = match cli.mode.as_deref() {
                     Some(m) => Some(throng_harness::session::Mode::parse(m).ok_or_else(|| anyhow::anyhow!("--mode must be ask, verified or plan"))?),
                     None => None,
@@ -535,6 +560,18 @@ fn main() {
                     Cmd::Cache { cmd: CacheCmd::Serve { port, dir, token_env } } => cache_serve::serve(port, dir, token_env).await,
                     Cmd::Doctor { repo } => setup::doctor(repo),
                     Cmd::Mcp => mcp::serve(cli.data_dir.clone()).await,
+                    Cmd::Acp { setup: true, .. } => setup::interactive(cli.repo.clone()),
+                    Cmd::Acp { model: m, mode: md, setup: false } => {
+                        let model = match m.as_deref() {
+                            Some(m) => Some(throng_harness::session::config::ModelSpec::parse(m).ok_or_else(|| anyhow::anyhow!("--model must be provider/model, e.g. claude-code/sonnet"))?),
+                            None => model,
+                        };
+                        let mode = match md.as_deref() {
+                            Some(m) => Some(throng_harness::session::Mode::parse(m).ok_or_else(|| anyhow::anyhow!("--mode must be verified, ask or plan"))?),
+                            None => mode,
+                        };
+                        acp::serve(cli.data_dir.clone(), acp::AcpArgs { model, mode }).await
+                    }
                     Cmd::Run(a) => cli::run(a, cli.data_dir.clone()).await,
                     Cmd::Ci(a) => ci::run(a, cli.data_dir.clone()).await,
                     Cmd::Check { repo, profile } => cli::check(repo, profile, cli.data_dir.clone()).await,

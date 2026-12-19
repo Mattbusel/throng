@@ -48,6 +48,15 @@ rustyline = { version = "18", default-features = false, features = ["with-file-h
 crossterm = "0.28"
 toml = "0.8"
 base64 = "0.22"
+# `throng acp`: the Agent Client Protocol agent (Zed, JetBrains and other ACP editors).
+agent-client-protocol = { version = "5.9", features = ["stdio"] }
+
+[dev-dependencies]
+# The ACP client side drives `throng acp` in tests/acp.rs.
+agent-client-protocol = { version = "5.9", features = ["stdio", "process"] }
+tokio.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_System_Console", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_Foundation"] }

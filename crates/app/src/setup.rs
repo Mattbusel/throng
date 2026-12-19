@@ -137,6 +137,22 @@ fn config_source(repo: &Path) -> String {
     }
 }
 
+/// `throng --setup`, also what ACP editors run as the terminal sign-in: the
+/// doctor report, then, when no model is usable and a person is at the
+/// terminal, the one-time model choice. Exit 0 when a model is usable.
+pub fn interactive(repo: Option<PathBuf>) -> anyhow::Result<i32> {
+    if doctor(repo)? == 0 {
+        return Ok(0);
+    }
+    if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
+        return Ok(1);
+    }
+    println!();
+    first_run(LocalProviders::probe())?;
+    println!("Setup done. Go back to your editor and start a new throng thread.");
+    Ok(0)
+}
+
 /// Before a session starts: make sure there is a model. Returns the model to
 /// use when setup chose one (it is also saved), None when the session's own
 /// choice stands, or an error with the fixes when nothing is usable and no
