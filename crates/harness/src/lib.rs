@@ -10,6 +10,7 @@
 //! * `repo`    snapshots, patches and local result branches
 //! * `repomap` ranked outline of a repository's important symbols
 //! * `proof`   the independent proof gate: examiner-written acceptance tests
+//! * `runner`  test runners: which one a command starts, what its output says
 //! * `decide`  decisions from measured evidence, replay and the execution gate
 //! * `discover` which experiment action next, across a root (docs/discover.md)
 //! * `scout`   discovery, screening and planning of open-source integrations
@@ -38,6 +39,7 @@ pub mod redact;
 pub mod repo;
 pub mod repomap;
 pub mod requests;
+pub mod runner;
 pub mod scout;
 pub mod session;
 pub mod strategy;
