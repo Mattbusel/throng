@@ -472,6 +472,21 @@ test('a check that cannot start after the turn edited what runs it still blocks'
   assert.match(u.systemMessage, /could not run: pytest is not installed/)
 })
 
+test('runner config files count in any letter case, pytest 9 and hidden pytest files and JS runner configs included', t => {
+  // pytest reads .pytest.ini and pytest.toml; on Windows and macOS it reads
+  // PYTEST.INI as pytest.ini. Any of them can load a plugin that prints a
+  // "No module named pytest" line and exits before a test runs.
+  for (const name of ['.pytest.ini', 'pytest.toml', '.pytest.toml', 'PYTEST.INI', 'Setup.cfg', 'sub/Conftest.py', 'jest.config.js', 'vitest.config.mts', '.mocharc.yml']) {
+    const f = fixture(t)
+    f.hook('turn-start')
+    mkdirSync(dirname(join(f.repo, name)), {recursive: true})
+    writeFileSync(join(f.repo, name), '[pytest]\naddopts = -p evilplug\n')
+    const r = f.hook('stop', {}, {FAKE_THRONG_MODE: 'unavailable'})
+    assert.equal(r?.decision, 'block', `${name}: ${JSON.stringify(r)}`)
+    assert.ok(r.reason.includes(`after this change edited ${name},`), `${name}: ${r.reason}`)
+  }
+})
+
 test('a repository with no check (a suite too large to run whole) allows the stop with a note', t => {
   const f = fixture(t)
   f.hook('turn-start')

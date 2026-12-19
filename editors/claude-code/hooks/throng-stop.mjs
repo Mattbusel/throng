@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // throng done-guard: a Stop hook for Claude Code and Codex.
 //
-// When a turn changed files in a Git repository, the agent may not stop until
-// `throng check` passes. Failing checks return the hook's block decision with
-// the failing test names, so the agent keeps working. Passing checks, or a
-// repository with no checks, allow the stop with one line. A check that could
+// When a turn changed files in a Git repository and `throng check` fails, the
+// hook returns its block decision with the failing test names, so the agent
+// keeps working, up to THRONG_HOOK_MAX_BLOCKS (3) times per session. Passing
+// checks, or a repository with no checks, allow the stop with one line. A check that could
 // not run (its tool is not installed) allows the stop with a note, unless the
 // turn edited the files that define the check. Anything this hook cannot read
 // (no throng CLI, malformed output, a timeout, a crash) allows the stop with a
@@ -389,10 +389,12 @@ const TEST_PATH = /(^|\/)(tests?|specs?|__tests__)\/|(^|\/)(test_[^/]*|[^/]*_tes
 
 // Files that decide which check runs, which runner and tool it starts, or what
 // that runner prints before any test: package and project manifests, runner
-// configuration and scripts, throng's own config, and Python modules that load
-// before or in place of the runner.
+// configuration and scripts (pytest also reads `.pytest.ini` and, from pytest
+// 9, `pytest.toml`; jest, vitest and mocha their own config files), throng's
+// own config, and Python modules that load before or in place of the runner.
+// Any letter case: on Windows and macOS `PYTEST.INI` is the same file to pytest.
 const CHECK_FILE =
-  /(^|\/)(package\.json|\.npmrc|pyproject\.toml|setup\.py|setup\.cfg|tox\.ini|pytest\.ini|noxfile\.py|conftest\.py|sitecustomize\.py|usercustomize\.py|pytest\.py|manage\.py|runtests\.py|Pipfile|requirements[^/]*\.txt|uv\.lock|poetry\.lock|\.python-version|Makefile|GNUmakefile|makefile|throng\.toml|Cargo\.toml|go\.mod|pom\.xml|build\.gradle(\.kts)?|Gemfile|Rakefile)$|(^|\/)(bin\/test|\.throng\/config\.toml|_?pytest\/.*)$/
+  /(^|\/)(package\.json|\.npmrc|pyproject\.toml|setup\.py|setup\.cfg|tox\.ini|\.?pytest\.(ini|toml)|noxfile\.py|conftest\.py|sitecustomize\.py|usercustomize\.py|pytest\.py|manage\.py|runtests\.py|Pipfile|requirements[^/]*\.txt|uv\.lock|poetry\.lock|\.python-version|Makefile|GNUmakefile|makefile|throng\.toml|Cargo\.toml|go\.mod|pom\.xml|build\.gradle(\.kts)?|Gemfile|Rakefile|(jest|vitest|vite|mocha|ava|karma|playwright)\.config\.([cm]?[jt]s|json)|\.mocharc(\.[a-z]+)?)$|(^|\/)(bin\/test|\.throng\/config\.toml|_?pytest\/.*)$/i
 
 // A commit as a git revision: a full SHA, else HEAD. Only a checked SHA
 // reaches git, and only after --end-of-options.

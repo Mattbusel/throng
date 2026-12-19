@@ -6,7 +6,8 @@
 // - `npx --yes` in a job that can write to the repository or mint a token
 //   names an exact version;
 // - a called workflow gets only the secrets it declares, never `inherit`;
-// - every test file in the repository is run by some workflow.
+// - every Node test file in the repository (*.test.mjs, .js, .cjs) is run by
+//   some workflow.
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -21,8 +22,15 @@ const workflows = readdirSync(dir)
   .filter((f) => /\.ya?ml$/.test(f))
   .map((f) => ({ file: f, text: readFileSync(join(dir, f), "utf8").replace(/\r\n/g, "\n") }));
 
-/** The jobs of a workflow: name, permissions block and full text. Two-space YAML, as these files are written. */
+/** The workflow-level permissions block, which applies to every job that has none of its own. */
+export function workflowPermissions(text) {
+  const m = /^permissions:\n((?: {2}.*\n?)*)/m.exec(text + "\n");
+  return m ? m[1].replace(/^ {2}/gm, "      ") : "";
+}
+
+/** The jobs of a workflow: name, permissions block (its own, else the workflow's) and full text. Two-space YAML, as these files are written. */
 export function jobsOf(text) {
+  const inherited = workflowPermissions(text);
   const lines = text.split("\n");
   const start = lines.findIndex((l) => l === "jobs:");
   if (start < 0) return [];
@@ -37,7 +45,7 @@ export function jobsOf(text) {
   return jobs.map((j) => {
     const body = j.lines.join("\n");
     const perm = /^ {4}permissions:\n((?: {6}.*\n?)*)/m.exec(body + "\n");
-    return { name: j.name, body, permissions: perm ? perm[1] : "" };
+    return { name: j.name, body, permissions: perm ? perm[1] : inherited };
   });
 }
 
@@ -49,6 +57,8 @@ export function unpinned(line) {
   const args = (rest) => rest.split(/\s+/).filter((a) => a && !a.startsWith("-") && !/^["']?\$/.test(a));
   let m;
   if ((m = /\bnpx\s+((?:-\S+\s+)*)(\S+)/.exec(line)) && !/@\d+\.\d+\.\d+$/.test(m[2])) out.push(`npx ${m[2]}`);
+  // The other ways to fetch and run a package in one step.
+  if ((m = /\b(npm\s+exec|pnpm\s+dlx|yarn\s+dlx|bunx|pipx\s+run|uvx)\s+((?:-\S+\s+)*)([^\s-]\S*)/.exec(line)) && !/(@|==)\d+\.\d+\.\d+$/.test(m[3])) out.push(`${m[1].replace(/\s+/, " ")} ${m[3]}`);
   if ((m = /\bnpm\s+(?:install|i|add)\b([^|;&]*)/.exec(line))) for (const a of args(m[1])) if (!/@\d+\.\d+\.\d+$/.test(a)) out.push(`npm install ${a}`);
   if ((m = /\bpip3?\s+install\b([^|;&]*)/.exec(line))) for (const a of args(m[1])) if (!/==\d+(\.\d+)*$/.test(a)) out.push(`pip install ${a}`);
   if (/\bcurl\b.*\|\s*(?:ba)?sh\b/.test(line)) out.push("curl | sh");
@@ -73,6 +83,20 @@ test("unpinned: what the id-token rule catches", () => {
   assert.deepEqual(unpinned("npm install @vscode/vsce"), ["npm install @vscode/vsce"]);
   assert.deepEqual(unpinned('python -m pip install "jsonschema>=4,<5"'), ['pip install "jsonschema>=4,<5"']);
   assert.deepEqual(unpinned("curl -fsSL https://x/install.sh | sh"), ["curl | sh"]);
+  assert.deepEqual(unpinned("npm exec --yes ovsx -- publish x"), ["npm exec ovsx"]);
+  assert.deepEqual(unpinned("pnpm dlx ovsx publish x"), ["pnpm dlx ovsx"]);
+  assert.deepEqual(unpinned("bunx ovsx publish x"), ["bunx ovsx"]);
+  assert.deepEqual(unpinned("uvx twine upload dist/*"), ["uvx twine"]);
+  assert.deepEqual(unpinned("npm exec --yes ovsx@1.5.0 -- publish x"), []);
+  assert.deepEqual(unpinned("uvx twine==6.1.0 upload dist/*"), []);
+});
+
+test("a job without its own permissions gets the workflow's", () => {
+  const text = "name: x\npermissions:\n  contents: read\n  id-token: write\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npx --yes ovsx publish f\n  b:\n    permissions:\n      contents: read\n    steps:\n      - run: echo\n";
+  const [a, b] = jobsOf(text);
+  assert.ok(writes(a, "id-token"), "job a inherits id-token: write");
+  assert.ok(!writes(b, "id-token"), "job b has its own block");
+  assert.ok(!writes(jobsOf("permissions:\n  contents: read\njobs:\n  c:\n    steps: []\n")[0], "contents"));
 });
 
 test("npx --yes in a job that can write or mint a token names an exact version", () => {
@@ -128,7 +152,7 @@ function runBy(file) {
   return false;
 }
 
-test("every test file is run by some workflow", () => {
+test("every Node test file is run by some workflow", () => {
   const files = testFiles();
   assert.ok(files.includes("stop-hook.test.mjs"), "git ls-files works here");
   assert.deepEqual(

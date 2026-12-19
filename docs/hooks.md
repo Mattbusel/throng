@@ -60,7 +60,7 @@ A stop is blocked only when all of these hold:
 
 - the throng CLI is missing;
 - the repository has no checks, or throng has no routine check for it (a Python suite of more than 50 test files: `no check: suite too large`);
-- the check could not run because its tool is not installed (`throng check --json` names it in `unavailable`, for example `No module named pytest` or `'eslint' is not recognized`). The line names the tool and how to set your test command in `throng.toml`. If the turn edited a file that decides how the check runs (`package.json`, `pyproject.toml`, `setup.cfg`, `tox.ini`, `pytest.ini`, `conftest.py`, a `Makefile`, `throng.toml` and the like), the stop is blocked as a failure instead;
+- the check could not run because its tool is not installed (`throng check --json` names it in `unavailable`, for example `No module named pytest` or `'eslint' is not recognized`). The line names the tool and how to set your test command in `throng.toml`. If the turn edited a file that decides how the check runs (`package.json`, `pyproject.toml`, `setup.cfg`, `tox.ini`, `pytest.ini`, `.pytest.ini`, `pytest.toml`, `conftest.py`, a jest, vitest or mocha config, a `Makefile`, `throng.toml` and the like, in any letter case), the stop is blocked as a failure instead;
 - the check ran no tests, for example a Python project with no tests yet (pytest exits 5). If the change deleted test files, the stop is blocked as a failure;
 - the check runs longer than `THRONG_HOOK_TIMEOUT` (540 s by default; the hook stops the check);
 - throng's output cannot be read;
