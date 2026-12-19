@@ -452,6 +452,9 @@ fn django_replay_right_fix_is_verified_by_proof() {
     assert_eq!(v["proof"]["candidate_failures"], json!([]));
     assert_eq!(f.disk("djlike/calc.py"), "def add(a, b):\n    return a + b\n", "applied");
     assert!(f.proof_files_on_disk().is_empty(), "{:?}", f.proof_files_on_disk());
+    // The agent's own `run` imported the package: its bytecode is no part of the change.
+    let changed: Vec<&str> = v["files_changed"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
+    assert!(!changed.iter().any(|p| p.contains("__pycache__") || p.ends_with(".pyc")), "bytecode in the change: {changed:?}");
 
     // The line people read says both.
     let f = Fixture::django();

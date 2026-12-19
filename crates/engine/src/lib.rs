@@ -1736,6 +1736,10 @@ impl Engine {
                 let offline = self.inner.cfg.offline && !*network;
                 let mut env = self.job_env(slot, offline, threads);
                 env.push(slot_python_path(&slot.src));
+                // An agent's `run` writes into the workspace overlay: without this,
+                // Python's bytecode caches (__pycache__/*.pyc) become part of the
+                // change and reach the user's tree. A command can still override it.
+                env.push(("PYTHONDONTWRITEBYTECODE".to_string(), "1".to_string()));
                 env.extend(extra.iter().cloned());
                 if *link_deps {
                     link_dependency_dirs(&job.project.base.root, &slot.src);

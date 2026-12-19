@@ -1735,7 +1735,30 @@ pub fn runner_config_files(runner: &Runner) -> Vec<String> {
 pub fn base_runner_files(state: &WorkspaceState, runner: &Runner) -> WorkspaceState {
     let files = runner_config_files(runner);
     let sympy = runner.kind == RunnerKind::SympyBinTest;
-    restore_base(state, |p| matches!(p.rsplit('/').next(), Some("conftest.py" | "sitecustomize.py" | "usercustomize.py")) || files.iter().any(|f| f == p) || (sympy && sympy_runner_module(p)))
+    restore_base(state, |p| {
+        matches!(p.rsplit('/').next(), Some("conftest.py" | "sitecustomize.py" | "usercustomize.py")) || files.iter().any(|f| f == p) || (sympy && sympy_runner_module(p)) || shadows_test_framework(p)
+    })
+}
+
+/// The test framework a Python proof run imports: the standard library's
+/// `unittest` and `doctest`, and pytest with its plugin machinery.
+const FRAMEWORK_MODULES: &[&str] = &["unittest", "doctest", "pytest", "_pytest", "pluggy", "nose", "nose2"];
+
+/// True for a path that would stand in for the test framework itself: a
+/// module, compiled module or package named like one of [`FRAMEWORK_MODULES`]
+/// in a folder Python searches before the standard library when the proof
+/// tests run (the repository root, or `tests/` and `test/`, where Django-style
+/// runners start). A change that adds `tests/unittest.py` turning
+/// `assertEqual` into a no-op would otherwise pass every proof test.
+pub fn shadows_test_framework(path: &str) -> bool {
+    let l = path.replace('\\', "/").to_lowercase();
+    let rest = ["tests/", "test/", ""].iter().find_map(|root| l.strip_prefix(root)).unwrap_or(&l);
+    let rest = rest.strip_prefix("__pycache__/").unwrap_or(rest);
+    let first = rest.split('/').next().unwrap_or(rest);
+    let stem = first.split('.').next().unwrap_or(first);
+    let is_package = rest.contains('/');
+    let is_module = !is_package && (first.ends_with(".py") || first.ends_with(".pyc") || first.ends_with(".pyd") || first.ends_with(".so"));
+    (is_package || is_module) && FRAMEWORK_MODULES.contains(&stem)
 }
 
 /// sympy's test runner and `raises` helper, which `bin/test` and the proof
@@ -2277,6 +2300,31 @@ Traceback (most recent call last):\n    assert add(2, 3) == 5\nAssertionError\n\
         assert_eq!((st.read("pkg/testing/pytest.py").unwrap(), st.read("pkg/testing/runtests.py").unwrap()), (b"RAISES\n".to_vec(), b"RUNNER\n".to_vec()));
         assert_eq!(st.read("pkg/core/add.py").unwrap(), b"y");
         assert_eq!(base_runner_files(&cand, &dj).read("pkg/testing/pytest.py").unwrap(), b"NOOP\n", "only under sympy's runner");
+    }
+
+    #[test]
+    fn a_change_cannot_stand_in_for_the_test_framework() {
+        for p in [
+            "tests/unittest.py",
+            "unittest.py",
+            "tests/unittest/__init__.py",
+            "test/pytest.py",
+            "tests/_pytest/python.py",
+            "tests/__pycache__/unittest.cpython-312.pyc",
+            "Tests/UnitTest.py",
+            "pluggy/__init__.py",
+        ] {
+            assert!(shadows_test_framework(p), "{p}");
+        }
+        for p in ["tests/app/unittest_helpers.py", "src/unittest_utils.py", "tests/test_unittest.py", "pkg/pytest_plugin.py", "tests/app/tests.py", "docs/unittest.rst"] {
+            assert!(!shadows_test_framework(p), "{p}");
+        }
+        let (_d, base) = state(&[("tests/runtests.py", "REAL RUNNER\n"), ("calc.py", "x")]);
+        let dj = runner_for_command("python tests/runtests.py", "test").unwrap();
+        let cand = base.with_file("tests/unittest.py", b"NOOP\n".to_vec()).with_file("calc.py", b"y".to_vec());
+        let st = base_runner_files(&cand, &dj);
+        assert!(!st.exists("tests/unittest.py"), "the stand-in is not there when proof tests run");
+        assert_eq!(st.read("calc.py").unwrap(), b"y", "the change itself stays");
     }
 
     #[test]
