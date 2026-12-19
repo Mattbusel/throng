@@ -323,6 +323,9 @@ struct CheckMeta {
     note: Option<String>,
     /// The replayed commands and their results.
     replay: Vec<verdict::ReplayRun>,
+    /// The agent's test runs that were not replayed, and why
+    /// (`replay::plan`), as one sentence for the verdict note.
+    not_replayed: Option<String>,
 }
 
 /// The start of the message a lead gets when no check could run on its
@@ -1662,6 +1665,14 @@ impl Session {
                 note = Some(replay::summary(false, &failing));
             }
         }
+        // Test runs of the agent's that were never replayed (they set PATH,
+        // PYTHONPATH, ...) counted for nothing: the note says so.
+        if let (true, Some(why)) = (replayed, meta.and_then(|m| m.not_replayed.clone())) {
+            note = Some(match note {
+                Some(n) => format!("{n}; {why}"),
+                None => why,
+            });
+        }
         let mut v = verdict::Verdict::new(outcome);
         if let Some(c) = final_check.or(lead_check.as_ref()) {
             let (command, source) = match meta {
@@ -1718,27 +1729,43 @@ impl Session {
                 }
             }
         }
-        let commands = replay::pick(&self.inner.st.lock().agent_runs);
+        // Python test runs replay under the interpreter the proof gate would
+        // pick, never the agent's; runs that set a denied variable never replay.
+        let agent_runs = self.inner.st.lock().agent_runs.clone();
+        let (commands, not_replayed) = replay::plan(&agent_runs, self.repo(), &WorkspaceState::new(project.base.clone()));
+        let not_replayed = (!not_replayed.is_empty()).then(|| not_replayed.join("; "));
         if commands.is_empty() {
-            let none = "and the agent ran no test command to replay";
+            let none = match &not_replayed {
+                Some(why) => format!("and {why}, with no other test command of the agent's to replay"),
+                None => "and the agent ran no test command to replay".to_string(),
+            };
             meta.note = match &meta.unavailable {
                 Some(tool) => Some(format!("the check `{}` could not run: {tool} is not installed, {none}. {}", meta.command, verdict::CONFIGURE_HINT)),
-                None => throng_engine::detect::large_suite(&project.base.root).map(|why| format!("{why}, {none}. {}", verdict::CONFIGURE_HINT)).or_else(|| {
-                    // Only lint, build or typecheck profiles: none of them is a test, and none stands in for one.
-                    (!project.profiles.is_empty() && !project.has_main_check()).then(|| {
-                        let names = project.profiles.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ");
-                        format!("the repository's checks ({names}) run no tests, {none}. {}", verdict::CONFIGURE_HINT)
+                None => throng_engine::detect::large_suite(&project.base.root)
+                    .map(|why| format!("{why}, {none}. {}", verdict::CONFIGURE_HINT))
+                    .or_else(|| {
+                        // Only lint, build or typecheck profiles: none of them is a test, and none stands in for one.
+                        (!project.profiles.is_empty() && !project.has_main_check()).then(|| {
+                            let names = project.profiles.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ");
+                            format!("the repository's checks ({names}) run no tests, {none}. {}", verdict::CONFIGURE_HINT)
+                        })
                     })
-                }),
+                    .or_else(|| not_replayed.as_ref().map(|why| format!("{why}, and the agent ran no other test command to replay. {}", verdict::CONFIGURE_HINT))),
             };
+            meta.not_replayed = not_replayed;
             return Ok((None, meta));
         }
         let n = commands.len();
-        self.notice("info", format!("replaying your agent's test run{} on the change: {}", if n == 1 { "" } else { "s" }, commands.join("; ")));
+        let shown: Vec<String> = commands.iter().map(|c| c.shown.clone()).collect();
+        self.notice("info", format!("replaying your agent's test run{} on the change: {}", if n == 1 { "" } else { "s" }, shown.join("; ")));
+        if let Some(why) = &not_replayed {
+            self.notice("warn", format!("{why}; it does not count as evidence"));
+        }
         let (r, runs) = replay::replay(&self.inner.engine, project, ws, &commands, "session").await;
         meta.source = verdict::SOURCE_REPLAY;
-        meta.command = commands.join("; ");
+        meta.command = shown.join("; ");
         meta.replay = runs;
+        meta.not_replayed = not_replayed;
         Ok((Some(r), meta))
     }
 
@@ -2051,6 +2078,9 @@ impl Session {
                 let before = self.workspace();
                 let r = self.file_tool(c).await;
                 if let Some(run) = replay::record(&cmd, &r.1) {
+                    if let Some(why) = &run.refused {
+                        self.notice("warn", format!("your agent's test run `{}` will not be replayed to verify the change: {why}", run.command));
+                    }
                     self.inner.st.lock().agent_runs.push(run);
                 }
                 if mode == Mode::Plan {

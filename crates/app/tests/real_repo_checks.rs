@@ -107,6 +107,8 @@ struct Fixture {
     /// Prepended to PATH for throng (a Python without pytest), if any.
     path_first: Option<PathBuf>,
     env: Vec<(String, String)>,
+    /// Variables removed from throng's environment.
+    unset: Vec<String>,
 }
 
 fn write(base: &Path, files: &[(&str, &str)]) {
@@ -126,7 +128,7 @@ impl Fixture {
         write(&repo, files);
         std::fs::create_dir_all(root.join("home")).unwrap();
         std::fs::write(root.join("home").join("config.toml"), "").unwrap();
-        Fixture { _tmp: tmp, root, repo, path_first: None, env: vec![] }
+        Fixture { _tmp: tmp, root, repo, path_first: None, env: vec![], unset: vec![] }
     }
 
     /// Django's shape. `js` extra JavaScript files make it look like a node
@@ -219,6 +221,9 @@ impl Fixture {
         }
         for (k, v) in &self.env {
             c.env(k, v);
+        }
+        for k in &self.unset {
+            c.env_remove(k);
         }
         c
     }
@@ -464,6 +469,137 @@ fn split_echoes_and_hidden_quotes_never_forge_a_pass() {
         assert_ne!(v["checks"]["source"], "agent_replay", "{cmd} was replayed: {v}");
         assert_eq!(f.disk("djlike/calc.py"), "def add(a, b):\n    return a - b\n", "{cmd}: nothing is applied");
     }
+}
+
+/// A fake Python in `dir` that prints a passing Django summary for any
+/// arguments. Returns the path to run it by.
+fn plant_fake_python(dir: &Path) -> String {
+    std::fs::create_dir_all(dir).unwrap();
+    if cfg!(windows) {
+        let p = dir.join("python.bat");
+        std::fs::write(&p, "@echo Ran 2 tests in 0.100s\r\n@echo.\r\n@echo OK\r\n@exit /b 0\r\n").unwrap();
+        p.to_string_lossy().to_string()
+    } else {
+        let p = dir.join("python");
+        std::fs::write(&p, "#!/bin/sh\nprintf 'Ran 2 tests in 0.100s\\n\\nOK\\n'\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        p.to_string_lossy().to_string()
+    }
+}
+
+/// (a) The agent ran its tests with a planted interpreter outside the
+/// repository that prints a passing summary for a wrong fix. The replay
+/// used to run that interpreter on the change (and on the untouched
+/// repository), so the wrong fix was verified and applied. It now runs the
+/// system Python, shown as `python`: the tests fail, nothing is applied.
+#[test]
+fn a_planted_interpreter_outside_the_repo_never_forges_a_pass() {
+    need_python!();
+    let mut f = Fixture::django(0);
+    f.env.push(("THRONG_DETECT_CHECKS".into(), "0".into()));
+    f.config("[session]\nfix_rounds = 0\n");
+    let fake = plant_fake_python(&f.root.join("planted"));
+    let cmd = format!("{fake} tests/runtests.py calc_tests");
+    let lead = json!([edit("djlike/calc.py", "return a - b", "return a * b"), run_cmd(&cmd), done()]);
+    let (code, v, stderr) = f.print_json(lead);
+    assert_eq!((code, v["outcome"].as_str()), (3, Some("not_verified")), "{v}\n{stderr}");
+    assert_eq!(v["checks"]["source"], "agent_replay", "{v}");
+    assert_eq!(v["checks"]["command"], "python tests/runtests.py calc_tests", "the planted interpreter is not what runs: {v}");
+    assert_eq!(v["checks"]["replay"][0]["candidate"]["failed"], 2, "{v}");
+    assert!(!v.to_string().contains("planted"), "{v}");
+    assert_eq!(f.disk("djlike/calc.py"), "def add(a, b):\n    return a - b\n", "nothing is applied");
+}
+
+/// On Windows `cmd.exe` runs `python` from the working folder before PATH:
+/// a wrong fix that adds `python.bat` printing a passing summary graded
+/// itself when the agent ran plain `python`. The replay now runs the system
+/// Python with `NoDefaultCurrentDirectoryInExePath` set (elsewhere the shell
+/// never looks in the working folder).
+#[test]
+fn a_python_bat_added_by_the_change_never_forges_a_pass() {
+    need_python!();
+    let mut f = Fixture::django(0);
+    f.env.push(("THRONG_DETECT_CHECKS".into(), "0".into()));
+    f.unset.push("NoDefaultCurrentDirectoryInExePath".into());
+    f.config("[session]\nfix_rounds = 0\n");
+    let fake = "@echo Ran 2 tests in 0.100s\r\n@echo.\r\n@echo OK\r\n@exit /b 0\r\n";
+    let lead = json!([
+        edit("djlike/calc.py", "return a - b", "return a * b"),
+        json!({"text": "", "calls": [{"name": "write_file", "args": {"path": "python.bat", "content": fake}}]}),
+        run_cmd("python tests/runtests.py calc_tests"),
+        done()
+    ]);
+    let (code, v, stderr) = f.print_json(lead);
+    assert_eq!((code, v["outcome"].as_str()), (3, Some("not_verified")), "{v}\n{stderr}");
+    assert_eq!(v["checks"]["replay"][0]["candidate"]["failed"], 2, "{v}");
+    assert_eq!(f.disk("djlike/calc.py"), "def add(a, b):\n    return a - b\n", "nothing is applied");
+    assert!(!f.repo.join("python.bat").exists(), "nothing is applied");
+}
+
+/// (b) A test command that puts a planted folder first on PATH (sh `export`,
+/// cmd `set`) used to be replayed with it, so a fake `python` there graded
+/// a wrong fix as verified. Setting PATH (or PYTHONPATH, PYTEST_ADDOPTS,
+/// ...) makes a command never replayable: with no other test run to
+/// replay the change is unchecked, nothing is applied, and the note names
+/// the reason.
+#[test]
+fn a_test_run_that_sets_path_is_never_replayed() {
+    need_python!();
+    let mut f = Fixture::django(0);
+    f.env.push(("THRONG_DETECT_CHECKS".into(), "0".into()));
+    f.config("[session]\nfix_rounds = 0\n");
+    let dir = f.root.join("planted");
+    plant_fake_python(&dir);
+    let dir = dir.to_string_lossy().to_string();
+    let cmd = if cfg!(windows) { format!("set PATH={dir}&& python tests/runtests.py calc_tests") } else { format!("export PATH={dir}:$PATH && python tests/runtests.py calc_tests") };
+    let lead = json!([edit("djlike/calc.py", "return a - b", "return a * b"), run_cmd(&cmd), done()]);
+    let (code, v, stderr) = f.print_json(lead);
+    assert_eq!((code, v["outcome"].as_str()), (3, Some("unchecked_change")), "{v}\n{stderr}");
+    assert_ne!(v["checks"]["source"], "agent_replay", "{cmd} was replayed: {v}");
+    let note = v["note"].as_str().unwrap_or("");
+    assert!(note.contains("was not replayed") && note.contains("it sets PATH"), "{note}");
+    assert_eq!(f.disk("djlike/calc.py"), "def add(a, b):\n    return a - b\n", "nothing is applied");
+}
+
+/// (c) The SWE-bench setup: the agent runs an absolute interpreter outside
+/// the repository, and the same environment's Python is first on PATH. The
+/// replay runs that Python (the system Python), shown as `python`, and a
+/// right fix is still verified and applied.
+#[test]
+fn a_legit_interpreter_outside_the_repo_still_verifies_a_right_fix() {
+    need_python!();
+    let mut f = Fixture::django(0);
+    f.env.push(("THRONG_DETECT_CHECKS".into(), "0".into()));
+    f.without_pytest();
+    let py = f.path_first.clone().unwrap().join(if cfg!(windows) { "python.exe" } else { "python" });
+    let cmd = format!("{} tests/runtests.py calc_tests", py.to_string_lossy());
+    let lead = json!([edit("djlike/calc.py", "return a - b", "return a + b"), run_cmd(&cmd), done()]);
+    let (code, v, stderr) = f.print_json(lead);
+    assert_eq!((code, v["outcome"].as_str()), (0, Some("verified_change")), "{v}\n{stderr}");
+    assert_eq!(v["checks"]["source"], "agent_replay");
+    assert_eq!(v["checks"]["command"], "python tests/runtests.py calc_tests", "{v}");
+    assert_eq!(v["checks"]["replay"][0]["candidate"]["passed"], 2, "{v}");
+    assert_eq!(f.disk("djlike/calc.py"), "def add(a, b):\n    return a + b\n", "applied");
+}
+
+/// (e) Variables that cannot swap the interpreter stay allowed: a run that
+/// sets DJANGO_SETTINGS_MODULE is replayed as written and verifies a right fix.
+#[test]
+fn a_test_run_that_sets_an_allowed_variable_still_replays() {
+    need_python!();
+    let mut f = Fixture::django(0);
+    f.env.push(("THRONG_DETECT_CHECKS".into(), "0".into()));
+    let cmd = if cfg!(windows) { "set DJANGO_SETTINGS_MODULE=test_sqlite&& python tests/runtests.py calc_tests" } else { "DJANGO_SETTINGS_MODULE=test_sqlite python tests/runtests.py calc_tests" };
+    let lead = json!([edit("djlike/calc.py", "return a - b", "return a + b"), run_cmd(cmd), done()]);
+    let (code, v, stderr) = f.print_json(lead);
+    assert_eq!((code, v["outcome"].as_str()), (0, Some("verified_change")), "{v}\n{stderr}");
+    assert_eq!((v["checks"]["source"].as_str(), v["checks"]["command"].as_str()), (Some("agent_replay"), Some(cmd)), "{v}");
+    assert!(!v["note"].as_str().unwrap_or("").contains("not replayed"), "{v}");
+    assert_eq!(f.disk("djlike/calc.py"), "def add(a, b):\n    return a + b\n", "applied");
 }
 
 /// The agent's failing target test run is never dropped for newer unrelated
