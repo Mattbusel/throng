@@ -84,6 +84,8 @@ export type Item =
       verified: boolean | null;
       outcome: string | null;
       note: string | null;
+      /** The verdict's `checks.source`: agent_replay when the evidence was the agent's own test run. */
+      checkSource?: string | null;
     }
   | { k: "check"; id: number; check: CheckBrief; source: string }
   | { k: "ask"; id: number; ask: string; question: string; options: string[]; permission: string | null; answer: string | null }
@@ -381,6 +383,7 @@ class SessionModel {
       if (verified !== null) set.verified = verified;
       set.outcome = v?.outcome ?? null;
       set.note = v?.note ?? null;
+      set.checkSource = v?.checks?.source ?? null;
       if (set.state === "pending") {
         for (const it of this.items) if (it.k === "changes" && it.state === "pending") it.state = "carried";
         void this.refreshPending(set);

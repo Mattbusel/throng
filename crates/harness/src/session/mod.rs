@@ -326,7 +326,7 @@ struct CheckMeta {
 }
 
 /// The start of the message a lead gets when no check could run on its
-/// change and it has run no passing test command to replay.
+/// change and it has run no test command to replay.
 pub const NO_CHECK_ROUND: &str = "[throng] No check could run on your change";
 
 /// A profile's command line ("" when the project has no such profile).
@@ -1304,7 +1304,7 @@ impl Session {
                                 asked_for_tests = true;
                                 fixes_left -= 1;
                                 let why = why.split(". Set your test command").next().unwrap_or(&why).to_string();
-                                self.push_msg(Message::user(format!("{NO_CHECK_ROUND} ({why}). Run the project's own tests that cover your change with the run tool; throng re-runs your passing test commands on the final change to verify it. Then end your turn.")));
+                                self.push_msg(Message::user(format!("{NO_CHECK_ROUND} ({why}). Run the project's existing tests that cover your change with the run tool (a test you add only counts beside existing ones); throng re-runs your test commands on the final change to verify it. Then end your turn.")));
                                 check_meta = Some(meta);
                                 continue;
                             }
@@ -1557,17 +1557,27 @@ impl Session {
                 out.verified = Some(false);
             }
         }
+        let stale = matches!((&last_check, out.stopped.is_some()), (Some(c), true) if !throng_engine::tree::hex(&ws.id()).starts_with(&c.state_id));
+        // Verified mode writes a change to the files only when its verdict is
+        // verified_change. The check's allowance for failures that were there
+        // before the change shapes the fix rounds above, never this decision:
+        // anything else stays pending (`/apply`, `throng --resume <id>`).
         if self.mode() == Mode::Verified && out.verified == Some(true) && !out.pending.is_empty() {
-            match self.apply_inner().await {
-                Ok(files) => out.applied = files,
-                Err(e) => self.notice("warn", format!("verified, but not applied: {e:#}")),
+            let v = self.turn_verdict(&out, last_check.as_ref(), stale, &tally0, t_start.elapsed().as_millis() as u64, check_meta.as_ref(), true);
+            if v.outcome == verdict::Outcome::VerifiedChange {
+                match self.apply_inner().await {
+                    Ok(files) => out.applied = files,
+                    Err(e) => self.notice("warn", format!("verified, but not applied: {e:#}")),
+                }
+                out.pending = self.pending();
+            } else {
+                let why = v.note.clone().unwrap_or_else(|| v.outcome.words().to_string());
+                self.notice("warn", format!("not applied ({why}): the change stays pending; /apply writes it anyway"));
             }
-            out.pending = self.pending();
         }
         self.persist_pending();
         out.cost_usd = self.inner.st.lock().ledger.usd() - cost0;
-        let stale = matches!((&last_check, out.stopped.is_some()), (Some(c), true) if !throng_engine::tree::hex(&ws.id()).starts_with(&c.state_id));
-        let v = self.turn_verdict(&out, last_check.as_ref(), stale, &tally0, t_start.elapsed().as_millis() as u64, check_meta.as_ref());
+        let v = self.turn_verdict(&out, last_check.as_ref(), stale, &tally0, t_start.elapsed().as_millis() as u64, check_meta.as_ref(), false);
         // The legacy flag says what the verdict says: true only for a verified
         // change (a README edit beside failing tests is not one). Still null
         // when the turn changed nothing.
@@ -1580,8 +1590,19 @@ impl Session {
 
     /// The verdict of a finished turn: outcome and exit code from what the
     /// turn changed and what the checks found, plus files, checks and cost.
+    /// `as_if_applied`: the verdict the change would get once written to the
+    /// files (verified mode asks it before applying).
     #[allow(clippy::too_many_arguments)]
-    fn turn_verdict(&self, out: &TurnOutcome, final_check: Option<&CheckBrief>, final_stale: bool, tally0: &cost::Tally, duration_ms: u64, meta: Option<&CheckMeta>) -> verdict::Verdict {
+    fn turn_verdict(
+        &self,
+        out: &TurnOutcome,
+        final_check: Option<&CheckBrief>,
+        final_stale: bool,
+        tally0: &cost::Tally,
+        duration_ms: u64,
+        meta: Option<&CheckMeta>,
+        as_if_applied: bool,
+    ) -> verdict::Verdict {
         let (project, lead_check, spent) = {
             let st = self.inner.st.lock();
             (st.project.clone(), st.lead_check.clone(), st.ledger.total.since(tally0))
@@ -1605,19 +1626,36 @@ impl Session {
         }
         .or_else(|| lead_unavailable.as_ref().map(|t| format!("the check `{default_cmd}` could not run: {t} is not installed. {}", verdict::CONFIGURE_HINT)));
         let replayed = final_check.is_some() && meta.is_some_and(|m| m.source == verdict::SOURCE_REPLAY);
+        let applied = !out.applied.is_empty() || as_if_applied;
         let facts = verdict::TurnFacts {
             mode: self.mode(),
             error: out.stopped.as_deref().is_some_and(|s| s.starts_with("error")),
             files: files.clone(),
-            applied: !out.applied.is_empty(),
-            has_check: !project.profiles.is_empty() || replayed,
+            // The checks decide first; whether the change is in the files comes after.
+            applied: true,
+            has_check: project.has_main_check() || replayed,
             final_check,
             final_stale,
             lead_check: lead_check.as_ref(),
             stopped: out.stopped.as_deref(),
             unavailable: unavailable_note.as_deref(),
         };
-        let (outcome, mut note) = verdict::decide(&facts);
+        let (mut outcome, mut note) = verdict::decide(&facts);
+        // A replay of tests that are all new in the change (none ran on the
+        // untouched repository) does not verify it alone: only kept
+        // independent proof tests that pass do.
+        if outcome == verdict::Outcome::VerifiedChange && replayed && !meta.is_some_and(|m| m.replay.iter().any(|r| r.base_tests)) {
+            let proven = matches!(&out.proof, Some((crate::proof::Status::Pass, r)) if !r.kept.is_empty());
+            if !proven {
+                outcome = verdict::Outcome::UncheckedChange;
+                note = Some(format!("{}. {}", verdict::NOTE_NEW_TESTS_ONLY, verdict::CONFIGURE_HINT));
+            }
+        }
+        // Exit 0 means the change is in the files: one that stayed pending is not verified.
+        if outcome == verdict::Outcome::VerifiedChange && !applied && facts.mode != Mode::Plan {
+            outcome = verdict::Outcome::NotVerified;
+            note = Some(if facts.mode == Mode::Ask { verdict::NOTE_ASK_PENDING } else { verdict::NOTE_NOT_APPLIED }.into());
+        }
         if let (true, Some(m), Some(c)) = (replayed && outcome == verdict::Outcome::NotVerified && !final_stale, meta, final_check) {
             let failing: Vec<verdict::ReplayRun> = m.replay.iter().filter(|r| !r.candidate.passes()).cloned().collect();
             if !failing.is_empty() && c.units.iter().any(|u| !u.ok) {
@@ -1660,9 +1698,9 @@ impl Session {
 
     /// The hand-back check of `ws`: the repository's configured check, else the
     /// detected one. When the detected check cannot run (its tool or module is
-    /// missing) or there is none, the lead's own passing test runs are
-    /// replayed in the engine's build slot instead (`replay`). `(None, meta)`:
-    /// nothing could run, and `meta.note` says why (None: no check at all).
+    /// missing) or there is none, the lead's own test runs (passing or not)
+    /// are replayed in the engine's build slot instead (`replay`). `(None,
+    /// meta)`: nothing could run, and `meta.note` says why (None: no check).
     async fn final_check(&self, project: &Arc<Project>, ws: &WorkspaceState) -> Result<(Option<throng_engine::CheckResult>, CheckMeta)> {
         let profile = project.default_profile().to_string();
         let mut meta = CheckMeta { source: verdict::SOURCE_DETECTED, command: profile_command(project, &profile), ..Default::default() };
@@ -1682,10 +1720,16 @@ impl Session {
         }
         let commands = replay::pick(&self.inner.st.lock().agent_runs);
         if commands.is_empty() {
-            let none = "and the agent ran no passing test command to replay";
+            let none = "and the agent ran no test command to replay";
             meta.note = match &meta.unavailable {
                 Some(tool) => Some(format!("the check `{}` could not run: {tool} is not installed, {none}. {}", meta.command, verdict::CONFIGURE_HINT)),
-                None => throng_engine::detect::large_suite(&project.base.root).map(|why| format!("{why}, {none}. {}", verdict::CONFIGURE_HINT)),
+                None => throng_engine::detect::large_suite(&project.base.root).map(|why| format!("{why}, {none}. {}", verdict::CONFIGURE_HINT)).or_else(|| {
+                    // Only lint, build or typecheck profiles: none of them is a test, and none stands in for one.
+                    (!project.profiles.is_empty() && !project.has_main_check()).then(|| {
+                        let names = project.profiles.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ");
+                        format!("the repository's checks ({names}) run no tests, {none}. {}", verdict::CONFIGURE_HINT)
+                    })
+                }),
             };
             return Ok((None, meta));
         }

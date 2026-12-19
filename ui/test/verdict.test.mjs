@@ -40,6 +40,13 @@ test("only verified_change is verified", () => {
   assert.equal(m.changesBadge(false, "unchecked_change", null, false).text, "No check ran");
 });
 
+test("a change verified by replaying the agent's own test run never says 'your tests'", () => {
+  const b = m.changesBadge(true, "verified_change", green, false, "agent_replay");
+  assert.deepEqual(b, { cls: "ok", text: "Verified by your agent's test run" });
+  assert.equal(m.changesBadge(true, "verified_change", green, false, "configured").text, "Verified by your tests");
+  assert.equal(m.changesBadge(false, "unchecked_change", green, false, "agent_replay").text, "No check ran");
+});
+
 test("without a verdict (an older throng) only a check that passed outright counts", () => {
   assert.equal(m.turnVerified(null, { verified: true, check: preexisting }), false);
   assert.equal(m.turnVerified(null, { verified: true, check: green }), true);

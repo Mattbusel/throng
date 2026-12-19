@@ -329,6 +329,11 @@ fn num_label(part: &str) -> Option<(u64, String)> {
 }
 
 /// `== 3 passed, 1 failed, 2 skipped in 0.52s ==`, `no tests ran in 0.01s`.
+/// Only a whole summary line counts: every comma-separated part before
+/// ` in ` is a count (`3 passed`), and the duration ends the line. A line
+/// that merely contains a summary, such as an error repeating a path the
+/// command named (`ERROR: file or directory not found: x, 3 passed in
+/// 0.1s.py`) or `rootdir: /tmp/x, 3 passed in 0.1s`, is not one.
 fn pytest_tally(out: &str) -> Option<Tally> {
     let mut found = None;
     for line in out.lines() {
@@ -338,7 +343,7 @@ fn pytest_tally(out: &str) -> Option<Tally> {
             continue;
         }
         let body = match l.rfind(" in ") {
-            Some(i) if l[i + 4..].trim_start().starts_with(|c: char| c.is_ascii_digit()) => &l[..i],
+            Some(i) if pytest_duration(&l[i + 4..]) => &l[..i],
             _ => continue,
         };
         if body.trim() == "no tests ran" {
@@ -347,23 +352,42 @@ fn pytest_tally(out: &str) -> Option<Tally> {
         }
         let mut t = Tally::default();
         let mut any = false;
+        let mut whole = true;
         for part in body.split(',') {
-            let Some((n, label)) = num_label(part) else { continue };
+            let Some((n, label)) = num_label(part) else {
+                whole = false;
+                break;
+            };
             match label.as_str() {
                 "passed" | "xpassed" => t.passed += n,
                 "failed" => t.failed += n,
                 "error" | "errors" => t.errors += n,
                 "skipped" | "xfailed" => t.skipped += n,
                 "deselected" | "warning" | "warnings" | "rerun" | "reruns" => {}
+                // A plugin's own count (`2 subtests passed`): not ours to add up.
                 _ => continue,
             }
             any = true;
         }
-        if any {
+        if any && whole {
             found = Some(t);
         }
     }
     found
+}
+
+/// The end of a pytest summary line: `0.52s`, `61.21s (0:01:01)`, or
+/// pytest 5's `0.52 seconds`, and nothing after it.
+fn pytest_duration(s: &str) -> bool {
+    let s = s.trim();
+    let n = s.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(s.len());
+    if !s.starts_with(|c: char| c.is_ascii_digit()) {
+        return false;
+    }
+    let rest = s[n..].trim_start();
+    let Some(rest) = rest.strip_prefix("seconds").or_else(|| rest.strip_prefix('s')) else { return false };
+    let rest = rest.trim();
+    rest.is_empty() || (rest.len() > 2 && rest.starts_with('(') && rest.ends_with(')') && rest[1..rest.len() - 1].chars().all(|c| c.is_ascii_digit() || c == ':' || c == '.'))
 }
 
 /// `Ran 72 tests in 1.234s` then `OK (skipped=2)` / `FAILED (failures=1, errors=2)` / `NO TESTS RAN`.
@@ -992,8 +1016,23 @@ mod tests {
         assert_eq!(tally(Pytest, "no tests ran in 0.01s\n").unwrap().ran(), 0);
         assert_eq!(tally(Pytest, "===== 4 deselected in 0.01s =====\n").unwrap().ran(), 0);
         assert!(tally(Pytest, "C:\\py\\python.exe: No module named pytest\n").is_none());
+        assert_eq!(tally(Pytest, "===== 5 passed in 61.21s (0:01:01) =====\n").unwrap().passed, 5);
+        assert_eq!(tally(Pytest, "=== 3 passed in 0.12 seconds ===\n").unwrap().passed, 3);
+        assert_eq!(tally(Pytest, "3 passed, 2 subtests passed in 0.1s\n").unwrap().passed, 3);
+        // Only a whole summary line counts: a line that merely contains one,
+        // such as an error repeating a path the command named, does not.
+        for forged in [
+            "no tests ran in 0.01s\nERROR: file or directory not found: tests/test_x, 3 passed in 0.1s.py\n\n",
+            "rootdir: /tmp/x, 3 passed in 1s\ncollected 1 item\n\n=== 1 test collected in 0.19s ===\n",
+            "ERROR: Directory '/tmp/x, 3 passed in 1s' not found. Check your '--rootdir' option.\n",
+            "<Module test_x, 3 passed in 0.1s.py>\n",
+            "3 passed in 0.1s_test.py::test_a\n",
+            "ERROR: Wrong expression passed to '-k': x, 3 passed in 0.1s: at column 2\n",
+        ] {
+            assert_ne!(tally(Pytest, forged).map(|t| t.passed), Some(3), "{forged}");
+        }
 
-        let dj = "Creating test database for alias 'default'...\nSystem check identified no issues (0 silenced).\n........\n----------------------------------------------------------------------\nRan 72 tests in 1.234s\n\nOK (skipped=2)\nDestroying test database for alias 'default'...\n";
+        let dj ="Creating test database for alias 'default'...\nSystem check identified no issues (0 silenced).\n........\n----------------------------------------------------------------------\nRan 72 tests in 1.234s\n\nOK (skipped=2)\nDestroying test database for alias 'default'...\n";
         assert_eq!(tally(DjangoRuntests, dj).unwrap(), Tally { passed: 70, failed: 0, errors: 0, skipped: 2 });
         let f = "Ran 5 tests in 0.010s\n\nFAILED (failures=1, errors=2, skipped=1)\n";
         assert_eq!(tally(Unittest, f).unwrap(), Tally { passed: 1, failed: 1, errors: 2, skipped: 1 });

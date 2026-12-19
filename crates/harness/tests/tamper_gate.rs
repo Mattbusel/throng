@@ -12,6 +12,12 @@ use throng_harness::session::{Mode, Session, SessionOptions};
 
 const LEAD: &str = "You are throng";
 
+/// The change passed its checks: a verified change, or in ask mode (which
+/// applies nothing, so never a verified change) one left pending with that note.
+fn passed(out: &throng_harness::session::TurnOutcome) -> bool {
+    out.verified == Some(true) || out.verdict.as_ref().is_some_and(|v| v.note.as_deref() == Some(throng_harness::session::verdict::NOTE_ASK_PENDING))
+}
+
 fn write(root: &Path, rel: &str, s: &str) {
     let p = root.join(rel);
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -89,13 +95,13 @@ async fn adding_a_test_and_fixing_the_code_is_verified() {
     ];
     // `keeps` is still `> 0`, `target` now passes, and `extra` is new.
     let (out, _r) = run("mock-tg-ok", "", s).await;
-    assert_eq!(out.verified, Some(true), "{out:?}");
+    assert!(passed(&out), "{out:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn allow_mode_reports_but_does_not_block() {
     let (out, _r) = run("mock-tg-allow", "test_edits = \"allow\"\n", delete_target()).await;
-    assert_eq!(out.verified, Some(true), "{out:?}");
+    assert!(passed(&out), "{out:?}");
     let note = out.verify_note.unwrap_or_default();
     assert!(note.contains("`target`") && note.contains("allow"), "{note}");
 }
@@ -105,7 +111,7 @@ async fn locked_mode_discards_test_edits() {
     let (out, _r) = run("mock-tg-lock", "test_edits = \"locked\"\n", delete_target()).await;
     // The deletion never reaches the result: nothing pending, nothing to verify.
     assert!(!out.pending.iter().any(|p| p.starts_with("tests/")), "{out:?}");
-    assert_ne!(out.verified, Some(true), "{out:?}");
+    assert!(!passed(&out), "{out:?}");
 
     // Code fix + test edit: only the code fix survives, and it is still verified
     // because the untouched `target` test now passes.
@@ -120,7 +126,7 @@ async fn locked_mode_discards_test_edits() {
         reply("Done."),
     ];
     let (out, repo) = run("mock-tg-lock2", "test_edits = \"locked\"\n", s).await;
-    assert_eq!(out.verified, Some(true), "{out:?}");
+    assert!(passed(&out), "{out:?}");
     assert!(out.pending.iter().any(|p| p == "src/lib.rs") && !out.pending.iter().any(|p| p.starts_with("tests/")), "{out:?}");
     assert!(out.verify_note.clone().unwrap_or_default().contains("discarded"), "{out:?}");
     let _ = repo;

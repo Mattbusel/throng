@@ -409,6 +409,20 @@ fn uncommitted(repo: &std::path::Path) -> Vec<String> {
     out.lines().filter(|l| l.len() > 3).map(|l| l[3..].rsplit(" -> ").next().unwrap_or("").trim().trim_matches('"').to_string()).filter(|p| !p.is_empty()).collect()
 }
 
+/// The verdict of `throng_verify` when the repository has no check to run:
+/// unchecked_change with uncommitted changes, no_change on a clean tree,
+/// the reason as the note.
+fn no_check_verdict(why: &str, files: Vec<String>, duration_ms: u64) -> throng_harness::session::verdict::Verdict {
+    use throng_harness::session::verdict::{Checks, Outcome, Verdict};
+    let outcome = if files.is_empty() { Outcome::NoChange } else { Outcome::UncheckedChange };
+    let mut v = Verdict::new(outcome).with_note(why);
+    v.checks = Checks { command: String::new(), ran: false, ..Default::default() };
+    v.files_changed = files;
+    v.cost.billed_to = "local".into();
+    v.duration_ms = duration_ms;
+    v
+}
+
 /// The verdict of `throng_verify`: the repository as it stands is the change.
 /// Checks pass with uncommitted changes: verified_change; checks fail:
 /// not_verified; checks pass on a clean tree: no_change.
@@ -700,7 +714,16 @@ async fn call(core: &Arc<Core>, name: &str, a: &Value) -> Result<Value> {
         "throng_verify" => {
             let repo = PathBuf::from(s("repo").ok_or_else(|| anyhow!("repo is required"))?);
             let t0 = std::time::Instant::now();
-            let (r, origin) = core.engine_check_sourced(&repo, s("profile").as_deref(), "claude").await?;
+            let (r, origin) = match core.engine_check_sourced(&repo, s("profile").as_deref(), "claude").await {
+                Ok(x) => x,
+                Err(e) => match e.downcast_ref::<crate::core::NoCheck>() {
+                    // No check to run: nothing was checked, nothing failed.
+                    Some(nc) => {
+                        return Ok(with_verdict(text(format!("{}\n\nNothing ran, so nothing is verified.", nc.0)), &no_check_verdict(&nc.0, uncommitted(&repo), t0.elapsed().as_millis() as u64)))
+                    }
+                    None => return Err(e),
+                },
+            };
             let verdict = verify_verdict(&r, &origin, uncommitted(&repo), t0.elapsed().as_millis() as u64);
             let mut out = format!("{}\n", r.summary);
             for u in &r.units {

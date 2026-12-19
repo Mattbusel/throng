@@ -913,6 +913,11 @@ impl Core {
         let project = self.engine.open_project(&base, &name)?;
         self.engine.ensure_ready(&project).await?;
         let st = throng_engine::tree::WorkspaceState::new(project.base.clone());
+        if profile.is_none() {
+            if let Some(why) = project.no_check_reason() {
+                return Err(NoCheck(why).into());
+            }
+        }
         let prof = profile.unwrap_or(project.default_profile()).to_string();
         let r = self.engine.check_accept(&project, &st, &prof, agent, throng_engine::Priority::Blocking).await?;
         Ok((project, r))
@@ -959,6 +964,22 @@ impl Core {
         })
     }
 }
+
+/// No profile was asked for and the repository has no main check (a Python
+/// suite too large to run on every change, or only lint/build checks): the
+/// reason, e.g. "no check: the suite is too large to run on every change;
+/// set [check.test] in throng.toml". `throng check` exits 3 with it, and
+/// `throng_verify` reports the change unchecked.
+#[derive(Clone, Debug)]
+pub struct NoCheck(pub String);
+
+impl std::fmt::Display for NoCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NoCheck {}
 
 /// Where a check came from, for `throng check --json` and `throng_verify`.
 #[derive(Clone, Debug)]

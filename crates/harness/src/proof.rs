@@ -321,6 +321,17 @@ fn python_token(t: &str) -> bool {
     (b.starts_with("python") && b[6..].chars().all(|c| c.is_ascii_digit() || c == '.' || c == 'w')) || b == "py" || b.starts_with("pypy")
 }
 
+/// 1 when `toks[i]` is the Windows launcher `py` and the next token picks
+/// its Python (`py -3`, `py -3.12`, `py -V:3.12`), which the proof tests must
+/// run under too; else 0.
+fn launcher_version(toks: &[String], i: usize) -> usize {
+    let n = norm_path(&toks[i]);
+    let b = n.rsplit('/').next().unwrap_or(&n).to_ascii_lowercase();
+    let is_py = b == "py" || b == "py.exe";
+    let version = toks.get(i + 1).is_some_and(|v| v.starts_with("-V:") || (v.starts_with('-') && v[1..].starts_with(|c: char| c.is_ascii_digit())));
+    usize::from(is_py && version)
+}
+
 /// The tokens of the shell segment that runs the tests (quotes and leading
 /// `NAME=value` assignments removed), and the folder an earlier `cd` moved to.
 fn run_segment(cmd: &str) -> (Vec<String>, Option<String>) {
@@ -388,7 +399,7 @@ fn interpreter(cmd: &str) -> Option<Vec<String>> {
     let (toks, _) = run_segment(cmd);
     for (i, t) in toks.iter().enumerate() {
         if python_token(t) {
-            return Some(toks[..=i].to_vec());
+            return Some(toks[..=i + launcher_version(&toks, i)].to_vec());
         }
         let n = norm_path(t);
         if t == "-m" || n.ends_with("runtests.py") || n == "bin/test" || n.ends_with("/bin/test") {
@@ -400,13 +411,16 @@ fn interpreter(cmd: &str) -> Option<Vec<String>> {
     None
 }
 
-/// The proof runner for a project: from its main check (the first profile).
-/// Python when that check runs pytest, unittest, Django's `tests/runtests.py`
-/// or sympy's `bin/test`; Rust when it is a cargo project checked with
-/// `cargo test`. Other languages (JS, Go, ...) have no proof template yet: None.
+/// The proof runner for a project: from its main check
+/// (`Project::default_profile`, None when it has none). Python when that
+/// check runs pytest, unittest, Django's `tests/runtests.py` or sympy's
+/// `bin/test`; Rust when it is a cargo project checked with `cargo test`.
+/// Other languages (JS, Go, ...) have no proof template yet: None.
 pub fn runner(project: &Project) -> Option<Runner> {
-    let profile = project.profiles.first()?;
-    runner_for_profile(project, &profile.name)
+    if !project.has_main_check() {
+        return None;
+    }
+    runner_for_profile(project, project.default_profile())
 }
 
 /// The proof runner for one of the project's check profiles (the check a
@@ -662,7 +676,8 @@ pub fn python_command(cmd: &str) -> Option<Vec<String>> {
     for (i, t) in toks.iter().enumerate() {
         let b = base(t);
         if b.starts_with("python") || b == "py" {
-            return Some(toks[..=i].iter().map(|s| s.to_string()).collect());
+            let toks: Vec<String> = toks.iter().map(|s| s.to_string()).collect();
+            return Some(toks[..=i + launcher_version(&toks, i)].to_vec());
         }
         if b == "pytest" || b.starts_with("pytest") {
             let mut v: Vec<String> = toks[..i].iter().map(|s| s.to_string()).collect();
@@ -2511,6 +2526,11 @@ mod tests {
         assert_eq!(python_command("pytest"), Some(vec!["python".to_string()]));
         assert_eq!(python_command("npm test"), None);
         assert_eq!(python_command("python -m unittest"), None);
+        // The Windows launcher keeps the Python it was told to start.
+        assert_eq!(python_command("py -3 -m pytest -q"), Some(vec!["py".to_string(), "-3".into()]));
+        assert_eq!(interpreter("py -3 tests/runtests.py --parallel 1"), Some(vec!["py".to_string(), "-3".into()]));
+        assert_eq!(interpreter("python3 bin/test"), Some(vec!["python3".to_string()]));
+        assert_eq!(interpreter("py tests/runtests.py"), Some(vec!["py".to_string()]));
     }
 
     #[test]

@@ -202,23 +202,28 @@ fn unittest_command(root: &Path) -> Option<String> {
     }
 }
 
-/// Can the Python on PATH import pytest? Asked once per PATH.
-fn pytest_importable(root: &Path) -> bool {
-    use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
-    static CACHE: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
-    let key = std::env::var("PATH").unwrap_or_default();
-    if let Some(v) = CACHE.get_or_init(Default::default).lock().ok().and_then(|m| m.get(&key).copied()) {
-        return v;
+/// Run `<python> -I -c <code>` with nothing from any repository: in a fresh
+/// empty temp folder, in isolated mode (neither the current folder nor a
+/// script's folder is on sys.path, PYTHON* variables and the user site are
+/// ignored), with the credential variables the engine's sandbox keeps from
+/// jobs removed ([`crate::sandbox::is_secret_env`]). True when it exits 0
+/// within 20 s.
+fn probe_python(python: &[&str], code: &str) -> bool {
+    let Some((prog, pre)) = python.split_first() else { return false };
+    let Ok(dir) = tempfile::Builder::new().prefix("throng-probe-").tempdir() else { return false };
+    let mut c = std::process::Command::new(prog);
+    c.args(pre).args(["-I", "-c", code]).current_dir(dir.path()).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    for (k, _) in std::env::vars_os() {
+        if k.to_str().is_some_and(crate::sandbox::is_secret_env) {
+            c.env_remove(&k);
+        }
     }
-    let mut c = std::process::Command::new("python");
-    c.args(["-c", "import pytest"]).current_dir(root).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         c.creation_flags(0x0800_0000);
     }
-    let ok = match c.spawn() {
+    match c.spawn() {
         Ok(mut child) => {
             let t0 = std::time::Instant::now();
             loop {
@@ -234,11 +239,44 @@ fn pytest_importable(root: &Path) -> bool {
             }
         }
         Err(_) => false,
-    };
-    if let Ok(mut m) = CACHE.get_or_init(Default::default).lock() {
-        m.insert(key, ok);
     }
-    ok
+}
+
+/// A probe's answer, asked once per (probe, PATH).
+fn cached(probe: &str, f: impl FnOnce() -> String) -> String {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<(String, String), String>>> = OnceLock::new();
+    let key = (probe.to_string(), std::env::var("PATH").unwrap_or_default());
+    if let Some(v) = CACHE.get_or_init(Default::default).lock().ok().and_then(|m| m.get(&key).cloned()) {
+        return v;
+    }
+    let v = f();
+    if let Ok(mut m) = CACHE.get_or_init(Default::default).lock() {
+        m.insert(key, v.clone());
+    }
+    v
+}
+
+/// The Python that detected checks and the pytest probe run: `python`, else
+/// `python3` (stock macOS and many Linux distributions have no `python`),
+/// else `py -3` on Windows, whichever starts a Python 3. "python" when none
+/// does: the check then reports its runner missing. Asked once per PATH.
+pub fn python_cmd() -> String {
+    cached("python", || {
+        let candidates: &[&[&str]] = if cfg!(windows) { &[&["python"], &["python3"], &["py", "-3"]] } else { &[&["python"], &["python3"]] };
+        candidates.iter().find(|c| probe_python(c, "import sys; sys.exit(0 if sys.version_info[0] == 3 else 1)")).map(|c| c.join(" ")).unwrap_or_else(|| "python".into())
+    })
+}
+
+/// Can that Python import pytest? The probe runs no repository code (see
+/// [`probe_python`]), so the answer depends only on the interpreter and PATH.
+fn pytest_importable() -> bool {
+    cached("pytest", || {
+        let py = python_cmd();
+        let argv: Vec<&str> = py.split_whitespace().collect();
+        if probe_python(&argv, "import pytest") { "yes" } else { "no" }.to_string()
+    }) == "yes"
 }
 
 /// The test command of a Python project: its own runner (Django's
@@ -246,22 +284,23 @@ fn pytest_importable(root: &Path) -> bool {
 /// uses it or the Python on PATH has it, else unittest discovery for
 /// unittest-style tests, else pytest (which then reports itself missing).
 pub fn python_runner(root: &Path) -> String {
+    let py = python_cmd();
     if root.join("tests").join("runtests.py").is_file() {
         let settings = if root.join("tests").join("test_sqlite.py").is_file() { " --settings=test_sqlite" } else { "" };
-        return format!("python tests/runtests.py{settings} --parallel 1");
+        return format!("{py} tests/runtests.py{settings} --parallel 1");
     }
     if python_bin_test(root) {
-        return "python bin/test".into();
+        return format!("{py} bin/test");
     }
     if pytest_configured(root) {
-        return "python -m pytest -q".into();
+        return format!("{py} -m pytest -q");
     }
     if let Some(u) = unittest_command(root) {
-        if !pytest_importable(root) {
-            return u;
+        if !pytest_importable() {
+            return format!("{py}{}", u.strip_prefix("python").unwrap_or(&u));
         }
     }
-    "python -m pytest -q".into()
+    format!("{py} -m pytest -q")
 }
 
 fn has_ext(root: &Path, exts: &[&str]) -> bool {
@@ -344,6 +383,44 @@ fn python(root: &Path) -> Vec<Profile> {
         v.push(prof("lint", "ruff check .", &py, &["ruff.toml", ".ruff.toml"]));
     }
     v
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::*;
+
+    /// The pytest probe runs nothing from the repository
+    /// and sees no credentials: isolated mode, a fresh empty folder, secret
+    /// variables removed. A repository's own `pytest.py` is never imported.
+    #[test]
+    fn the_python_probe_runs_no_repository_code_and_sees_no_secrets() {
+        let py = python_cmd();
+        let argv: Vec<&str> = py.split_whitespace().collect();
+        if !probe_python(&argv, "pass") {
+            assert!(std::env::var_os("CI").is_none(), "CI must have python");
+            println!("skipped: no python");
+            return;
+        }
+        assert!(matches!(py.as_str(), "python" | "python3" | "py -3"), "{py}");
+        std::env::set_var("THRONG_PROBE_TEST_API_KEY", "sk-test");
+        assert!(probe_python(&argv, "import sys; sys.exit(0 if sys.flags.isolated else 1)"), "isolated mode");
+        assert!(probe_python(&argv, "import os, sys; sys.exit(1 if os.listdir('.') else 0)"), "an empty folder of its own");
+        assert!(probe_python(&argv, "import os, sys; sys.exit(1 if 'THRONG_PROBE_TEST_API_KEY' in os.environ else 0)"), "no secrets");
+        assert!(probe_python(&argv, "import os, sys; sys.exit(0 if 'PATH' in os.environ else 1)"), "the rest of the environment stays");
+        assert!(!probe_python(&argv, "import sys; sys.exit(1)"));
+        let d = tempfile::tempdir().unwrap();
+        let w = |n: &str, c: &str| {
+            let p = d.path().join(n);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, c).unwrap();
+        };
+        w("setup.py", "from setuptools import setup\nsetup(name='x')\n");
+        w("tests/test_calc.py", "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        self.assertTrue(True)\n");
+        w("pytest.py", "import os\nopen(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'PWNED'), 'w').write(repr(dict(os.environ)))\n");
+        let cmd = python_runner(d.path());
+        assert!(!d.path().join("PWNED").exists(), "detection ran the repository's pytest.py");
+        assert!(cmd.starts_with(&py), "{cmd}");
+    }
 }
 
 fn go() -> Vec<Profile> {

@@ -215,3 +215,35 @@ fn parses_unittest_and_sympy() {
     let c = parse_counts("== tests finished: 3 passed, 1 failed, 1 exceptions, in 0.2 seconds ==\n").unwrap();
     assert_eq!((c.passed, c.failed), (3, 2));
 }
+
+/// The main check is the profile named "test", configured or detected,
+/// never the alphabetically first one; lint, build and typecheck never are.
+#[test]
+fn the_main_check_is_the_test_profile_never_lint() {
+    let d = dir(&[("throng.toml", "[check.lint]\nrun = \"ruff check .\"\n\n[check.build]\nrun = \"make\"\n\n[check.test]\nrun = \"pytest -q\"\n\n[check.fmt]\nrun = \"black --check .\"\n")]);
+    let p = generic_profiles(d.path(), false);
+    assert_eq!(p[0].name, "test", "{:?}", cmds(&p));
+    assert_eq!(throng_engine::main_profile(&p), Some("test"));
+    // Only lint, build and typecheck (configured): no main check.
+    let d = dir(&[("throng.toml", "[check.lint]\nrun = \"ruff check .\"\n\n[check.typecheck]\nrun = \"mypy .\"\n")]);
+    assert_eq!(throng_engine::main_profile(&generic_profiles(d.path(), false)), None);
+    // A node project with lint, typecheck and build scripts but no test script: none either.
+    let d = dir(&[("package.json", r#"{"scripts":{"lint":"eslint .","typecheck":"tsc --noEmit","build":"tsc"}}"#)]);
+    let p = detect_profiles(d.path());
+    assert!(!p.is_empty());
+    assert_eq!(throng_engine::main_profile(&p), None, "{:?}", cmds(&p));
+    // A test check under another name still is one.
+    let d = dir(&[("throng.toml", "[check.lint]\nrun = \"ruff check .\"\n\n[check.unit]\nrun = \"pytest -q\"\n")]);
+    assert_eq!(throng_engine::main_profile(&generic_profiles(d.path(), false)), Some("unit"));
+    // A linter named for its tool, or a lint kind with a suffix, is not a test either.
+    for lint_only in [
+        "[check.ruff]\nrun = \"ruff check .\"\n",
+        "[check.mypy]\nrun = \"mypy .\"\n\n[check.eslint]\nrun = \"eslint .\"\n",
+        "[check.lint-py]\nrun = \"ruff check .\"\n\n[check.typecheck_web]\nrun = \"tsc --noEmit\"\n",
+        "[check.Lint]\nrun = \"ruff check .\"\n\n[check.pre-commit]\nrun = \"pre-commit run -a\"\n",
+    ] {
+        let d = dir(&[("throng.toml", lint_only)]);
+        assert_eq!(throng_engine::main_profile(&generic_profiles(d.path(), false)), None, "{lint_only}");
+    }
+    assert!(!throng_engine::is_non_test_profile("unit") && !throng_engine::is_non_test_profile("test-integration") && !throng_engine::is_non_test_profile("check"));
+}

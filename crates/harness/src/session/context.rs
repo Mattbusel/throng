@@ -305,8 +305,8 @@ pub struct PromptInputs<'a> {
 }
 
 /// What the lead is told when the repository has no check profile: its own
-/// passing test runs are replayed to verify the change (`session::replay`).
-pub const NO_CHECK_PROFILES: &str = "none (no check is configured or detected; run the project's own tests with run: throng re-runs your passing test commands on the final change to verify it)";
+/// test runs are replayed to verify the change (`session::replay`).
+pub const NO_CHECK_PROFILES: &str = "none (no check is configured or detected; run the project's own tests with run: throng re-runs your test commands on the final change to verify it)";
 
 pub fn system_prompt(i: &PromptInputs) -> String {
     let mut s = String::from(LEAD_RULES);
@@ -323,10 +323,13 @@ pub fn system_prompt(i: &PromptInputs) -> String {
     }
     let langs = languages(i.ws);
     let shell = if cfg!(windows) { "cmd.exe on Windows" } else { "sh" };
+    let names = i.project.profiles.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ");
     let checks = if i.project.profiles.is_empty() {
         NO_CHECK_PROFILES.to_string()
+    } else if !i.project.has_main_check() {
+        format!("{names} (none of them runs tests; run the project's own tests with run: throng re-runs your test commands on the final change to verify it)")
     } else {
-        format!("{} (default {})", i.project.profiles.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", "), i.project.default_profile())
+        format!("{names} (default {})", i.project.default_profile())
     };
     s.push_str(&format!(
         "\nRepository: {} ({} files; {}). Check profiles: {checks}. Commands run with {shell}.\n",

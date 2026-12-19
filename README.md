@@ -25,12 +25,12 @@ throng doctor                              # which model throng will use, and th
 throng -p "make the failing tests pass"
 ```
 
-throng edits the code, runs your tests through its engine and applies a change only after they pass. The exit code tells your script or CI what happened:
+throng edits the code, runs your tests through its engine and applies a change only after they pass. When your repository has no test command throng can run, it re-runs your agent's own test commands instead and says so ("verified by replaying your agent's test run"). The exit code tells your script or CI what happened:
 
 | Exit | Meaning |
 | --- | --- |
-| 0 | Verified: the change passed your tests and was applied |
-| 3 | Not verified, no change, or nothing was checked |
+| 0 | Verified: the change passed its checks and was applied |
+| 3 | Not verified, not applied, no change, or nothing was checked. Your files are untouched; a pending change can still be applied with `throng --resume <id>`, then `/apply` |
 | 1 | Error |
 | 2 | Usage error |
 
