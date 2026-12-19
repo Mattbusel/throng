@@ -189,6 +189,20 @@ fn an_edit_that_makes_the_check_pass_is_a_verified_change() {
 }
 
 #[test]
+fn a_change_in_a_repo_without_a_check_is_unchecked() {
+    let f = Fixture::new();
+    std::fs::remove_file(f.repo.join("throng.toml")).unwrap();
+    let edit = json!({"name": "edit_file", "args": {"path": "value.txt", "old": "broken", "new": "fixed"}});
+    let (code, r, err) = print_json(&f, json!([{"text": "", "calls": [edit]}, {"text": "Fixed value.txt."}]), &[]);
+    let v = verdict_of(&r);
+    assert_eq!((code, v["outcome"].as_str()), (3, Some("unchecked_change")), "{r}\n{err}");
+    assert_eq!(v["evidence"], "none");
+    assert_eq!(v["checks"]["ran"], false);
+    let hints: Vec<&str> = err.lines().filter(|l| l.contains("[check.test]")).collect();
+    assert_eq!(hints.len(), 1, "one line on how to add a check:\n{err}");
+}
+
+#[test]
 fn ask_mode_answer_exits_0() {
     let f = Fixture::new();
     let (code, r, err) = print_json(&f, json!([{"text": "value.txt holds the word broken."}]), &["--mode", "ask"]);
