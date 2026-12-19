@@ -1,5 +1,7 @@
 # throng for Claude Code
 
+**throng is the open-source coding agent that hands back only the changes your tests verified.**
+
 Claude says "done" on a red build. throng checks it.
 
 - `/verify` runs your build and tests through throng's cached engine and reports the real result.

@@ -1,7 +1,7 @@
 {
   "name": "throng",
   "displayName": "Throng: Multi-Agent Code Review for Claude Code & Codex",
-  "description": "Review pull requests with Claude Code and Codex in parallel. Run tests, group findings by line and recheck saved reports offline against Git.",
+  "description": "throng is the open-source coding agent that hands back only the changes your tests verified. Ask in the sidebar and apply only what passed. Review pull requests with Claude Code and Codex in parallel and recheck saved reports offline against Git.",
   "version": "0.5.20",
   "publisher": "tensorust",
   "license": "MIT",

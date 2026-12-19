@@ -1,6 +1,6 @@
 # throng: details
 
-**Intelligence infrastructure you own: a swarm of agents, one verification engine underneath.**
+**throng is the open-source coding agent that hands back only the changes your tests verified.**
 
 The labs build minds; throng builds the organization around them. Every model is a worker, your hardware is the lab, and your tests are the judge.
 

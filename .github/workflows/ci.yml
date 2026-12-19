@@ -118,6 +118,21 @@ jobs:
       # The registry's auth check: `throng acp` answers initialize with an agent or terminal auth method.
       - name: registry auth check
         run: python packaging/acp/validate.py --auth-check target/debug/throng
+  identity:
+    name: identity check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # The commit-link check needs history to tell merged commits from unmerged ones.
+          fetch-depth: 0
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: identity check tests
+        run: node --test scripts/identity-check.test.mjs
+      - name: product sentence, superseded identities, commit links
+        run: node scripts/identity-check.mjs
 
   ui:
     name: web UI
@@ -154,6 +169,8 @@ jobs:
           key: vscode-cli
       - name: throng (Linux CLI)
         run: cargo build -p throng --no-default-features --locked
+      - name: identity check (first line of throng --help, at most 12 commands)
+        run: node scripts/identity-check.mjs --help-only target/debug/throng
       - name: web UI
         working-directory: ui
         run: |
