@@ -13,7 +13,7 @@ Status: **Experimental** in 0.6.0. The protocol flow (initialize, new session, p
   - `throng: not verified. ...` The check failed. Your files were not changed, and the edits stay in throng's workspace for the next turn. In `ask` mode you can still choose **Apply anyway**; the line then names the files that were applied.
   - `throng: no change. No files were edited.` If a check ran, its result follows.
 
-  Clients can also read the outcome from the prompt response, in `_meta.throng.outcome` (`verified`, `not_verified` or `no_change`).
+  Clients can also read the outcome from the prompt response, in `_meta.throng.outcome` (`verified`, `not_verified` or `no_change`). It comes from the turn's verdict: `verified` only for a `verified_change`. `_meta.throng.verdict` carries the whole verdict (schema `throng.verdict/1`, see [DETAILS.md](DETAILS.md#exit-codes-and-the-verdict)).
 - **Modes.** Pick one in the editor's mode menu:
   - `verified` (the default).
   - `ask`: edits wait until you approve applying them, and commands that are not on the read-only list ask first.
