@@ -58,6 +58,7 @@ Done means verified. throng is the open-source coding agent that hands back only
 - Detected Python checks no longer assume a `python` command: they use `python`, else `python3`, else `py -3` on Windows (stock macOS and many Linux distributions have only `python3`), and the pytest probe uses the same interpreter.
 - `throng ci --proof` always records a `proof` gate entry with its reason: `not_run` when no change passed the check, when the repository's check has no proof template, or when the gate could not start. Before, those runs left no proof entry and exited 0. The no-template message names every runner the gate covers (pytest, unittest, Django's `tests/runtests.py`, sympy's `bin/test`, cargo test), not "Python with pytest and Rust only".
 - The desktop app and the VS Code chat say "Verified by your agent's test run", not "Verified by your tests", when the only evidence was the agent's own test run, replayed.
+- A swarm whose setup fails (for example, its repository folder is gone when it starts) reports its `error: ...` result instead of hanging: building that result locked the swarm's state twice in one statement.
 
 ### Breaking changes
 
