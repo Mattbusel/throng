@@ -833,7 +833,7 @@ mod tests {
     /// measure it (that walk alone could use the whole bound), and what is left
     /// of it never makes the run evict a folder the cap does not call for: the
     /// trash is already evicted. Before, the trash was measured first and
-    /// counted against the cap, so a run evicted a warm folder (A here) while
+    /// counted against the cap, so a run evicted a warm folder (B here) while
     /// the folders left were well under the cap.
     #[test]
     fn leftover_trash_never_evicts_a_folder_under_the_cap() {
