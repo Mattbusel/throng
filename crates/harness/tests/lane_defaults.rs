@@ -44,10 +44,10 @@ fn claude_code_aliases_have_a_200k_context_window() {
 #[test]
 fn run_resolves_auto_the_way_a_bare_throng_does() {
     let none = |_: &str| -> Option<String> { None };
-    let signed_in = LocalProviders { claude_code: true, ollama: true };
+    let signed_in = LocalProviders { claude_code: true, ollama: true, ..Default::default() };
     assert_eq!(resolve_provider("auto", &none, signed_in), "claude-code");
     assert_eq!(resolve_provider("", &none, signed_in), "claude-code");
-    assert_eq!(resolve_provider("auto", &none, LocalProviders { claude_code: false, ollama: true }), "ollama");
+    assert_eq!(resolve_provider("auto", &none, LocalProviders { claude_code: false, ollama: true, ..Default::default() }), "ollama");
     assert_eq!(resolve_provider("auto", &none, LocalProviders::default()), "ollama");
     assert_eq!(resolve_provider("Anthropic", &none, signed_in), "anthropic");
 }

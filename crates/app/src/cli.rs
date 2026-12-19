@@ -653,9 +653,9 @@ mod tests {
         let c = Cmd::try_parse_from(["throng", "--repo", ".", "--goal", "g"]).unwrap();
         assert_eq!(c.run.provider, "auto", "no --provider means auto, not ollama");
         let none = |_: &str| -> Option<String> { None };
-        let signed_in = || LocalProviders { claude_code: true, ollama: true };
+        let signed_in = || LocalProviders { claude_code: true, ollama: true, ..Default::default() };
         assert_eq!(run_provider(&c.run.provider, &none, signed_in), "claude-code");
-        assert_eq!(run_provider("auto", &none, || LocalProviders { claude_code: false, ollama: true }), "ollama");
+        assert_eq!(run_provider("auto", &none, || LocalProviders { claude_code: false, ollama: true, ..Default::default() }), "ollama");
         assert_eq!(run_provider("auto", &none, LocalProviders::default), "ollama", "nothing found: ollama, whose error names the fix");
         let key = |k: &str| (k == "OPENAI_API_KEY").then(|| "k".to_string());
         assert_eq!(run_provider("auto", &key, signed_in), "openai", "a key is an explicit choice");

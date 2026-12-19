@@ -233,7 +233,8 @@ fn no_model_prints_one_json_error_line_and_exits_1() {
     let native = if cfg!(windows) { "irm https://claude.ai/install.ps1 | iex" } else { "curl -fsSL https://claude.ai/install.sh | bash" };
     assert!(err.contains(native), "{err}");
     assert!(err.contains("throng doctor"), "{err}");
-    assert!(!err.contains("npm install"), "{err}");
+    // Claude Code's fix is its native installer, never the npm package (the Codex line may use npm).
+    assert!(!err.contains("@anthropic-ai/claude-code"), "{err}");
 }
 
 #[test]
