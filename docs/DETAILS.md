@@ -47,6 +47,10 @@ claude mcp add throng --scope user -- throng mcp
 
 `throng_verify` is useful on its own. It gives an assistant a test runner that answers instantly for code it has already seen, and it re-runs only the test binaries a change can affect.
 
+The server speaks MCP 2026-07-28 (per-request versions, `server/discover`) and the `initialize` revisions 2025-06-18, 2025-03-26 and 2024-11-05. It also offers two prompts, `verify` and `swarm`; Claude Code shows them as slash commands.
+
+**4. From Zed, JetBrains IDEs and other ACP editors.** `throng acp` is an Agent Client Protocol agent. Edits reach your files only after your tests pass, and every turn ends with one line: verified, not verified or no change. Setup is in [acp.md](acp.md).
+
 ## Make better: a swarm that learns your project
 
 Press **Make better** in the app (or type `/improve` in the terminal, or call `throng_improve`) and throng works on the project in rounds:
