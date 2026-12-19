@@ -37,7 +37,7 @@ pub const SETUP_METHOD: &str = "throng-setup";
 
 /// What `initialize` and `session/new` say when no model is usable.
 pub const NO_MODEL: &str = "throng found no model to use. Run `throng doctor` in a terminal to see what is missing, \
-or `throng --setup` to pick one: your Claude plan (Claude Code signed in), an API key, or local models with Ollama.";
+or `throng --setup` to pick one: your Claude plan (Claude Code signed in), your ChatGPT plan (Codex signed in), an API key, or local models with Ollama.";
 
 pub struct AcpArgs {
     /// Lead model for every session (`--model provider/model`); default: config, then detection.
@@ -148,7 +148,11 @@ pub async fn serve(data_dir: Option<PathBuf>, a: AcpArgs) -> anyhow::Result<i32>
 /// The `initialize` result: capabilities, identity and the terminal setup method
 /// (the registry requires an `agent` or `terminal` auth method).
 pub fn initialize_response(model_ready: bool) -> acp::InitializeResponse {
-    let description = if model_ready { "Run `throng doctor` and pick or change the model throng uses (your Claude plan, an API key, or local Ollama).".to_string() } else { NO_MODEL.to_string() };
+    let description = if model_ready {
+        "Run `throng doctor` and pick or change the model throng uses (your Claude plan, your ChatGPT plan through Codex, an API key, or local Ollama).".to_string()
+    } else {
+        NO_MODEL.to_string()
+    };
     let setup = acp::AuthMethodTerminal::new(SETUP_METHOD, "Set up a model in a terminal").description(description).args(vec!["--setup".to_string()]);
     let mut meta = acp::Meta::new();
     meta.insert("throng".into(), json!({"model_ready": model_ready, "doctor": "throng doctor"}));

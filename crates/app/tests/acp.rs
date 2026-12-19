@@ -79,7 +79,7 @@ fn agent(e: &Env, script: serde_json::Value, extra: &[&str]) -> AcpAgent {
     for k in ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENROUTER_API_KEY", "DEEPSEEK_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"] {
         cfg = cfg.env(k, "");
     }
-    cfg = cfg.env("THRONG_CLAUDE", e.home.join("no-claude").display().to_string()).env("OLLAMA_HOST", "127.0.0.1:9");
+    cfg = cfg.env("THRONG_CLAUDE", e.home.join("no-claude").display().to_string()).env("THRONG_CODEX", e.home.join("no-codex").display().to_string()).env("OLLAMA_HOST", "127.0.0.1:9");
     AcpAgent::new(cfg)
 }
 

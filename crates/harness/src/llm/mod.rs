@@ -3,6 +3,7 @@
 pub mod anthropic;
 pub mod batch;
 pub mod claude_lane;
+pub mod codex_lane;
 pub mod gemini;
 pub mod ollama;
 pub mod openai;
@@ -278,13 +279,14 @@ pub fn build_provider(cfg: &ProviderConfig) -> Result<Arc<dyn Provider>> {
         "anthropic" => Arc::new(anthropic::Anthropic::new(cfg.base_url.clone(), cfg.api_key.clone())?),
         "gemini" => Arc::new(gemini::Gemini::new(cfg.base_url.clone(), cfg.api_key.clone())?),
         "claude-code" => Arc::new(claude_lane::ClaudeCodeLane),
+        "codex" => Arc::new(codex_lane::CodexLane),
         k if presets::preset(k).is_some() => {
             let p = presets::preset(k).unwrap();
             let key = p.resolve_key(cfg.api_key.as_deref(), &|e| std::env::var(e).ok());
             let headers = p.headers.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
             Arc::new(openai::OpenAi::with_options(p.name, p.resolve_base(cfg), key, cfg.price_in.zip(cfg.price_out), headers))
         }
-        k => anyhow::bail!("unknown provider kind '{k}' (use ollama, openai, anthropic, gemini or claude-code)"),
+        k => anyhow::bail!("unknown provider kind '{k}' (use ollama, openai, anthropic, gemini, claude-code or codex)"),
     })
 }
 

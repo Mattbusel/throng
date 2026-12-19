@@ -11,6 +11,7 @@ import { ICONS } from "./views/common";
 
 const PROVIDERS: [string, string][] = [
   ["claude-code", "Claude plan"],
+  ["codex", "ChatGPT plan"],
   ["ollama", "Ollama"],
   ["anthropic", "Anthropic"],
   ["openai", "OpenAI"],
@@ -168,7 +169,7 @@ export class Composer {
       }
     });
     const listModels = async (p: string) => {
-      const needsKey = p !== "ollama" && p !== "lmstudio" && p !== "claude-code" && !(p === "anthropic" ? store.env?.keys.anthropic : p === "openai" ? store.env?.keys.openai : false);
+      const needsKey = p !== "ollama" && p !== "lmstudio" && p !== "claude-code" && p !== "codex" && !(p === "anthropic" ? store.env?.keys.anthropic : p === "openai" ? store.env?.keys.openai : false);
       const keyBox = box.querySelector<HTMLElement>(".key");
       if (keyBox) keyBox.hidden = !needsKey;
       let models: string[] = p === "ollama" ? (store.env?.ollama.models ?? []) : [];

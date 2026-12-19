@@ -49,7 +49,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// Provider kinds a model spec may start with.
-pub const KINDS: &[&str] = &["ollama", "openai", "anthropic", "gemini", "claude-code", "mock"];
+pub const KINDS: &[&str] = &["ollama", "openai", "anthropic", "gemini", "claude-code", "codex", "mock"];
 
 fn is_kind(k: &str) -> bool {
     KINDS.contains(&k) || crate::llm::preset(k).is_some() || k.starts_with("mock")
@@ -126,6 +126,8 @@ pub fn default_model(kind: &str) -> &'static str {
         "openai" => "gpt-6.2-sol",
         "gemini" => crate::llm::gemini::DEFAULT_MODEL,
         "claude-code" => "haiku",
+        // What Codex itself reports as its default model (its model catalog).
+        "codex" => crate::llm::codex_lane::default_model(),
         "ollama" => "qwen3.5:9b",
         k => crate::llm::preset(k).map(|p| p.default_model).unwrap_or(""),
     }
@@ -521,14 +523,32 @@ impl Config {
 pub struct LocalProviders {
     /// The `claude` CLI is installed and signed in (a Claude Pro/Max plan or a Console login).
     pub claude_code: bool,
+    /// The Codex CLI (or the Codex app's bundled CLI) is installed and signed
+    /// in with a ChatGPT account: a ChatGPT plan, no API key. [`probe`] only
+    /// asks Codex when detection could pick it (no key set, no signed-in
+    /// Claude Code) and leaves it false otherwise.
+    ///
+    /// [`probe`]: LocalProviders::probe
+    pub codex: bool,
     /// An Ollama server answers on OLLAMA_HOST (default 127.0.0.1:11434).
     pub ollama: bool,
 }
 
 impl LocalProviders {
+    /// What is installed and signed in. Finding Codex and asking `codex login
+    /// status` start processes, so Codex is only asked when [`detect`] could
+    /// reach it: no provider key in the environment and no signed-in Claude
+    /// Code. Otherwise every run would pay for it and never use the answer.
     pub fn probe() -> LocalProviders {
-        LocalProviders { claude_code: claude_code_signed_in(), ollama: ollama_running() }
+        let claude_code = claude_code_signed_in();
+        let codex = !claude_code && !key_set(&|k| std::env::var(k).ok()) && crate::llm::codex_lane::chatgpt_signed_in();
+        LocalProviders { claude_code, codex, ollama: ollama_running() }
     }
+}
+
+/// A provider key [`detect`] would pick is set in `env`.
+pub fn key_set(env: &dyn Fn(&str) -> Option<String>) -> bool {
+    detect(env, LocalProviders::default()).is_some()
 }
 
 /// The model throng picked and why, in words for `throng doctor` and the setup screen.
@@ -573,7 +593,8 @@ fn home_dir() -> Option<PathBuf> {
 
 /// The model to use when none is configured, from provider keys in the
 /// environment first (an explicit choice), then a signed-in Claude Code
-/// (your Claude plan, no key), then a running Ollama. None: nothing usable.
+/// (your Claude plan, no key), then Codex signed in with ChatGPT (your
+/// ChatGPT plan, no key), then a running Ollama. None: nothing usable.
 pub fn detect(env: &dyn Fn(&str) -> Option<String>, local: LocalProviders) -> Option<Detected> {
     let set = |v: &str| env(v).map(|s| !s.trim().is_empty()).unwrap_or(false);
     let hit = |kind: &str, reason: String| Some(Detected { spec: ModelSpec::new(kind, default_model(kind)), reason });
@@ -595,6 +616,9 @@ pub fn detect(env: &dyn Fn(&str) -> Option<String>, local: LocalProviders) -> Op
     }
     if local.claude_code {
         return hit("claude-code", "Claude Code is signed in: your Claude plan, no API key".into());
+    }
+    if local.codex {
+        return hit("codex", "Codex is signed in with ChatGPT: your ChatGPT plan, no API key".into());
     }
     if local.ollama {
         return hit("ollama", "Ollama is running on this machine".into());
@@ -750,9 +774,9 @@ mod tests {
     #[test]
     fn claude_plan_then_ollama_when_no_keys() {
         let none = |_: &str| None;
-        let both = LocalProviders { claude_code: true, ollama: true };
+        let both = LocalProviders { claude_code: true, ollama: true, ..Default::default() };
         assert_eq!(detect(&none, both).unwrap().spec, ModelSpec::new("claude-code", "haiku"));
-        let ollama = LocalProviders { claude_code: false, ollama: true };
+        let ollama = LocalProviders { claude_code: false, ollama: true, ..Default::default() };
         assert_eq!(detect(&none, ollama).unwrap().spec.provider, "ollama");
         // An explicit key still wins over the signed-in CLI.
         let anth = |k: &str| if k == "ANTHROPIC_API_KEY" { Some("x".to_string()) } else { None };
