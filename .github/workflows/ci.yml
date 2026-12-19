@@ -72,6 +72,12 @@ jobs:
         run: python -m pip install numpy scipy numba
       - name: build
         run: cargo build --workspace --all-targets --locked ${{ matrix.flags }}
+      # The Claude Code / Codex Stop hook (editors/claude-code/hooks): a fake
+      # throng for every decision path, then the binary just built.
+      - name: stop hook (node)
+        env:
+          THRONG_EXE: ${{ github.workspace }}/target/debug/throng
+        run: node --test stop-hook.test.mjs
       - name: test
         run: cargo test --workspace --locked --no-fail-fast ${{ matrix.flags }}
 

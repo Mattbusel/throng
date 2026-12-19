@@ -217,9 +217,13 @@ pub async fn run(a: RunArgs, data_dir: Option<PathBuf>) -> anyhow::Result<i32> {
     Ok(if r.status == "verified" { 0 } else { 2 })
 }
 
-pub async fn check(repo: PathBuf, profile: Option<String>, data_dir: Option<PathBuf>) -> anyhow::Result<i32> {
+pub async fn check(repo: PathBuf, profile: Option<String>, json_out: bool, data_dir: Option<PathBuf>) -> anyhow::Result<i32> {
     let core = Core::new(data_dir);
     let r = core.engine_check(&repo, profile.as_deref(), "cli").await?;
+    if json_out {
+        println!("{}", serde_json::to_string(&r)?);
+        return Ok(if r.ok { 0 } else { 2 });
+    }
     for u in &r.units {
         println!("{:<32} {:<5} exit {:>3}  {:>5} passed {:>3} failed  {}", u.unit, if u.ok { "ok" } else { "FAIL" }, u.exit_code, u.passed, u.failed, if u.cached { "(cached)" } else { "" });
     }
