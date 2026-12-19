@@ -61,6 +61,8 @@ impl Fixture {
             .env("THRONG_HOME", self.root.join("home").join("data"))
             .env("THRONG_CONFIG", self.root.join("home").join("config.toml"))
             .env("THRONG_CLAUDE", self.root.join("no-claude").join(if cfg!(windows) { "claude.exe" } else { "claude" }))
+            .env("THRONG_CODEX", self.root.join("no-codex").join(if cfg!(windows) { "codex.exe" } else { "codex" }))
+            .env_remove("CODEX_API_KEY")
             .env("OLLAMA_HOST", "127.0.0.1:9")
             .env("CLAUDE_CONFIG_DIR", self.root.join("no-claude"))
             .env_remove("CLAUDE_CODE_OAUTH_TOKEN")

@@ -97,7 +97,7 @@ struct Cli {
     #[arg(long)]
     repo: Option<PathBuf>,
     /// Check the setup (`throng doctor`) and, when no model is usable, choose one
-    /// in the terminal: your Claude plan, an API key or Ollama. Editors run this
+    /// in the terminal: your Claude plan, your ChatGPT plan, an API key or Ollama. Editors run this
     /// as the ACP sign-in step.
     #[arg(long)]
     setup: bool,

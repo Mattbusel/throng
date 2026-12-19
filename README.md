@@ -34,7 +34,7 @@ throng edits the code, runs your tests through its engine and applies a change o
 | 1 | Error |
 | 2 | Usage error |
 
-Add `--json` for one event per line and a final result line. Run `throng` with no arguments for an interactive session. No Claude plan? `throng doctor` also finds `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY` or a running Ollama.
+Add `--json` for one event per line and a final result line. Run `throng` with no arguments for an interactive session. No Claude plan? `throng doctor` also finds Codex signed in on your ChatGPT plan (Experimental, see [docs/models.md](docs/models.md)), `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY` or a running Ollama.
 
 ## Where it runs
 

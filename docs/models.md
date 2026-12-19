@@ -1,4 +1,83 @@
-# Model registry, calibration and routing
+# Models: plan lanes, registry, calibration and routing
+
+## Your ChatGPT plan, through Codex (Experimental)
+
+throng can use the Codex CLI, signed in with your ChatGPT account, as its
+model. It is the ChatGPT counterpart of the `claude-code` lane, which uses your
+Claude plan. You need no API key.
+
+**Setup**
+
+1. Install Codex: `npm install -g @openai/codex`, or install the Codex app
+   (throng finds the CLI the app ships with).
+2. Run `codex login` and sign in with ChatGPT.
+3. Run `throng doctor`. It shows a line like
+   `ok  Codex: signed in with ChatGPT (codex/gpt-6.3-astra uses your ChatGPT plan)`
+   and the model throng will start with.
+4. Run `throng -p "make the failing tests pass" --model codex`, which uses the
+   model Codex reports as its default. Name a model with
+   `--model codex/<model>`, and add a reasoning effort with
+   `--model codex/<model>@high`. To make it the default, set
+   `lead = "codex/default"` under `[models]` in your config.
+
+When no model is configured, throng picks one in this order: an API key in the
+environment, then a signed-in Claude Code (your Claude plan), then Codex
+signed in with ChatGPT (your ChatGPT plan), then a running Ollama.
+
+**Where throng looks for `codex`:** `THRONG_CODEX` (when set, the only place it
+looks), then `codex` on PATH, then on Windows the newest Codex app's bundled
+CLI, then on macOS `Codex.app/Contents/Resources/codex` in `/Applications` or
+`~/Applications` (not yet tested on a Mac). The Windows app folder can't be
+listed by most users, so throng reads the per-user package list in the
+registry instead.
+
+**What one call does:** throng runs one `codex exec --json` with the prompt on
+stdin, in an empty temporary folder that is deleted afterwards. Codex runs with
+its read-only sandbox, approvals set to never and web search off. Its shell,
+apps, plugins, browser and computer use, hooks, sub-agents and background
+daemon are switched off. Your `~/.codex/config.toml` (MCP servers, notify
+commands, service tier) is not loaded; only its login is used. throng's
+instructions replace Codex's own agent prompt. Tools use throng's text
+protocol, and throng runs them in its own sandbox, exactly as it does for
+every other model. If the installed Codex doesn't know one of these switches,
+throng drops that switch and tries again. It never drops the sandbox, the
+approval setting or the instructions.
+
+**What is billed where**
+
+- Calls count against your ChatGPT plan's Codex usage limits. throng charges
+  nothing.
+- The verdict says `billed_to: "chatgpt-plan"`. `usd_list_equivalent` is what
+  the same tokens would cost at OpenAI's API list price for that model, from
+  the bundled `llm_prices` table. Labels read "list-price equivalent, billed
+  to your ChatGPT plan".
+- A model the bundled table doesn't list yet is recorded as unpriced and
+  counted at $0, and its tokens are still reported. `gpt-6.3-astra` is not in
+  llm-prices 1.8.1.
+- If Codex is signed in with an API key, or `CODEX_API_KEY` is set, Codex bills
+  that key and throng reports `api`.
+- Codex counts cached prompt tokens inside its input count. throng reports
+  them separately as `cache_read`, so `tokens_in` is the uncached part.
+- How much of your plan's usage limit a fix uses has not been measured.
+
+**Measured (Demonstrated, Dec 18 2026):** 5 small Python repositories, each
+with one failing test out of three, run with
+`throng -p "make the failing test pass" --json --model codex/gpt-6.3-astra`.
+All 5 ended `verified_change` (exit 0), and all 3 tests passed afterwards in
+each. A fix took 3 or 4 Codex calls and 10.6 to 18.2 s of wall time. Over
+all 5: 55,567 uncached input tokens, 34,048 cached and 1,316 output tokens.
+That is $0.51 at OpenAI's list price for GPT-6.3-Astra ($8 in, $40 out,
+$0.40 cached per million tokens). Setup: one Windows PC, Codex CLI
+0.179.0-alpha.5.1 from the Codex app, a debug build of throng. These are small
+fixtures, not a benchmark.
+
+**A cross-provider examiner (Vision):** the proof gate is not in this build.
+Its examiner is a model spec like every other role, so once that gate ships,
+`[proof] examiner = "codex/<model>"` will select this lane, for example to
+check a Claude-plan worker's change with a different provider. This has not
+been tested yet.
+
+## Model registry
 
 New models appear every week. throng turns each one into a routable resource
 only after measuring it, and nothing leaves your machine except the public

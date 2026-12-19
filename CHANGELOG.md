@@ -12,6 +12,7 @@ Draft: other 0.6.0 work adds its lines here before the tag.
 
 - `throng help experimental` (also `throng experimental`) lists every command `throng --help` no longer shows, with the research commands marked Experimental.
 - `docs/research.md`: the experiments (evolve, eval, objective, decide, discover, gate, scout, arena, the OpenWrt router and workers, powerline, economy, forge, the Converger branch), each labelled Experimental with its docs and published results.
+- **Your ChatGPT plan through Codex (Experimental).** `--model codex/<model>` (or `--model codex` for Codex's own default model) runs throng on the Codex CLI's ChatGPT login, with no API key. Each call is one `codex exec` in an empty temporary folder, read-only, with no approvals and no web search, and throng runs the tools. When nothing is configured, throng picks it after API keys and the Claude plan and before Ollama. `throng doctor` reports the Codex login and the model it would use. Calls are billed to your ChatGPT plan; the verdict reports `billed_to: "chatgpt-plan"` and their OpenAI list-price equivalent. throng also finds the CLI inside the Codex app on Windows and macOS. See docs/models.md.
 - `scripts/identity-check.mjs`, run in CI: the product sentence on every listing surface and on the first line of `throng --help`, no superseded identity on those surfaces, and no README link to a commit outside the branch's history.
 
 ### Changed
@@ -30,6 +31,7 @@ Draft: other 0.6.0 work adds its lines here before the tag.
 - **Experimental commands are hidden from `--help`.** They still run under the same names and flags; `throng help experimental` lists them.
 - **economy and swarmnet are off in release builds.** Build with their cargo features to get `throng economy` and the swarm network.
 - **`throng ci` run reporting is opt-in.** Runs are reported to the run history only when a run key is set.
+- **`--model codex` selects the Codex lane.** It used to be read as an OpenAI API model named `codex`. Bare model names such as `codex-mini-latest` still go to the OpenAI API. The first-run model menu now has four choices: the ChatGPT plan is 2, an API key moved to 3 and Ollama to 4.
 - **Proof gate (wave 2).** Placeholder: the proof-gate work describes what changes for existing users here.
 
 ## 0.5.20 (2026-12-18)

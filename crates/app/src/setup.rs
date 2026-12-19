@@ -4,18 +4,22 @@
 //!   use and why, and the one command that fixes each gap. Exit 0 when a model
 //!   is usable, 1 when not.
 //! - First run: a bare `throng` (or `throng -p`) with no `--model`, no
-//!   configured lead and nothing detected asks once (Claude plan, API key or
-//!   Ollama) and saves the choice as `[models] lead` in the user config. Not in
-//!   a terminal, it prints the same fixes and exits 1 instead of asking.
+//!   configured lead and nothing detected asks once (Claude plan, ChatGPT plan,
+//!   API key or Ollama) and saves the choice as `[models] lead` in the user
+//!   config. Not in a terminal, it prints the same fixes and exits 1 instead of
+//!   asking.
 
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
+use throng_harness::llm::codex_lane::{self, Login};
 use throng_harness::session::config::{self, Config, Detected, LocalProviders, ModelSpec};
 
 const KEY_VARS: &[&str] = &["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENROUTER_API_KEY", "DEEPSEEK_API_KEY"];
 
 const FIX_CLAUDE_INSTALL: &str = "npm install -g @anthropic-ai/claude-code   (then run `claude` once and sign in)";
 const FIX_CLAUDE_LOGIN: &str = "run `claude` once and sign in with your Claude account";
+const FIX_CODEX_INSTALL: &str = "npm install -g @openai/codex   (or install the Codex app), then run `codex login` and sign in with ChatGPT";
+const FIX_CODEX_LOGIN: &str = "run `codex login` and sign in with ChatGPT";
 const FIX_OLLAMA: &str = "install Ollama from https://ollama.com, then `ollama pull qwen3.5:9b`";
 
 fn env(k: &str) -> Option<String> {
@@ -74,6 +78,7 @@ pub fn doctor(repo: Option<PathBuf>) -> anyhow::Result<i32> {
         Some(p) if !local.claude_code => line(false, "Claude Code", &format!("installed ({}) but not signed in: {FIX_CLAUDE_LOGIN}", p.display())),
         Some(_) => line(true, "Claude Code", "signed in (claude-code/sonnet, claude-code/opus, claude-code/haiku use your Claude plan)"),
     }
+    codex_line();
     let keys = set_vars();
     if keys.is_empty() {
         line(false, "API keys", "none set (optional: ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY, DEEPSEEK_API_KEY)");
@@ -98,7 +103,7 @@ pub fn doctor(repo: Option<PathBuf>) -> anyhow::Result<i32> {
             true
         }
         Pick::Nothing => {
-            line(false, "Model", "none found. Pick one: sign in to Claude Code, set an API key, or run Ollama (see above)");
+            line(false, "Model", "none found. Pick one: sign in to Claude Code or Codex, set an API key, or run Ollama (see above)");
             false
         }
     };
@@ -122,9 +127,30 @@ pub fn doctor(repo: Option<PathBuf>) -> anyhow::Result<i32> {
     } else if usable {
         println!("A model is ready. cd into a git repository and run `throng`.");
     } else {
-        println!("Not ready: throng needs a model (any one of the three above).");
+        println!("Not ready: throng needs a model (any one of the above).");
     }
     Ok(if usable { 0 } else { 1 })
+}
+
+/// The Codex line of `throng doctor`: installed or not, signed in with what,
+/// and the model throng would use through it.
+fn codex_line() {
+    let Some(found) = codex_lane::find() else {
+        let why = match std::env::var("THRONG_CODEX") {
+            Ok(p) if !p.trim().is_empty() => format!("THRONG_CODEX points to {p}, which is not a file"),
+            _ => format!("not installed (optional). To use your ChatGPT plan: {FIX_CODEX_INSTALL}"),
+        };
+        line(false, "Codex", &why);
+        return;
+    };
+    let model = config::default_model("codex");
+    let place = if found.via == codex_lane::Via::Path { String::new() } else { format!("; found via {}", found.via.label()) };
+    match codex_lane::login(&found.path) {
+        Login::No => line(false, "Codex", &format!("installed ({}) but not signed in: {FIX_CODEX_LOGIN}", found.path.display())),
+        Login::ChatGpt => line(true, "Codex", &format!("signed in with ChatGPT (codex/{model} uses your ChatGPT plan{place})")),
+        Login::ApiKey => line(true, "Codex", &format!("signed in with an API key (codex/{model} is billed to that key{place})")),
+        Login::Other => line(true, "Codex", &format!("signed in (codex/{model}{place})")),
+    }
 }
 
 fn config_source(repo: &Path) -> String {
@@ -168,7 +194,7 @@ pub fn ensure_model(repo: Option<&Path>, model: Option<&ModelSpec>) -> anyhow::R
     }
     if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
         anyhow::bail!(
-            "no model found. Use one of:\n  - your Claude plan: {FIX_CLAUDE_INSTALL}\n  - an API key: set ANTHROPIC_API_KEY (or OPENAI_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY)\n  - local models: {FIX_OLLAMA}\nor pass --model provider/model. `throng doctor` shows what is missing."
+            "no model found. Use one of:\n  - your Claude plan: {FIX_CLAUDE_INSTALL}\n  - your ChatGPT plan: {FIX_CODEX_INSTALL}\n  - an API key: set ANTHROPIC_API_KEY (or OPENAI_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY)\n  - local models: {FIX_OLLAMA}\nor pass --model provider/model. `throng doctor` shows what is missing."
         );
     }
     first_run(local).map(Some)
@@ -188,15 +214,17 @@ fn first_run(local: LocalProviders) -> anyhow::Result<ModelSpec> {
     println!("throng needs a model to talk to. Which one?");
     println!();
     println!("  1  Claude, on your Claude Pro or Max plan (no API key)");
-    println!("  2  An API key (Anthropic, OpenAI, Gemini, OpenRouter)");
-    println!("  3  Free local models with Ollama");
+    println!("  2  ChatGPT, on your ChatGPT plan through Codex (no API key)");
+    println!("  3  An API key (Anthropic, OpenAI, Gemini, OpenRouter)");
+    println!("  4  Free local models with Ollama");
     println!();
     loop {
-        let choice = ask("Choose 1, 2 or 3 (q quits): ")?;
+        let choice = ask("Choose 1, 2, 3 or 4 (q quits): ")?;
         let spec = match choice.as_str() {
             "1" => setup_claude(local)?,
-            "2" => setup_key()?,
-            "3" => setup_ollama(local)?,
+            "2" => setup_codex(local)?,
+            "3" => setup_key()?,
+            "4" => setup_ollama(local)?,
             "q" | "Q" => anyhow::bail!("setup cancelled; run `throng doctor` any time"),
             _ => continue,
         };
@@ -229,6 +257,38 @@ fn setup_claude(local: LocalProviders) -> anyhow::Result<Option<ModelSpec>> {
     let status = std::process::Command::new(&exe).status();
     if status.is_err() || !config::claude_code_signed_in() {
         println!("Still not signed in. Run `claude`, sign in, then run throng again.");
+        return Ok(None);
+    }
+    Ok(Some(spec))
+}
+
+fn setup_codex(local: LocalProviders) -> anyhow::Result<Option<ModelSpec>> {
+    // Saved as `codex/default`: each run uses the model Codex reports as its default.
+    let spec = ModelSpec::new("codex", codex_lane::DEFAULT_ALIAS);
+    if local.codex {
+        return Ok(Some(spec));
+    }
+    let Some(exe) = codex_lane::codex_exe() else {
+        println!();
+        println!("Codex is not installed. Install it, sign in with ChatGPT, then run throng again:");
+        println!("  npm install -g @openai/codex   (or install the Codex app)");
+        println!("  codex login");
+        anyhow::bail!("Codex is not installed yet");
+    };
+    match codex_lane::refresh_login(&exe) {
+        Login::ChatGpt => return Ok(Some(spec)),
+        Login::ApiKey | Login::Other => {
+            println!("Codex is signed in, but not with ChatGPT: its calls are billed to that login. Using it.");
+            return Ok(Some(spec));
+        }
+        Login::No => {}
+    }
+    println!();
+    println!("Codex is installed but not signed in. Starting `codex login` now: sign in with ChatGPT in the browser it opens.");
+    let _ = ask("Press Enter to run codex login... ")?;
+    let status = std::process::Command::new(&exe).arg("login").status();
+    if status.is_err() || !codex_lane::refresh_login(&exe).signed_in() {
+        println!("Still not signed in. Run `codex login`, sign in with ChatGPT, then run throng again.");
         return Ok(None);
     }
     Ok(Some(spec))

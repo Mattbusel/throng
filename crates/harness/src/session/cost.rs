@@ -90,12 +90,14 @@ pub fn price_call_reported(kind: &str, model: &str, u: &Usage, override_io: Opti
 }
 
 /// A plan lane's model as (API provider kind, canonical model id), for list
-/// pricing: `claude-code/haiku` is Anthropic's `claude-haiku-5-5`. None for
-/// kinds that are not plan lanes. A ChatGPT-plan lane (`codex`) plugs in here
-/// with its own alias table.
+/// pricing: `claude-code/haiku` is Anthropic's `claude-haiku-5-5`, and
+/// `codex/gpt-6.2-astra@high` is OpenAI's `gpt-6.2-astra` (`codex/default` is
+/// whatever Codex reports as its default model). None for kinds that are not
+/// plan lanes.
 pub fn plan_lane_model(kind: &str, model: &str) -> Option<(&'static str, String)> {
     match kind {
         "claude-code" => Some(("anthropic", crate::llm::claude_lane::canonical_model(model))),
+        "codex" => Some(("openai", crate::llm::codex_lane::canonical_model(model))),
         _ => None,
     }
 }
@@ -113,6 +115,11 @@ const CLAUDE_CODE_METERED_ENV: &[&str] = &["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CO
 /// with an API key, a bearer token, a cloud provider or a named profile in
 /// the environment bills that account: `api`.
 pub fn billed_to(kind: &str) -> &'static str {
+    // Codex signed in with an API key bills that key. Only a login status
+    // this process already read counts here: pricing never starts a process.
+    if kind == "codex" && crate::llm::codex_lane::cached_login() == Some(crate::llm::codex_lane::Login::ApiKey) {
+        return "api";
+    }
     billed_to_in(kind, &|k| std::env::var(k).ok())
 }
 
@@ -122,6 +129,8 @@ pub fn billed_to_in(kind: &str, env: &dyn Fn(&str) -> Option<String>) -> &'stati
     match kind {
         "claude-code" if CLAUDE_CODE_METERED_ENV.iter().any(|k| set(k)) => "api",
         "claude-code" => "claude-plan",
+        // `codex exec` uses CODEX_API_KEY ahead of a ChatGPT sign-in.
+        "codex" | "codex-cli" if set("CODEX_API_KEY") => "api",
         "codex" | "codex-cli" => "chatgpt-plan",
         k if is_free(k) => "local",
         _ => "api",
