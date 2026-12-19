@@ -311,6 +311,10 @@ struct CheckMeta {
     replay: Vec<verdict::ReplayRun>,
 }
 
+/// The start of the message a lead gets when no check could run on its
+/// change and it has run no passing test command to replay.
+pub const NO_CHECK_ROUND: &str = "[throng] No check could run on your change";
+
 /// A profile's command line ("" when the project has no such profile).
 fn profile_command(project: &Project, profile: &str) -> String {
     project.profile(profile).map(|p| std::iter::once(p.program.as_str()).chain(p.args.iter().map(|a| a.as_str())).collect::<Vec<_>>().join(" ")).unwrap_or_default()
@@ -1169,6 +1173,8 @@ impl Session {
         let mut steps = 0;
         let mut last_check: Option<CheckBrief> = None;
         let mut check_meta: Option<CheckMeta> = None;
+        // At most one "no check could run: run your tests" round per turn.
+        let mut asked_for_tests = false;
         let mut verify_note: Option<String> = None;
         let mut proof_turn = self.proof_turn();
         loop {
@@ -1275,6 +1281,17 @@ impl Session {
                             }
                             verify_note = meta.note.clone();
                             last_check = None;
+                            // Nothing verified the change: ask the lead once to run the
+                            // project's tests, which the next hand-back replays.
+                            if !asked_for_tests && fixes_left > 0 && !cancel.is_cancelled() && self.over_budget().is_none() {
+                                asked_for_tests = true;
+                                fixes_left -= 1;
+                                let why = meta.note.clone().unwrap_or_else(|| "no check is configured or detected for this repository".into());
+                                let why = why.split(". Set your test command").next().unwrap_or(&why).to_string();
+                                self.push_msg(Message::user(format!("{NO_CHECK_ROUND} ({why}). Run the project's own tests that cover your change with the run tool; throng re-runs your passing test commands on the final change to verify it. Then end your turn.")));
+                                check_meta = Some(meta);
+                                continue;
+                            }
                             check_meta = Some(meta);
                         }
                         Ok((Some(r), meta)) => {

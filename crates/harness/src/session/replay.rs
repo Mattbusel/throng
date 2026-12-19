@@ -127,10 +127,10 @@ pub async fn replay(engine: &Engine, project: &Arc<Project>, candidate: &Workspa
     let mut runs = vec![];
     for cmd in commands {
         let kind = runner::runner_of(cmd);
-        let (code, out, ms) = run_one(engine, project, candidate, cmd, agent).await;
+        // The change and the untouched repository run side by side, in two slots.
+        let ((code, out, ms), (bcode, bout, _)) = tokio::join!(run_one(engine, project, candidate, cmd, agent), run_one(engine, project, &base, cmd, agent));
         let tally = runner::tally(kind, &out);
         let cand = counts(code, tally);
-        let (bcode, bout, _) = run_one(engine, project, &base, cmd, agent).await;
         let based = counts(bcode, runner::tally(kind, &bout));
         let failing = runner::classify(kind, &out).into_iter().filter(|t| matches!(t.status, runner::Status::AssertFail | runner::Status::Error)).map(|t| t.name).collect();
         units.push(UnitResult {
