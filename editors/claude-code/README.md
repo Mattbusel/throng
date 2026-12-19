@@ -2,6 +2,10 @@
 
 Install the [Throng CLI](https://throng.tensorust.com/install#cli) on PATH and restart Claude Code after upgrading.
 
+## Done guard
+
+The plugin adds a Stop hook. When a turn changed files in a Git repository, Claude cannot stop until `throng check` passes. A failing check sends Claude back to work with the names of the failing tests. The hook allows the stop after 3 blocked attempts per session, and whenever it cannot run the check. It needs Node.js 18 or later on PATH. Set `THRONG_HOOK_DISABLE=1` to turn it off. Details, Codex setup and settings: [docs/hooks.md](../../docs/hooks.md).
+
 ## Restore a vault after an update
 
 With Throng CLI 0.5.20 or later on PATH, point Throng at the existing folder containing your Markdown notes. In PowerShell, replace the example path with your own.
