@@ -1,0 +1,73 @@
+{
+  "id": "throng",
+  "name": "throng",
+  "version": "0.6.0",
+  "description": "The open-source coding agent that only hands back changes your tests verified. Runs on your Claude plan, an API key or local models.",
+  "repository": "https://github.com/Mattbusel/throng",
+  "website": "https://github.com/Mattbusel/throng/blob/main/docs/acp.md",
+  "authors": [
+    "Matthew Busel"
+  ],
+  "license": "MIT",
+  "license_url": "https://github.com/Mattbusel/throng/blob/main/LICENSE",
+  "distribution": {
+    "binary": {
+      "darwin-aarch64": {
+        "archive": "https://github.com/Mattbusel/throng/releases/download/v0.6.0/throng-aarch64-apple-darwin.tar.gz",
+        "cmd": "./throng-aarch64-apple-darwin/throng",
+        "args": [
+          "acp"
+        ]
+      },
+      "darwin-x86_64": {
+        "archive": "https://github.com/Mattbusel/throng/releases/download/v0.6.0/throng-x86_64-apple-darwin.tar.gz",
+        "cmd": "./throng-x86_64-apple-darwin/throng",
+        "args": [
+          "acp"
+        ]
+      },
+      "linux-aarch64": {
+        "archive": "https://github.com/Mattbusel/throng/releases/download/v0.6.0/throng-aarch64-unknown-linux-musl.tar.gz",
+        "cmd": "./throng-aarch64-unknown-linux-musl/throng",
+        "args": [
+          "acp"
+        ]
+      },
+      "linux-aarch64-musl": {
+        "archive": "https://github.com/Mattbusel/throng/releases/download/v0.6.0/throng-aarch64-unknown-linux-musl.tar.gz",
+        "cmd": "./throng-aarch64-unknown-linux-musl/throng",
+        "args": [
+          "acp"
+        ]
+      },
+      "linux-x86_64": {
+        "archive": "https://github.com/Mattbusel/throng/releases/download/v0.6.0/throng-x86_64-unknown-linux-musl.tar.gz",
+        "cmd": "./throng-x86_64-unknown-linux-musl/throng",
+        "args": [
+          "acp"
+        ]
+      },
+      "linux-x86_64-musl": {
+        "archive": "https://github.com/Mattbusel/throng/releases/download/v0.6.0/throng-x86_64-unknown-linux-musl.tar.gz",
+        "cmd": "./throng-x86_64-unknown-linux-musl/throng",
+        "args": [
+          "acp"
+        ]
+      },
+      "windows-aarch64": {
+        "archive": "https://github.com/Mattbusel/throng/releases/download/v0.6.0/throng-aarch64-pc-windows-msvc.zip",
+        "cmd": "./throng-aarch64-pc-windows-msvc/throng.exe",
+        "args": [
+          "acp"
+        ]
+      },
+      "windows-x86_64": {
+        "archive": "https://github.com/Mattbusel/throng/releases/download/v0.6.0/throng-x86_64-pc-windows-msvc.zip",
+        "cmd": "./throng-x86_64-pc-windows-msvc/throng.exe",
+        "args": [
+          "acp"
+        ]
+      }
+    }
+  }
+}
